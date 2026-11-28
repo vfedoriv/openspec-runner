@@ -51,7 +51,7 @@ export function createOrcaWorktree(root: string, spec: Workspace): Workspace {
   let result;
   try {
     result = orcaCall(root, ["worktree", "create", "--repo", `id:${repoId}`,
-      "--name", `osr-${token.slice(-24)}`, "--base-branch", spec.base,
+      "--name", `osr-${token.slice(-24)}`, "--base-branch", spec.base, "--branch", spec.branch,
       "--comment", token, "--setup", "skip", "--no-parent"], context).result.worktree;
   } catch (error) {
     // A timeout can follow successful creation. Reconcile the unique attempt marker before retrying.

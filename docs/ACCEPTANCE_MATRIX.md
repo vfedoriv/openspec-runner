@@ -2,12 +2,42 @@
 
 Rows are keyed by OS, harness/version, worktree backend, terminal backend and scenario. PASS applies only to the stated case and retained evidence. FAIL records a failed acceptance assertion, including exploratory driver defects; BLOCKED records a missing prerequisite or an open gate. A generic worker pass does not imply every optional attachment, cleanup, cancellation, review or archive subgate passed. Full-matrix completion remains open.
 
-Fresh runs use Linux, Git/manual resources, disposable repositories and unchanged account configuration. Requested model/effort and independent runtime observations are distinct; effective effort is unobservable in these runs. `[auto]` catalog access does not establish non-auto entitlement. Exact begin/session/report/commit/exit receipts are in the report and retained repositories.
+The November 21/22 fresh runs below use Linux, Git/manual resources, disposable repositories and unchanged account configuration. Requested model/effort and independent runtime observations are distinct; effective effort is unobservable in these runs. `[auto]` catalog access does not establish non-auto entitlement. Exact begin/session/report/commit/exit receipts are in the report and retained repositories.
 
-The new acceptance-driver process observer supports Linux only. Unsupported,
+The November 21/22 acceptance-driver process-observer evidence is scoped to Linux. Unsupported,
 unknown or incomplete observation is BLOCKED and cannot satisfy acceptance.
 Reviewed deterministic driver focus passes28/28, including exact-identity cleanup,
 late-fork forced-deadline regression and unrelated sentinel survival.
+
+## Native Windows host follow-up — 2026-11-25
+
+Unrestricted host shell; Node 24.21.0, Worktrunk 0.82.0, Orca 1.4.274.
+These direct runner fixtures are separate from the older Linux acceptance-driver
+scope above. See the [host verification record](verification/2026-11-25-windows-backends.md#unrestricted-host-follow-up--2026-11-25)
+for retained receipts, the corrected exploratory driver assertion, and limits.
+Evidence paths below are relative to `.live-verification/host-20261125-220457/`.
+
+| Harness/version | Worktree/terminal | Scenario | Request / observation | Gate | Evidence |
+|---|---|---|---|---|---|
+| Copilot CLI 1.0.116 | Worktrunk/manual | accepted implementation, identity, process/launcher exit 0, integration | auto / concrete routed model unobserved; no effort | PASS | `verified-integrations.json`, `live-copilot-wt-BFvRBf`; integration `44a2d231` |
+| Claude Code 2.1.332 | Worktrunk/manual | accepted implementation, identity, supervised exit 0, integration | sonnet / claude-sonnet-5-5; effort omitted | PASS | `verified-integrations.json`, `live-copilot-wt-wAom2v`; integration `4ad4d71f` |
+| Both above | Worktrunk/manual | exploratory post-integration assertion | driver checked fixture root instead of saved integration worktree | FAIL (driver) | Original `live-result.json` receipts retained; independent persisted-state and byte assertions establish scoped passes above |
+| Claude Code 2.1.332 | Orca/Orca | exact-base creation, owned terminal, accepted implementation, identity, supervised exit 0, integration | sonnet / claude-sonnet-5-5; effort omitted | PASS | `live-claude-orca-XjRGQN/live-result.json`; integration `a570b60e` |
+| Same | Orca/Orca | cleanup guard, closure and removal | extra fixture shell initially blocks; inspected exact shell closed, then runner cleanup removes task worktree and retains branch | PASS | `orca-default-terminal.json`, `orca-cleanup.json`; unrelated terminals untouched |
+| Copilot CLI 1.0.116 | Orca/Orca | exact-base creation, owned terminal, accepted implementation, matching identity/completion, exit 0, integration | auto / concrete routed model unobserved; no effort | PASS | `live-copilot-orca-L0cWqW/live-result.json`; integration `87b42992` |
+| Same | Orca/Orca | cleanup guard, closure and removal | extra fixture idle shell inspected/closed, then runner removes task worktree and retains branch | PASS | `orca-copilot-default-terminal.json`, `orca-copilot-cleanup.json` |
+| Same | Orca/Orca | unregistered disposable repository | rejected before inference | BLOCKED (prerequisite; resolved in fresh registered fixture) | `live-claude-orca-NjdIgq/live-result.json` |
+| Native delegated context, simulated workers | Git/manual fixture | protected import, worker, Claude review/repair, export | disposable child with backup/restore privileges removed by existing test helper | PASS (deterministic) | `standard-token-component.log`: 1/1, no skips; elevated main-suite skip is not counted as acceptance |
+
+No fresh review/repair/cancellation/recovery/archive or active-attachment pass is
+inferred for these combinations.
+
+Host deterministic validation: build and focused backend checks 15/15 PASS;
+Copilot termination 2/2 PASS; full `pnpm test` completed with 497 passed,
+208 skipped and one 590-second Store fixture timeout. That fixture passed
+separately through the privilege-reduced helper in 564.7 seconds with tracing
+and an extended watchdog. The original full suite remains a failing result;
+its default timing limits were not changed.
 
 ## Current disposition — 2026-11-22
 
@@ -126,3 +156,19 @@ node test/live/copilot-acceptance.mjs archive --model auto --infer --approve --t
 Copilot version changed externally during the run; 1.0.112 and 1.0.114 rows are distinct. No installation was performed by these drivers.
 
 Every invocation retains a unique `/tmp/runner-HARNESS-SCENARIO-*` directory. Timeout/nonzero/missing-receipt/owned-survivor conditions fail; no retry is automatic. The retry fixture explicitly asks the first attempt to report blocked, then verifies the new attempt retains historical session identity. Archive approval is limited to the disposable fixture's exact preview. It does not establish blocking-review→repair behavior.
+
+## Native Windows CLI completion — November 26, 2026
+
+| Worktrees / terminal | Codex | Claude Haiku 5.5 | Copilot CLI |
+|---|---|---|---|
+| git / manual | PASS / PASS / PASS | PASS / PASS / PASS | PASS / PASS / PASS |
+| git / herdr | PASS / PASS / PASS | PASS / PASS / PASS | PASS / PASS / PASS |
+| git / orca | PASS / PASS / PASS | PASS / PASS / PASS | PASS / PASS / PASS |
+| worktrunk / manual | PASS / PASS / PASS | PASS / PASS / PASS | PASS / PASS / PASS |
+| worktrunk / herdr | PASS / PASS / PASS | PASS / PASS / PASS | PASS / PASS / PASS |
+| worktrunk / orca | PASS / PASS / PASS | PASS / PASS / PASS | PASS / PASS / PASS |
+| orca / manual | PASS / PASS / PASS | PASS / PASS / PASS | PASS / PASS / PASS |
+| orca / herdr | PASS / PASS / PASS | PASS / PASS / PASS | PASS / PASS / PASS |
+| orca / orca | PASS / PASS / PASS | PASS / PASS / PASS | PASS / PASS / PASS |
+
+Entries are lifecycle / cancellation-and-retry / supervisor-crash-and-retry. All 81 CLI cells pass. Claude is pinned to Haiku 5.5; live VS Code testing is deferred by explicit user request. Final automated suite: 534 pass, 0 fail, 207 skip. See [the Windows verification record](verification/2026-11-25-windows-backends.md) for exact scope, setup, resource closure and evidence.

@@ -387,7 +387,7 @@ export class Feature {
     let job = reserved.job;
     try {
       const workspace = createWorktree(this.repo.root, job, reserved.preview.worktrees);
-      this.updateJob(change, job.id, j => Object.assign(j, workspace));
+      job = this.updateJob(change, job.id, j => Object.assign(j, workspace));
       const p = this.runner.plan(change, undefined, job.path);
       for (const cmd of this.read(change).approval!.setup ?? p.config.setup) run(cmd[0], cmd.slice(1), job.path);
       if (!clean(job.path) || git(job.path, "rev-parse", "HEAD") !== job.base)

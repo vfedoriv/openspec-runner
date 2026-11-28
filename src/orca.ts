@@ -10,10 +10,27 @@ export interface OrcaContext {
   runtimeId: string;
 }
 
-export function orcaCall(root: string, args: string[], context?: OrcaContext): any {
+class OrcaSelectorNotFound extends Error {}
+
+export function orcaCall(root: string, args: string[], context?: OrcaContext, timeout = 30000): any {
   if (context && (context.provider !== "stablyai" || !context.runtimeId))
     throw new Error("Legacy tmux Orca state is unsupported; inspect its original session manually");
-  const response = JSON.parse(run("orca", [...args, "--json"], root, 30000));
+  let response, failure;
+  try { response = JSON.parse(run("orca", [...args, "--json"], root, timeout)); }
+  catch (error) {
+    // The CLI emits its structured error envelope on stdout even for nonzero exits.
+    const message = error instanceof Error ? error.message : "";
+    try { response = JSON.parse(message.slice(message.indexOf("{"))); }
+    catch { throw error; }
+    if (response?.ok !== false || typeof response._meta?.runtimeId !== "string") throw error;
+    failure = error;
+  }
+  if (context && typeof response?._meta?.runtimeId === "string" && response._meta.runtimeId !== context.runtimeId)
+    throw new Error("Saved Orca runtime differs from caller; inspect the original runtime before recovery");
+  if (response?.ok === false && response.error?.code === "selector_not_found" &&
+      typeof response._meta?.runtimeId === "string")
+    throw new OrcaSelectorNotFound(failure instanceof Error ? failure.message : `Orca selector_not_found: ${JSON.stringify(response.error)}`);
+  if (failure) throw failure;
   if (response?.ok !== true || !response.result || typeof response.result !== "object" ||
       typeof response._meta?.runtimeId !== "string")
     throw new Error("Unsupported stablyai/orca JSON response; use its registered CLI and a running local runtime");
@@ -38,8 +55,8 @@ export function checkOrcaContext(root: string, saved: OrcaContext): void {
     throw new Error("Saved Orca runtime differs from caller; inspect the original runtime before recovery");
 }
 
-export function orcaWorktree(root: string, path: string, context: OrcaContext): any {
-  const value = orcaCall(root, ["worktree", "show", "--worktree", `path:${path}`], context).result.worktree;
+export function orcaWorktree(root: string, path: string, context: OrcaContext, timeout?: number): any {
+  const value = orcaCall(root, ["worktree", "show", "--worktree", `path:${path}`], context, timeout).result.worktree;
   if (!value || typeof value.id !== "string" || value.hostId !== "local" || typeof value.path !== "string" ||
       !samePath(value.path, path) ||
       !samePath(repository(path).common, repository(root).common))
@@ -61,7 +78,17 @@ export function startOrcaTerminal(root: string, path: string, label: string, ter
   save: () => void, command: string) {
   if (terminal.phase) throw new Error("Launch already attempted; inspect saved Orca identifiers with attach; do not resubmit");
   const context = orcaContext(root);
-  const workspace = orcaWorktree(root, path, context);
+  // Git/Worktrunk checkouts may precede Orca's external-worktree discovery.
+  // Only this read-only lookup can retry; terminal creation remains single-shot.
+  const deadline = Date.now() + 5000;
+  let workspace;
+  while (true) {
+    try { workspace = orcaWorktree(root, path, context, Math.max(1, deadline - Date.now())); break; }
+    catch (error) {
+      if (!(error instanceof OrcaSelectorNotFound) || Date.now() + 100 >= deadline) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
   terminal.backend = "orca";
   terminal.orca = context;
   terminal.workspace = workspace.id;

@@ -1135,10 +1135,11 @@ auto` detects Orca through `ORCA_TERMINAL_HANDLE`. Each selected task gets a
 dedicated background terminal running the saved supervised Codex or Claude
 worker command. It does not send prompts into an existing interactive agent.
 
-The worktree adapter calls `orca worktree create --base-branch <commit> --setup
-skip --no-parent`. It records Orca's actual branch and path, which follow the
-app's workspace and branch-prefix settings, and verifies the base against local
-Git. A unique attempt marker in the worktree comment supports reconciliation
+The worktree adapter calls `orca worktree create --base-branch <commit> --branch
+<runner-branch> --setup skip --no-parent`. The explicit branch keeps workers in
+the runner's private Git namespace for managed Codex permissions. It records
+Orca's actual branch and path, respects the app's workspace location, and
+verifies the base against local Git. A unique attempt marker in the worktree comment supports reconciliation
 after a partial creation failure; retain that comment until preparation finishes.
 The internal integration worktree continues to use Git directly. Runner `setup`
 commands still run normally; Orca setup commands are skipped.
@@ -1157,7 +1158,9 @@ refresh to reflect the external removal. No unrelated terminals are closed.
 
 `worktrees: auto` retains its Worktrunk/Git behavior. The two adapter settings
 are independent; Orca terminals also work with Git/Worktrunk worktrees once
-Orca can resolve their paths. This integration requires a local runtime on the
+Orca can resolve their paths. Initial terminal launch waits up to five seconds
+for a structured missing-worktree response while Orca discovers a new checkout;
+terminal creation is still attempted only once. This integration requires a local runtime on the
 same host and filesystem as the runner. Remote/SSH targets and WSL-to-Windows
 app bridging are unsupported. Native Windows supports these resource backends;
 Worktrunk uses `git-wt.exe` and owned Orca terminals explicitly use PowerShell 7.
