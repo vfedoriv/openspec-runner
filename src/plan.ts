@@ -7,11 +7,13 @@ import {
 } from "node:fs";
 import { resolve, relative, sep } from "node:path";
 import { createHash } from "node:crypto";
-import { parse } from "yaml";
+import { parse, stringify } from "yaml";
+import { publishExclusive } from "./platform-files.js";
 import { git, run } from "./system.js";
 import { hasHarness, harnessIds } from "./harnesses/registry.js";
 import type { AgentConfig } from "./harnesses/types.js";
 import { containedPath, unredirectedPath } from "./platform-paths.js";
+import type { OpenSpecExecutor } from "./openspec-context.js";
 export interface Assignment {
   model?: string;
   effort?: string;
@@ -310,21 +312,65 @@ export function projectPlanFiles(root: string, config: Config): string[] {
   }
   return files;
 }
-export function loadPlan(root: string, change: string): Plan {
+function changeDirectory(root: string, change: string): string {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(change))
     throw new Error("Expected a repository-local change name");
   const directory = resolve(root, "openspec", "changes", change);
   if (!containedPath(root, directory) || !unredirectedPath(directory))
     throw new Error("External planning stores are outside v1");
+  return directory;
+}
+
+export interface StarterExecutionResult {
+  change: string;
+  path: string;
+  agent: string;
+  taskIds: string[];
+  yaml: string;
+  created: boolean;
+}
+
+export function initExecution(root: string, change: string, { dryRun }: { dryRun: boolean }): StarterExecutionResult {
+  const directory = changeDirectory(root, change);
+  const configPath = resolve(root, "openspec/runner.yaml");
+  const tasksPath = resolve(directory, "tasks.md");
+  for (const file of [configPath, tasksPath]) {
+    if (!existsSync(file)) {
+      if (file === configPath) throw new Error("Missing openspec/runner.yaml; run openspec-runner init");
+      throw new Error(`Missing tasks.md for change ${change}`);
+    }
+    if (!containedPath(root, file) || !unredirectedPath(file) || !lstatSync(file).isFile())
+      throw new Error(`Expected a regular repository-local file: ${file}`);
+  }
+  const { defaultAgent: agent } = configFrom(parse(readFileSync(configPath, "utf8")));
+  const tasks = tasksFrom(readFileSync(tasksPath, "utf8"));
+  const taskIds = tasks.map(task => task.id);
+  const yaml = stringify({ version: 2, agent, tasks: Object.fromEntries(taskIds.map(id => [id, {}])) });
+  const document = parse(yaml);
+  assignmentsFrom(document, tasks);
+  executionAgentFrom(document);
+  const path = `openspec/changes/${change}/execution.yaml`;
+  if (!dryRun) {
+    try {
+      publishExclusive(resolve(root, path), Buffer.from(yaml));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST")
+        throw new Error(`${path} already exists; edit the existing file`);
+      throw error;
+    }
+  }
+  return { change, path, agent, taskIds, yaml, created: !dryRun };
+}
+
+export function loadPlan(root: string, change: string, executionDraft?: string): Plan {
+  const directory = changeDirectory(root, change);
   const tasks = tasksFrom(readFileSync(resolve(directory, "tasks.md"), "utf8"));
   const config = configFrom(
     parse(readFileSync(resolve(root, "openspec/runner.yaml"), "utf8")),
   );
-  const assignments = assignmentsFrom(
-    parse(readFileSync(resolve(directory, "execution.yaml"), "utf8")),
-    tasks,
-  );
-  const execution = parse(readFileSync(resolve(directory, "execution.yaml"), "utf8"));
+  const executionPath = resolve(directory, "execution.yaml");
+  const execution = parse(executionDraft ?? readFileSync(executionPath, "utf8"));
+  const assignments = assignmentsFrom(execution, tasks);
   const files: string[] = [];
   function walk(dir: string) {
     for (const entry of readdirSync(dir).sort()) {
@@ -337,15 +383,14 @@ export function loadPlan(root: string, change: string): Plan {
     }
   }
   walk(directory);
+  const executionFile = relative(root, executionPath).split(sep).join("/");
+  if (executionDraft !== undefined && !files.includes(executionFile)) files.push(executionFile);
   files.push(...projectPlanFiles(root, config));
   const hash = createHash("sha256");
   for (const p of files.sort()) {
-    let content = readFileSync(resolve(root, p), "utf8").replace(/\r\n/g, "\n");
+    let content = (p === executionFile && executionDraft !== undefined ? executionDraft : readFileSync(resolve(root, p), "utf8")).replace(/\r\n/g, "\n");
     if (p === relative(root, resolve(directory, "tasks.md")).split(sep).join("/")) {
-      const lines = content.split("\n");
-      for (const task of tasks)
-        lines[task.line] = lines[task.line].replace(/\[[ xX]\]/, "[ ]");
-      content = lines.join("\n");
+      content = uncheckedTaskContent(content, tasks);
     }
     hash.update(p).update("\0").update(content).update("\0");
   }
@@ -361,6 +406,11 @@ export function loadPlan(root: string, change: string): Plan {
     files,
   };
 }
+export function uncheckedTaskContent(content: string, tasks: Task[]): string {
+  const lines = content.split("\n");
+  for (const task of tasks) lines[task.line] = lines[task.line].replace(/\[[ xX]\]/, "[ ]");
+  return lines.join("\n");
+}
 export function assertCommitted(root: string, plan: Pick<Plan, "files">, ref = "HEAD") {
   for (const file of plan.files) {
     // Compare bytes against the selected commit, including untracked planning files.
@@ -373,9 +423,9 @@ export function assertCommitted(root: string, plan: Pick<Plan, "files">, ref = "
   if (git(root, "--no-optional-locks", "status", "--porcelain", "--", ...plan.files))
     throw new Error("Planning artifacts must be committed");
 }
-function openspecJson<T>(root: string, args: string[]): T {
+function openspecJson<T>(root: string, args: string[], execute?: OpenSpecExecutor): T {
   const command = `openspec ${args.join(" ")}`,
-    output = run("openspec", args, root);
+    output = execute ? execute({ command: "openspec", args, cwd: root }) : run("openspec", args, root);
   if (!output) throw new Error(`${command} returned empty stdout`);
   try {
     return JSON.parse(output) as T;
@@ -384,17 +434,14 @@ function openspecJson<T>(root: string, args: string[]): T {
   }
 }
 export function readiness(root: string, change: string) {
-  const status = openspecJson(
-      root,
-      ["status", "--change", change, "--json"],
-    ),
-    instructions = openspecJson<any>(
-      root,
-      ["instructions", "apply", "--change", change, "--json"],
-    );
+  const status = openspecJson(root, ["status", "--change", change, "--json"]);
+  return { status, instructions: applyInstructions(root, change) };
+}
+export function applyInstructions(root: string, change: string, execute?: OpenSpecExecutor) {
+  const instructions = openspecJson<any>(root, ["instructions", "apply", "--change", change, "--json"], execute);
   if (!["ready", "all_done"].includes(instructions.state))
     throw new Error(
       `OpenSpec is not ready: ${instructions.instruction ?? instructions.state}`,
     );
-  return { status, instructions };
+  return instructions;
 }

@@ -26,6 +26,25 @@ export function fitDashboardText(value: string, width: number): string {
   return result + "…" + " ".repeat(width - used - 1);
 }
 
+/** Display-only wrapping: preserve every printable grapheme for scrollable inspection. */
+export function wrapDashboardText(value: string, columns: number): string[] {
+  const width = Math.max(1, Math.floor(columns)), rows: string[] = [];
+  for (const physical of safeText(value).replace(/\r\n?/g, "\n").replace(/\t/g, "    ").split("\n")) {
+    let row = "", used = 0;
+    const append = (segment: string) => {
+      const size = stringWidth(segment);
+      if (used + size > width && row) { rows.push(row); row = ""; used = 0; }
+      row += segment; used += size;
+    };
+    for (const { segment } of graphemes.segment(physical)) {
+      if (stringWidth(segment) <= width) append(segment);
+      else for (const char of [...segment].map(char => `\\u{${char.codePointAt(0)!.toString(16)}}`).join("")) append(char);
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
 export function dashboardLayout(options: LayoutOptions) {
   const width = Math.max(1, Math.floor(options.columns)), height = Math.max(1, Math.floor(options.rows));
   const compact = width < 70 || height < 18;

@@ -1,11 +1,13 @@
 import { parseArgs } from "node:util";
-import { mkdirSync, existsSync, writeFileSync, readFileSync } from "node:fs";
+import { modelCatalog } from "./model-catalog.js";
+import { editExecutionSettings } from "./execution-settings.js";
+import { mkdirSync, existsSync, writeFileSync, readFileSync, openSync, closeSync, readSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Runner } from "./runner.js";
+import { Runner, launchIdentity } from "./runner.js";
 import { Feature, type FeatureSettings } from "./feature.js";
 import { readFeature } from "./feature-state.js";
-import { loadPlan, readiness, configFrom } from "./plan.js";
+import { initExecution, loadPlan, readiness, configFrom } from "./plan.js";
 import { json, repository } from "./system.js";
 import { sessionSettings } from "./codex.js";
 import { getHarness, harnessIds, hasHarness, planningRules } from "./harnesses/registry.js";
@@ -18,10 +20,19 @@ import { summaryCommand, formatSummaryResult } from "./summary-cli.js";
 import { linkedCommand, linkedHelp } from "./linked-cli.js";
 import { hookCommand } from "./harnesses/copilot-hook-cli.js";
 import { renderCommand } from "./platform-command.js";
+import { resolveBoundExecutionContext } from "./execution-context.js";
+import { initStore, storeProjectRoot } from "./store-setup.js";
+import { checkStoreSettingsConnection, discoverStoreSettings, editStoreSettings, readStoreSettings, editUpstreamStoreSettings, readUpstreamStoreSettings } from "./store-settings.js";
+import { readStoreConnections, editStoreConnections } from "./openspec-settings.js";
+import type { SettingsPatch } from "./settings-types.js";
 export const help = `openspec-runner — explicit OpenSpec task batches in isolated harness worktrees
 
 init [--agent ID|all]          Create runner.yaml and install selected project skills
-models [--agent ID] [--json]   Query the selected harness model capabilities
+init --store CHECKOUT --file MANIFEST   Create configuration only in declared v2 Store projects
+init-execution <change> [--dry-run] [--json]   Generate starter execution.yaml
+models [--agent ID] [--catalog] [--json]   Query the selected harness model capabilities
+execution-settings <change> --file PATCH [--dry-run | --confirm TOKEN]
+store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH --dry-run | --confirm TOKEN] --json
 doctor [--agent ID] [--json]   Check project configuration and local execution tools
 planning-rules --agent ID      Show versioned model/effort planning guidance
 feature <action> <change>      Manage an opt-in feature lifecycle
@@ -64,6 +75,10 @@ begin <change> <task> --attempt ID [--session ID]
 report <change> <task> --attempt ID --file PATH
 
 ${linkedHelp}
+Store execution: add --store CHECKOUT --feature ID --component ID --assignment ID.
+Store planning: init-execution, validate, models, planning-rules and execution-settings
+accept --store CHECKOUT [--component ID]; omit component for the shared project.
+Store component integration records evidence without code-local task checkbox updates.
 Run coordination inside Herdr or stablyai/orca for persistent automatic sessions. Otherwise launch
 prints commands to run once in your terminals. Delivery and archival are explicit.
 `;
@@ -142,9 +157,78 @@ export function init(
     skills,
   };
 }
+function readSettingsInput(path: string): unknown {
+  const fd = path === "-" ? 0 : openSync(resolve(path), "r");
+  const bytes = Buffer.alloc(1024 * 1024 + 1);
+  let length = 0;
+  try {
+    while (length < bytes.length) {
+      const count = readSync(fd, bytes, length, bytes.length - length, null);
+      if (!count) break;
+      length += count;
+    }
+  } finally {
+    if (path !== "-") closeSync(fd);
+  }
+  if (length === bytes.length) throw new Error("Settings input exceeds 1 MiB");
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length)));
+}
+
 export async function main(args = process.argv.slice(2)) {
   let jsonOutput = args.includes("--json");
   try {
+    if (args[0] === "store-connections") {
+      const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: { file: { type: "string" }, "dry-run": { type: "boolean" }, confirm: { type: "string" }, json: { type: "boolean" } } });
+      if (positionals.length || (values.file ? !!values["dry-run"] === !!values.confirm : !!values["dry-run"] || values.confirm !== undefined)) throw new Error("Use store-connections [--file INPUT (--dry-run | --confirm TOKEN)] --json");
+      console.log(JSON.stringify(values.file ? editStoreConnections(readSettingsInput(values.file), values.confirm) : readStoreConnections(), null, 2));
+      return;
+    }
+    if (args[0] === "store-settings") {
+      const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: {
+        change: { type: "string" }, feature: { type: "string" }, map: { type: "string" }, store: { type: "string" }, component: { type: "string" }, kind: { type: "string" }, agent: { type: "string" },
+        file: { type: "string" }, "connection-check": { type: "boolean" }, "dry-run": { type: "boolean" }, confirm: { type: "string" }, json: { type: "boolean" },
+      } });
+      if (positionals.length || !values.store || !["runner", "openspec", "planning-rules", "execution", "coordination", "metadata", "machine-map"].includes(values.kind ?? "") || (values.kind === "planning-rules" ? !values.agent : !!values.agent) ||
+          (values.file ? !!values["dry-run"] === !!values.confirm : !!values["dry-run"] || values.confirm !== undefined))
+        throw new Error("Use store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH (--dry-run | --confirm TOKEN)] --json");
+      if (values.kind === "execution" && !values.change || values.kind !== "execution" && values.change) throw new Error("Execution settings require --change ID");
+      if (values.kind === "coordination" ? !values.feature || !!values.component : values.kind === "machine-map" ? !values.map || !!values.feature || !!values.component : !!values.feature || !!values.map) throw new Error("Coordination settings require --feature ID and optional --map FILE");
+      const target = discoverStoreSettings({ storeRoot: values.store, ...(values.feature ? { featureId: values.feature } : {}), ...(values.map ? { mapPath: values.map } : {}), ...(values.change ? { change: values.change } : {}), ...(values.component ? { componentId: values.component } : {}), ...(values.agent ? { agent: values.agent } : {}) })
+        .find(target => target.kind === values.kind);
+      if (!target) throw new Error("Selected settings target is unavailable; planning-rules requires a configured supplement and --agent ID");
+      if (values["connection-check"] && (target.kind !== "machine-map" || values.file)) throw new Error("Connection check requires a saved map and no patch");
+      const result = values["connection-check"] ? checkStoreSettingsConnection(target) : ["runner", "execution", "coordination", "metadata", "machine-map"].includes(target.kind)
+          ? values.file ? editStoreSettings(target, readSettingsInput(values.file) as SettingsPatch, values.confirm) : readStoreSettings(target)
+          : values.file ? await editUpstreamStoreSettings(target, readSettingsInput(values.file) as SettingsPatch, values.confirm) : await readUpstreamStoreSettings(target);
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
+    if (args[0] === "init-execution") {
+      const { values, positionals } = parseArgs({
+        args: args.slice(1),
+        allowPositionals: true,
+        options: {
+          help: { type: "boolean", short: "h" },
+          "dry-run": { type: "boolean" },
+          json: { type: "boolean" },
+          store: { type: "string" },
+          component: { type: "string" },
+        },
+      });
+      jsonOutput = values.json === true;
+      if (values.help) {
+        console.log("init-execution <change> [--dry-run] [--json]");
+        return;
+      }
+      if (positionals.length !== 1) throw new Error("Use init-execution <change> [--dry-run] [--json]");
+      if (values.component && !values.store) throw new Error("--component requires --store");
+      const root = values.store ? storeProjectRoot(values.store, values.component) : repository().root;
+      const result = initExecution(root, positionals[0], { dryRun: values["dry-run"] === true });
+      if (jsonOutput) console.log(JSON.stringify(result, null, 2));
+      else if (!result.created) process.stdout.write(result.yaml);
+      else console.log(`Created ${result.path}\nReview the settings, then run openspec-runner validate ${result.change} --json`);
+      return;
+    }
     if (args[0] === "hook") { await hookCommand(args.slice(1)); return; }
     if (args[0] === "dashboard") { await dashboardCommand(args.slice(1)); return; }
     if (args[0] === "doctor") { await doctorCommand(args.slice(1)); return; }
@@ -170,6 +254,7 @@ export async function main(args = process.argv.slice(2)) {
         "dry-run": { type: "boolean" },
         "default-model": { type: "string" },
         "default-effort": { type: "string" },
+        catalog: { type: "boolean" },
         agent: { type: "string" },
         "default-agent": { type: "string" },
         base: { type: "string" },
@@ -182,6 +267,12 @@ export async function main(args = process.argv.slice(2)) {
         confirm: { type: "string" },
         final: { type: "boolean" },
         retry: { type: "boolean" },
+        "expected-state": { type: "string" },
+        "expected-launch": { type: "string" },
+        store: { type: "string" },
+        feature: { type: "string" },
+        component: { type: "string" },
+        assignment: { type: "string" },
       },
     });
     const [command, change, task] = p;
@@ -195,16 +286,34 @@ export async function main(args = process.argv.slice(2)) {
       throw new Error(`Unknown agent ${v.agent}; available: ${harnessIds().join(", ")}`);
     if (v.agent !== undefined && ["worker", "begin", "report"].includes(command))
       throw new Error("Worker lifecycle commands use the saved batch harness; do not pass --agent");
+    if (v["expected-state"] !== undefined &&
+        (!["launch", "retry", "recover", "integrate", "reconcile", "feature"].includes(command) || !/^[a-f0-9]{64}$/.test(v["expected-state"])))
+      throw new Error("Invalid expected runner state");
+    if (v["expected-launch"] !== undefined &&
+        (!["launch", "retry"].includes(command) || !/^[a-f0-9]{64}$/.test(v["expected-launch"])))
+      throw new Error("Invalid expected launch settings");
     let result: unknown;
+    const planningCommand = ["models", "planning-rules", "validate", "execution-settings"].includes(command);
+    const planningProject = v.store && planningCommand ? storeProjectRoot(v.store, v.component) : undefined;
+    if ((v.feature || v.component || v.assignment) && !v.store) throw new Error("Store scope identifiers require --store");
+    if (v.store && command !== "init" && !planningCommand && (!v.feature || !v.component || !["feature", "launch", "retry", "worker", "begin", "report", "status", "integrate", "recover", "reconcile", "attach", "cleanup"].includes(command)))
+      throw new Error("Store execution requires --store, --feature and --component on an execution command");
+    if (v.store && (["worker", "begin", "report"].includes(command) || command === "feature" && ["worker", "begin", "report"].includes(change)) && !v.assignment) throw new Error("Store callbacks require --assignment");
+    const execution = v.store && command !== "init" && !planningCommand ? resolveBoundExecutionContext({ implementationRoot: process.cwd(), storeRoot: v.store,
+      featureId: v.feature!, componentId: v.component!, change: command === "feature" ? task : change, assignmentId: v.assignment }) : undefined;
     if (v.all && command !== "cleanup") throw new Error("--all requires cleanup");
-    if (v.confirm && !["cleanup", "feature"].includes(command)) throw new Error("--confirm requires cleanup or feature approve");
-    if (v["dry-run"] && !["cleanup", "launch", "retry", "feature"].includes(command)) throw new Error("--dry-run is supported only for cleanup, launch/retry and feature previews");
+    if (v.confirm && !["cleanup", "feature", "execution-settings"].includes(command))
+      throw new Error("--confirm requires cleanup, feature approve, or execution-settings");
+    if (v["dry-run"] && !["cleanup", "launch", "retry", "feature", "execution-settings"].includes(command))
+      throw new Error("--dry-run is supported only for cleanup, launch/retry, feature previews, and execution-settings");
     if ((v.final || v.retry) && command !== "feature") throw new Error("--final and --retry require feature");
     if (v["default-agent"] !== undefined && command !== "init")
       throw new Error("--default-agent is supported only by init");
     if (command === "feature") {
-      const action = change, name = task, feature = new Feature();
+      const action = change, name = task, feature = new Feature(process.cwd(), v["expected-state"], execution);
       if (!action || !name || p.length !== 3) throw new Error("Use feature <action> <change>");
+      if (v["expected-state"] && (v["dry-run"] || !["start", "adopt", "approve", "review", "fix", "integrate", "recover", "archive"].includes(action)))
+        throw new Error("Expected runner state requires a managed operation");
       if (v.agent || v["default-model"] || v["default-effort"] || v.base || v.tasks)
         throw new Error("Feature agents/base are frozen by plan approval; use --file SETTINGS with feature approve");
       if (v["dry-run"] && !["approve", "review", "fix", "archive"].includes(action))
@@ -221,7 +330,7 @@ export async function main(args = process.argv.slice(2)) {
           if (v.final) result = v["dry-run"] ? feature.finalPreview(name) : feature.approveFinal(name, v.confirm ?? "");
           else {
             if (!v.file) throw new Error("Plan approval requires --file SETTINGS containing implementation, review, and repair settings");
-            const input = json<FeatureSettings>(v.file);
+            const input = readSettingsInput(v.file) as FeatureSettings;
             result = v["dry-run"] ? feature.planPreview(name, input) : feature.approve(name, input, v.confirm ?? "");
           }
           break;
@@ -245,16 +354,26 @@ export async function main(args = process.argv.slice(2)) {
         default: throw new Error(`Unknown feature action: ${action}`);
       }
     }
-    else if (command === "init") result = init(process.cwd(), v.agent ?? "codex", v["default-agent"], v["default-model"]);
+    else if (command === "init") {
+      if (v.store) {
+        if (!v.file || v.feature || v.component || v.assignment || v.agent || v["default-agent"] || v["default-model"])
+          throw new Error("Store setup requires init --store CHECKOUT --file MANIFEST; harness settings come from the manifest");
+        result = initStore({ storeRoot: v.store, manifest: readSettingsInput(v.file) });
+      } else result = init(process.cwd(), v.agent ?? "codex", v["default-agent"], v["default-model"]);
+    }
     else if (command === "models") {
       let configuredVersion: 1 | 2 | undefined;
       let defaultAgent: string | undefined;
-      if (!v.agent) {
+      let configured: ReturnType<typeof configFrom> | undefined;
+      let catalogCwd = process.cwd();
+      if (!v.agent || v.catalog) {
         try {
-          const root = repository(process.cwd()).root;
+          const root = planningProject ?? repository(process.cwd()).root;
           const path = resolve(root, "openspec/runner.yaml");
           if (existsSync(path)) {
             const config = configFrom(parse(readFileSync(path, "utf8")));
+            configured = config;
+            catalogCwd = root;
             configuredVersion = config.version;
             defaultAgent = config.defaultAgent;
           }
@@ -263,16 +382,39 @@ export async function main(args = process.argv.slice(2)) {
         }
       }
       const adapter = getHarness(v.agent ?? defaultAgent ?? "codex");
-      const discovered = await adapter.models();
-      result = v.agent || configuredVersion === 2
+      if (v.catalog) {
+        let interrupted: number | undefined;
+        const sigint = () => { interrupted ??= 130; }, sigterm = () => { interrupted ??= 143; };
+        // Own only this read-only catalog request, never mutation commands.
+        process.on("SIGINT", sigint); process.on("SIGTERM", sigterm);
+        try {
+          const catalog = await modelCatalog(adapter.id, catalogCwd, configured?.agents[adapter.id]?.defaultModel);
+          result = catalog;
+          if (interrupted) {
+            const uncertain = catalog.reason?.includes("Process termination is uncertain") ? "; process termination is uncertain" : "";
+            throw Object.assign(new Error(`Model catalog interrupted${uncertain}`), { exitCode: interrupted });
+          }
+        } finally {
+          process.removeListener("SIGINT", sigint); process.removeListener("SIGTERM", sigterm);
+        }
+      }
+      else {
+        const discovered = await adapter.models();
+        result = v.agent || configuredVersion === 2
         ? discovered
         : adapter.id === "codex"
           ? discovered.models
           : discovered;
+      }
+    } else if (command === "execution-settings") {
+      if (!change || p.length !== 2 || !v.file || !!v["dry-run"] === !!v.confirm)
+        throw new Error("Use execution-settings <change> --file PATCH with --dry-run or --confirm TOKEN");
+      if (planningProject && v.assignment) throw new Error("Imported settings are frozen; edit Store planning inputs and obtain renewed coordinator approval");
+      result = editExecutionSettings(change, readSettingsInput(v.file), v.confirm, v.store ?? process.cwd(), planningProject);
     } else if (command === "planning-rules") {
       if (!v.agent || v.agent === "all") throw new Error("planning-rules requires --agent HARNESS");
-      let root = process.cwd();
-      try { root = repository(process.cwd()).root; } catch {
+      let root = planningProject ?? process.cwd();
+      try { root = planningProject ?? repository(process.cwd()).root; } catch {
         // Bundled rules are useful while planning before a repository exists.
       }
       let agentConfig;
@@ -285,11 +427,11 @@ export async function main(args = process.argv.slice(2)) {
     }
     else {
       if (!change) throw new Error("Specify a change name");
-      const r = new Runner(),
+      const r = new Runner(process.cwd(), v["expected-state"], execution),
         ids = v.tasks?.split(",").map((x) => x.trim()) ?? [];
       switch (command) {
         case "validate": {
-          const plan = loadPlan(r.repo.root, change);
+          const plan = planningProject ? loadPlan(planningProject, change) : r.plan(change);
           result = {
             valid: true,
             agent: plan.agent,
@@ -297,16 +439,17 @@ export async function main(args = process.argv.slice(2)) {
             tasks: plan.tasks,
             assignments: plan.assignments,
             fingerprint: plan.fingerprint,
-            openspec: readiness(r.repo.root, change),
+            openspec: readiness(planningProject ?? r.repo.root, change),
+            ...(planningProject ? { planningRoot: planningProject, implementationRoot: r.repo.root } : {}),
           };
           break;
         }
         case "status":
-          result = readFeature(r.repo.stateDir, change) ? new Feature().status(change) : r.status(change);
+          result = readFeature(r.repo.stateDir, change) ? new Feature(process.cwd(), undefined, execution).status(change) : r.status(change);
           break;
         case "launch":
         case "retry": {
-          const plan = loadPlan(r.repo.root, change),
+          const plan = r.plan(change),
             selected = command === "retry" ? [task] : ids,
             selectedAgent = v.agent ?? plan.agent ?? plan.config.defaultAgent ?? "codex",
             adapter = getHarness(selectedAgent),
@@ -341,7 +484,7 @@ export async function main(args = process.argv.slice(2)) {
                   throw e;
               }
             } else if (selected.some((id) => !plan.assignments[id]?.model || plan.assignments[id].model === "session")) {
-              throw new Error("Claude calling-session model inheritance is unsupported; pass --default-model or assign explicit models");
+              throw new Error(`${adapter.displayName} calling-session model inheritance is unsupported; pass --default-model or assign explicit models`);
             }
           }
           if (inherited && v["default-effort"])
@@ -357,10 +500,15 @@ export async function main(args = process.argv.slice(2)) {
             command === "retry",
             selectedAgent,
           );
-          if (selectedAgent === "codex" && preview.tasks.some((t) => !t.settings.reasoningEffort)) {
-            const discovered = await adapter.models();
-            for (const m of (discovered.models ?? []) as any[])
-              if (typeof m.defaultReasoningEffort === "string") defaults.set(m.model, m.defaultReasoningEffort);
+          if (!managed && selectedAgent === "codex") {
+            const catalog = await modelCatalog(selectedAgent, r.repo.root, undefined, true);
+            for (const entry of catalog.entries)
+              if (entry.defaultEffort) defaults.set(entry.selector, entry.defaultEffort);
+            for (const { settings } of preview.tasks) {
+              const entry = catalog.entries.find(item => item.selector === settings.model);
+              if (settings.reasoningEffort && entry?.efforts?.length && !entry.efforts.includes(settings.reasoningEffort))
+                throw new Error(`Codex model ${settings.model} does not advertise effort ${settings.reasoningEffort}; choose ${entry.efforts.join(", ")}`);
+            }
             for (const t of preview.tasks)
               if (
                 !t.settings.reasoningEffort &&
@@ -370,10 +518,16 @@ export async function main(args = process.argv.slice(2)) {
                   `No default effort advertised for ${t.settings.model}; set reasoningEffort in execution.yaml or --default-effort for inherited tasks`,
                 );
           }
+          const capabilities = await adapter.capabilities(r.repo.root, preview.tasks[0]?.settings);
+          if (selectedAgent === "claude" && capabilities.supported) {
+            const unsupported = preview.tasks.find(({ settings }) => settings.effort &&
+              (!capabilities.features.effort || capabilities.supportedEfforts?.length && !capabilities.supportedEfforts.includes(settings.effort)));
+            if (unsupported) throw new Error(`Claude CLI does not support effort ${unsupported.settings.effort}`);
+          }
           if (v["dry-run"]) {
-            const capabilities = await adapter.capabilities(r.repo.root, preview.tasks[0]?.settings);
             result = {
               ...preview,
+              executionIdentity: launchIdentity(preview, defaults),
               capabilities,
               permissionPolicy: {
                 permissionMode: agentConfig?.permissionMode ?? (selectedAgent === "claude" ? "dontAsk" : undefined),
@@ -381,6 +535,9 @@ export async function main(args = process.argv.slice(2)) {
               },
               tasks: preview.tasks.map((t) => ({
                 ...t,
+                ...(!managed && { modelSource: plan.assignments[t.task].model && plan.assignments[t.task].model !== "session"
+                  ? "Explicit task assignment takes precedence"
+                  : v["default-model"] ? "Launch default" : configured === "session" ? "Calling session" : "Project default" }),
                 settings: {
                 ...t.settings,
                   reasoningEffort:
@@ -390,17 +547,8 @@ export async function main(args = process.argv.slice(2)) {
               })),
             };
           } else {
-            const capabilities = await adapter.capabilities(r.repo.root, preview.tasks[0]?.settings);
             if (!capabilities.supported)
               throw new Error(`${adapter.displayName} is not ready: ${capabilities.reasons.join("; ")}`);
-            if (selectedAgent === "claude" && preview.tasks.some((entry) => entry.settings.effort) && !capabilities.features.effort)
-              throw new Error("Claude CLI does not advertise --effort; omit effort or install a compatible CLI");
-            if (selectedAgent === "claude" && capabilities.supportedEfforts?.length) {
-              const supportedEfforts = capabilities.supportedEfforts;
-              const unsupported = preview.tasks.map((entry) => entry.settings.effort).filter((effort) => effort && !supportedEfforts.includes(effort));
-              if (unsupported.length)
-                throw new Error(`Claude CLI does not support effort ${unsupported[0]}; supported values: ${supportedEfforts.join(", ")}`);
-            }
             result = r.launch(
               change,
               selected,
@@ -409,6 +557,7 @@ export async function main(args = process.argv.slice(2)) {
               command === "retry",
               defaults,
               selectedAgent,
+              v["expected-launch"],
             );
           }
           break;
@@ -487,6 +636,6 @@ export async function main(args = process.argv.slice(2)) {
     console.error(
       jsonOutput ? JSON.stringify({ error: e.message }) : `Error: ${e.message}`,
     );
-    process.exitCode = 1;
+    process.exitCode = e.exitCode === 130 || e.exitCode === 143 ? e.exitCode : 1;
   }
 }

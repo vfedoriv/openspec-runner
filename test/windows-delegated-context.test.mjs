@@ -9,6 +9,23 @@ import { fileURLToPath } from "node:url";
 const native = { skip: process.platform !== "win32" };
 const helper = fileURLToPath(new URL("../bin/windows-context.ps1", import.meta.url));
 
+test("Windows protects long Store snapshot paths without dropping stream checks", native, async t => {
+  const protection = await import("../dist/windows-context.js");
+  const home = mkdtempSync(join(tmpdir(), "runner-long-store-context-"));
+  const stateDir = join(home, ".openspec-runner", "a".repeat(64), "runtime");
+  mkdirSync(stateDir, { recursive: true });
+  const root = join(stateDir, "component-context", "shared-product-feature", "assigned-component-implementation", "0");
+  const request = { stateDir, journalPath: join(stateDir, "protection.json"), requireStandard: false,
+    roots: [{ path: root, files: [{ path: "components/api/openspec/changes/long-feature/requirements/spec.md", content: "Approved requirements\n" }] }] };
+  t.after(() => { protection.restoreWindowsContext(request); rmSync(home, { recursive: true, force: true }); });
+  const file = join(root, request.roots[0].files[0].path);
+  assert.ok(file.length > 260);
+  protection.sealWindowsContext(request);
+  assert.equal(readFileSync(file, "utf8"), "Approved requirements\n");
+  assert.throws(() => writeFileSync(file, "changed"), /EACCES|EPERM/);
+  protection.verifyWindowsContext(request);
+});
+
 function restoreEntries(journal, targets) {
   execFileSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", helper], {
     input: JSON.stringify({ operation: "restore", sid: journal.sid, targets }), windowsHide: true,
@@ -139,4 +156,30 @@ test("Windows context rejects a named stream on an assignment directory", native
   writeFileSync(`${root}:injected`, "unexpected");
   assert.throws(() => sealWindowsContext({ stateDir, journalPath, roots: [{ path: root, files: [] }] }), /alternate data stream/);
   assert.equal(existsSync(journalPath), false);
+});
+
+test("Windows protected context inventory covers the Store planning project with the shared contract and references", async t => {
+  const { expectedContextPaths } = await import("../dist/component-state.js");
+  const { windowsContextRequest, validateWindowsContextInventory, sealWindowsContext, verifyWindowsContext, restoreWindowsContext } = await import("../dist/windows-context.js");
+  const store = mkdtempSync(join(tmpdir(), "runner-store-acl-"));
+  const stateDir = join(store, ".openspec-runner", "clone", "runtime");
+  const files = [{ path: "components/api/openspec/runner.yaml", content: "approved configuration" }];
+  const assignment = { version: 2, featureId: "feature", id: "issue", contract: { files: [{ path: "contract", content: "shared" }],
+    references: [{ files: [{ path: "reference", content: "reference" }] }] }, planningSource: { kind: "store", files } };
+  const contextPaths = expectedContextPaths({ stateDir, assignment });
+  const request = windowsContextRequest(stateDir, { assignment, contextPaths });
+  t.after(() => { if (process.platform === "win32") restoreWindowsContext(request); rmSync(store, { recursive: true, force: true }); });
+  assert.deepEqual(request.roots.map(root => root.files), [assignment.contract.files, assignment.contract.references[0].files, files]);
+  assert.equal(request.roots[2].path, join(stateDir, "component-context", "feature", "issue", "2"));
+  validateWindowsContextInventory(request);
+  if (process.platform === "win32") {
+    mkdirSync(stateDir, { recursive: true });
+    // The native fixture applies and inspects ACLs without starting a delegated worker.
+    const inventory = { ...request, requireStandard: false };
+    sealWindowsContext(inventory);
+    verifyWindowsContext(inventory);
+    const config = join(request.roots[2].path, files[0].path);
+    assert.equal(readFileSync(config, "utf8"), "approved configuration");
+    assert.throws(() => writeFileSync(config, "tampered"), { code: /EACCES|EPERM/ });
+  }
 });

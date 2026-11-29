@@ -7,7 +7,7 @@ import {
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { parse, stringify } from "yaml";
 import type { HarnessSettings } from "./harnesses/types.js";
-import { committedBlob, contextFingerprint, safeContextPath, type PinnedContext, type ContextFile } from "./openspec-context.js";
+import { committedBlob, committedBlobs, contextFingerprint, safeContextPath, type PinnedContext, type ContextFile } from "./openspec-context.js";
 import { tasksFrom } from "./plan.js";
 import { attempt, git, gitRaw, repository } from "./system.js";
 import { affectedDependents, dependencyBlockers } from "./coordination-dependencies.js";
@@ -15,6 +15,7 @@ import { publishExclusive } from "./platform-files.js";
 import { resolveCommand } from "./platform-command.js";
 import { archivePaths, storeArchiveRoot } from "./archive-paths.js";
 import { gitHooksPath } from "./platform-paths.js";
+import { loadSourcePlan, storeId, type StorePlanningSource } from "./planning-source.js";
 
 export interface ComponentSettings {
   implementation: HarnessSettings;
@@ -35,47 +36,49 @@ export interface ComponentDefinition {
 }
 export type SharedTaskMilestone = { type: "merged"; componentId: string } | { type: "final-verification" };
 export interface VerificationCommand { componentId: string; command: string[] }
-export interface FeatureManifest {
-  version: 1;
+type Version = 1 | 2;
+export type StoreComponentDefinition = ComponentDefinition & { planning: Pick<StorePlanningSource, "repository" | "openspecRoot"> };
+export type FeatureManifest = {
   featureId: string;
   storeId: string;
   sharedChange: string;
   coordinationBranch: string;
-  components: Record<string, ComponentDefinition>;
   taskMapping: Record<string, SharedTaskMilestone[]>;
   verification: VerificationCommand[];
   completion: { requireAllMerged: true };
-}
+} & ({ version: 1; components: Record<string, ComponentDefinition> } |
+     { version: 2; components: Record<string, StoreComponentDefinition> });
 export interface RecordIdentity {
-  version: 1;
+  version: Version;
   id: string;
   featureId: string;
   operationId: string;
   createdAt: string;
 }
-export interface ComponentSnapshot {
+export interface CodeSnapshot {
   repository: string;
   change: string;
   base: string;
   planFingerprint: string;
   settings: ComponentSettings;
 }
-export interface ApprovalRecord extends RecordIdentity {
+export type ComponentSnapshot = CodeSnapshot & ({ planningSource?: never } | { planningSource: StorePlanningSource });
+export type ApprovalRecord = RecordIdentity & {
   kind: "approval";
   manifestFingerprint: string;
   contract: PinnedContext;
-  components: Record<string, ComponentSnapshot>;
   verification: VerificationCommand[];
   consent: { token: string; approvedBy: string };
-}
-export interface AssignmentRecord extends RecordIdentity, ComponentSnapshot {
+} & ({ version: 1; components: Record<string, CodeSnapshot & { planningSource?: never }> } |
+     { version: 2; components: Record<string, CodeSnapshot & { planningSource: StorePlanningSource }> });
+export type AssignmentRecord = RecordIdentity & CodeSnapshot & {
   kind: "assignment";
   approvalId: string;
   componentId: string;
   owner: string;
   contract: PinnedContext;
   dependencies: (ComponentDependency & { commit: string })[];
-}
+} & ({ version: 1; planningSource?: never } | { version: 2; planningSource: StorePlanningSource });
 export interface ReviewFinding {
   id: string;
   category: "correctness" | "security" | "spec" | "verification" | "style" | "improvement";
@@ -86,7 +89,9 @@ export interface ReviewFinding {
   owner?: string;
 }
 export interface VerificationEvidence { command: string[]; exitCode: number; evidence: string }
-export interface SubmissionRecord extends RecordIdentity {
+export type StoreTaskEvidence = { kind: "baseline"; base: string } |
+  { kind: "integrated"; attemptId: string; workerCommit: string; integrationCommit: string };
+export type SubmissionRecord = RecordIdentity & {
   kind: "submission";
   assignmentId: string;
   owner: string;
@@ -98,10 +103,10 @@ export interface SubmissionRecord extends RecordIdentity {
   planFingerprint: string;
   contractFingerprint: string;
   result?: { branch: string; commit: string };
-  tasks: { id: string; completed: boolean }[];
   review?: { commit: string; findings: ReviewFinding[] };
   verification: VerificationEvidence[];
-}
+} & ({ version: 1; tasks: { id: string; completed: boolean }[] } |
+     { version: 2; planningRevision: string; tasks: { id: string; completed: true; evidence: StoreTaskEvidence }[] });
 export interface ArchiveBases { components: CommitTuple; store?: string }
 export interface ArchiveScope { componentIds: string[]; includeStore: boolean; storeDeliveryBranch?: string }
 export type CommitTuple = Record<string, string>;
@@ -133,8 +138,9 @@ function keys(value: Record<string, any>, allowed: string[], label: string) {
 function text(value: unknown, label: string): asserts value is string {
   if (typeof value !== "string" || !value.trim() || value.includes("\0")) fail(`${label} must be nonempty text`);
 }
-export function validateId(options: { value: unknown; label?: string }): asserts options is { value: string; label?: string } {
+export function validateId(options: { value: unknown; label?: string; version?: Version }): asserts options is { value: string; label?: string; version?: Version } {
   if (typeof options.value !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(options.value) || ["__proto__", "prototype", "constructor"].includes(options.value)) fail(`${options.label ?? "record"} ID is unsafe`);
+  if (options.version === 2) storeId(options.value);
 }
 function id(value: unknown, label: string) { validateId({ value, label }); }
 function sha(value: unknown, label: string) {
@@ -179,7 +185,7 @@ function harness(value: unknown, label: string) {
   keys(settings, ["harness", "model", "requestedModel", "effort", "reasoningEffort", "options", "observedModel", "sources"], label);
   text(settings.model, `${label}.model`);
   for (const key of ["harness", "requestedModel", "effort", "reasoningEffort", "observedModel"]) if (settings[key] !== undefined) text(settings[key], `${label}.${key}`);
-  if (settings.harness !== undefined && !["codex", "claude"].includes(settings.harness)) fail(`${label}.harness is unsupported`);
+  if (settings.harness !== undefined && !["codex", "claude", "copilot", "copilot-vscode"].includes(settings.harness)) fail(`${label}.harness is unsupported`);
   if (settings.sources !== undefined) for (const source of array(settings.sources, `${label}.sources`)) text(source, "setting source");
   if (settings.options !== undefined) {
     obj(settings.options, `${label}.options`); canonical(settings.options);
@@ -270,12 +276,24 @@ export function decodeManifest(options: { value: unknown; sharedTasks?: { id: st
   const value = typeof options.value === "string" ? parse(options.value) : options.value;
   const m = obj(value, "manifest");
   keys(m, ["version", "featureId", "storeId", "sharedChange", "coordinationBranch", "components", "taskMapping", "verification", "completion"], "manifest");
-  if (m.version !== 1) fail("unsupported manifest version");
+  if (m.version !== 1 && m.version !== 2) fail("unsupported manifest version");
   id(m.featureId, "feature"); id(m.storeId, "Store"); id(m.sharedChange, "shared change"); branch(m.coordinationBranch, "coordination branch");
+  if (m.version === 2) { storeId(m.featureId); storeId(m.sharedChange); }
   const components = obj(m.components, "components");
+  const projects = new Set<string>();
   if (!Object.keys(components).length) fail("manifest requires components");
   for (const [componentId, value] of Object.entries(components)) {
-    id(componentId, "component"); const c = obj(value, "component"); keys(c, ["repository", "change", "deliveryBranch", "settings", "dependencies"], "component");
+    id(componentId, "component"); const c = obj(value, "component"); keys(c, ["repository", "change", "deliveryBranch", "settings", "dependencies", ...(m.version === 2 ? ["planning"] : [])], "component");
+    if (m.version === 2) {
+      const planning = obj(c.planning, "version 2 Store planning selection");
+      keys(planning, ["repository", "openspecRoot"], "Store planning");
+      repo(planning.repository, "planning repository");
+      storeId(c.change);
+      if (planning.openspecRoot !== `components/${storeId(componentId)}/openspec`) fail("Store planning root must match component ID");
+      const key = componentId.toUpperCase();
+      if (projects.has(key)) fail("Store planning roots have a portable path alias");
+      projects.add(key);
+    }
     repo(c.repository, "component repository"); id(c.change, "component change"); branch(c.deliveryBranch, "delivery branch"); execution(c.settings);
     const seen = new Set<string>();
     for (const d of array(c.dependencies, "dependencies")) {
@@ -314,8 +332,15 @@ export function decodeManifest(options: { value: unknown; sharedTasks?: { id: st
 }
 
 const identityKeys = ["version", "id", "featureId", "operationId", "createdAt", "kind"];
-function snapshot(c: Record<string, any>) {
+function snapshot(c: Record<string, any>, version: Version, componentId: string, contract: PinnedContext) {
   repo(c.repository, "repository"); id(c.change, "change"); sha(c.base, "base"); fingerprint(c.planFingerprint, "plan fingerprint"); execution(c.settings);
+  if (version === 2) {
+    const source = c.planningSource;
+    if (source?.kind !== "store") fail("version 2 requires a Store planning source");
+    const plan = loadSourcePlan(source);
+    if (source.repository !== contract.repository || source.change !== c.change || source.openspecRoot !== `components/${componentId}/openspec` ||
+        plan.fingerprint !== c.planFingerprint) fail("Store component planning source differs from approved selection");
+  }
 }
 function consent(value: unknown) {
   const c = obj(value, "consent"); keys(c, ["token", "approvedBy"], "consent"); fingerprint(c.token, "consent token"); text(c.approvedBy, "consent approvedBy");
@@ -331,33 +356,40 @@ function archiveBases(value: unknown) {
   if (!Object.keys(components).length && bases.store === undefined) fail("archive bases require targets");
   if (bases.store !== undefined) sha(bases.store, "Store archive base");
 }
-function archiveScope(value: unknown) {
+function archiveScope(value: unknown, version: 1 | 2 = 1) {
   const scope = obj(value, "archive scope"); keys(scope, ["componentIds", "includeStore", "storeDeliveryBranch"], "archive scope");
   const ids = array(scope.componentIds, "archive component IDs"); for (const item of ids) id(item, "archive component");
   if (new Set(ids).size !== ids.length || typeof scope.includeStore !== "boolean" || (!ids.length && !scope.includeStore)) fail("archive scope requires unique explicit targets");
-  if (scope.includeStore) branch(scope.storeDeliveryBranch, "Store canonical delivery branch");
+  if (scope.includeStore || version === 2) branch(scope.storeDeliveryBranch, "Store canonical delivery branch");
   else if (scope.storeDeliveryBranch !== undefined) fail("Store branch requires Store archive target");
 }
 export function decodeRecord(options: { value: unknown }): CoordinationRecord {
   const value = typeof options.value === "string" ? JSON.parse(options.value) : options.value;
   const r = obj(value, "record");
-  if (r.version !== 1) fail("unsupported record version");
-  for (const key of ["id", "featureId", "operationId"]) id(r[key], key);
+  if (r.version !== 1 && r.version !== 2) fail("unsupported record version");
+  const planningKeys = r.version === 2 ? ["planningSource"] : [];
+  for (const key of ["id", "featureId", "operationId"]) validateId({ value: r[key], label: key, version: r.version });
+  if (r.version === 2) {
+    for (const key of ["assignmentId", "submissionId", "componentId", "approvalId", "acceptanceId", "preparedEventId", "completionEventId", "reviewEventId", "targetOperationId", "change"])
+      if (r[key] !== undefined) storeId(r[key]);
+    if (r.contract?.change !== undefined) storeId(r.contract.change);
+  }
   text(r.createdAt, "createdAt"); if (!/^\d{4}-\d\d-\d\dT/.test(r.createdAt) || !Number.isFinite(Date.parse(r.createdAt))) fail("createdAt requires an ISO timestamp");
   if (r.kind === "approval") {
     keys(r, [...identityKeys, "manifestFingerprint", "contract", "components", "verification", "consent"], "approval");
     fingerprint(r.manifestFingerprint, "manifest fingerprint"); decodePinnedContext({ value: r.contract }); id(r.contract.change, "primary contract change"); consent(r.consent);
     const components = obj(r.components, "approval components"); if (!Object.keys(components).length) fail("approval requires components");
     for (const [componentId, value] of Object.entries(components)) {
-      id(componentId, "component"); const c = obj(value, "component snapshot"); keys(c, ["repository", "change", "base", "planFingerprint", "settings"], "component snapshot"); snapshot(c);
+      id(componentId, "component"); const c = obj(value, "component snapshot"); keys(c, ["repository", "change", "base", "planFingerprint", "settings", ...planningKeys], "component snapshot"); snapshot(c, r.version, componentId, r.contract);
     }
     verificationCommands(r.verification, components);
   } else if (r.kind === "assignment") {
-    keys(r, [...identityKeys, "approvalId", "componentId", "owner", "repository", "change", "base", "planFingerprint", "contract", "settings", "dependencies"], "assignment");
-    id(r.approvalId, "approval"); id(r.componentId, "component"); text(r.owner, "owner"); snapshot(r); decodePinnedContext({ value: r.contract }); id(r.contract.change, "primary contract change");
+    keys(r, [...identityKeys, "approvalId", "componentId", "owner", "repository", "change", "base", "planFingerprint", "contract", "settings", "dependencies", ...planningKeys], "assignment");
+    id(r.approvalId, "approval"); id(r.componentId, "component"); text(r.owner, "owner"); decodePinnedContext({ value: r.contract }); id(r.contract.change, "primary contract change"); snapshot(r, r.version, r.componentId, r.contract);
     for (const d of array(r.dependencies, "dependencies")) dependency(d, true);
   } else if (r.kind === "submission") {
-    keys(r, [...identityKeys, "assignmentId", "owner", "repository", "change", "outcome", "reason", "base", "planFingerprint", "contractFingerprint", "result", "tasks", "review", "verification"], "submission");
+    keys(r, [...identityKeys, "assignmentId", "owner", "repository", "change", "outcome", "reason", "base", "planFingerprint", "contractFingerprint", "result", "tasks", "review", "verification", ...(r.version === 2 ? ["planningRevision"] : [])], "submission");
+    if (r.version === 2) sha(r.planningRevision, "planning revision");
     id(r.assignmentId, "assignment"); text(r.owner, "owner"); repo(r.repository, "repository"); id(r.change, "change"); sha(r.base, "base"); fingerprint(r.planFingerprint, "plan fingerprint"); fingerprint(r.contractFingerprint, "contract fingerprint");
     if (!["completed", "blocked", "failed"].includes(r.outcome)) fail("invalid submission outcome");
     if (r.outcome !== "completed") text(r.reason, "blocked/failed reason"); else if (!r.result || !r.review) fail("completed submission requires result and review");
@@ -365,9 +397,19 @@ export function decodeRecord(options: { value: unknown }): CoordinationRecord {
     if (r.result !== undefined) { const result = obj(r.result, "result"); keys(result, ["branch", "commit"], "result"); branch(result.branch, "result branch"); sha(result.commit, "result commit"); }
     const tasks = new Set<string>();
     for (const entry of array(r.tasks, "tasks")) {
-      const task = obj(entry, "task"); keys(task, ["id", "completed"], "task"); text(task.id, "task ID");
+      const task = obj(entry, "task"); keys(task, ["id", "completed", ...(r.version === 2 ? ["evidence"] : [])], "task"); text(task.id, "task ID");
       if (tasks.has(task.id)) fail("duplicate task ID"); tasks.add(task.id);
       if (typeof task.completed !== "boolean") fail("task completed must be boolean");
+      if (r.version === 2) {
+        if (!task.completed) fail("Store task evidence requires a completed task");
+        const proof = obj(task.evidence, "Store task evidence");
+        if (proof.kind === "baseline") {
+          keys(proof, ["kind", "base"], "baseline task evidence"); sha(proof.base, "baseline base");
+        } else if (proof.kind === "integrated") {
+          keys(proof, ["kind", "attemptId", "workerCommit", "integrationCommit"], "integrated task evidence");
+          storeId(proof.attemptId); sha(proof.workerCommit, "worker commit"); sha(proof.integrationCommit, "integration commit");
+        } else fail("unknown Store task evidence kind");
+      }
     }
     if (r.review !== undefined) { const review = obj(r.review, "review"); keys(review, ["commit", "findings"], "review"); sha(review.commit, "review commit"); findings(review.findings); }
     evidence(r.verification);
@@ -390,12 +432,12 @@ export function decodeRecord(options: { value: unknown }): CoordinationRecord {
     } else if (r.type === "reviewed") {
       keys(r, [...common, "stage", "tuple", "verification", "findings", "approvalId", "snapshotToken", "reviewedBy", "summary"], "review event");
       if (!["combined", "final"].includes(r.stage)) fail("invalid review stage"); tuple(r.tuple); evidence(r.verification); findings(r.findings);
-      if ([r.approvalId, r.snapshotToken, r.reviewedBy, r.summary].some(value => value !== undefined)) {
+      if (r.version === 2 || [r.approvalId, r.snapshotToken, r.reviewedBy, r.summary].some(value => value !== undefined)) {
         id(r.approvalId, "review approval"); fingerprint(r.snapshotToken, "review snapshot token"); text(r.reviewedBy, "reviewedBy"); text(r.summary, "review summary");
       }
     } else if (r.type === "completed") {
       keys(r, [...common, "tuple", "reviewEventId", "consent", "archiveScope", "archive", "archiveToken", "archiveBases"], "completion event"); tuple(r.tuple); id(r.reviewEventId, "review event"); consent(r.consent);
-      if (r.archive !== undefined) { archiveScope(r.archive); fingerprint(r.archiveToken, "archive token"); }
+      if (r.archive !== undefined) { archiveScope(r.archive, r.version); fingerprint(r.archiveToken, "archive token"); }
       if (r.archiveBases !== undefined) archiveBases(r.archiveBases);
       if (r.archiveScope !== undefined) for (const path of array(r.archiveScope, "archiveScope")) safeContextPath(path);
     } else if (r.type === "delivery-accepted") {
@@ -404,8 +446,9 @@ export function decodeRecord(options: { value: unknown }): CoordinationRecord {
       text(r.reviewedBy, "delivered reviewedBy"); text(r.summary, "delivered review summary"); findings(r.findings); evidence(r.verification);
     } else if (r.type === "archive-approved") {
       keys(r, [...common, "snapshotToken", "completionEventId", "scope", "bases", "consent"], "archive approval");
-      fingerprint(r.snapshotToken, "archive snapshot token"); id(r.completionEventId, "completion event"); archiveScope(r.scope); consent(r.consent); if (r.bases !== undefined) archiveBases(r.bases);
+      fingerprint(r.snapshotToken, "archive snapshot token"); id(r.completionEventId, "completion event"); archiveScope(r.scope, r.version); consent(r.consent); if (r.bases !== undefined) archiveBases(r.bases);
     } else if (["archive-prepared", "archive-delivered"].includes(r.type)) {
+      if (r.version === 2 && (!r.base || !r.completionEventId || !r.snapshotToken || (r.type === "archive-prepared" ? !r.preparedBranch || !r.evidence : !r.preparedEventId))) fail("Store archive evidence requires a Store-owned archive transaction");
       keys(r, [...common, "componentId", "commit", "branch", "paths", "preparedBranch", "preparedEventId", "completionEventId", "snapshotToken", "base", "evidence"], "archive event");
       if (r.componentId !== undefined) component(); sha(r.commit, "archive commit"); branch(r.branch, "archive branch");
       if (r.preparedBranch !== undefined) branch(r.preparedBranch, "prepared archive branch");
@@ -460,6 +503,7 @@ export function replayStatus(options: { snapshot: CoordinationSnapshot; approval
   const submissionMap = new Map(submissions.map(record => [record.id, record]));
   const identities = new Set<string>(), operations = new Set<string>();
   for (const record of records) {
+    if (record.version !== manifest.version) fail("record version differs from manifest version");
     if (record.featureId !== manifest.featureId) fail("record feature identity mismatch");
     const key = `${record.kind}/${record.id}`;
     if (identities.has(key)) fail("duplicate record identity"); identities.add(key);
@@ -487,6 +531,7 @@ export function replayStatus(options: { snapshot: CoordinationSnapshot; approval
     const approved = approvalMap.get(assignment.approvalId), component = status.components[assignment.componentId];
     if (!approved || !Object.hasOwn(approved.components, assignment.componentId) || !component) fail("assignment references unknown approval or component");
     const original = approved.components[assignment.componentId];
+    if (assignment.version === 2 && stableDigest({ value: assignment.planningSource }) !== stableDigest({ value: original.planningSource })) fail("Store assignment does not match approval snapshot");
     if (assignment.repository !== original.repository || assignment.change !== original.change || assignment.base !== original.base || assignment.planFingerprint !== original.planFingerprint || stableDigest({ value: assignment.settings }) !== stableDigest({ value: original.settings }) || stableDigest({ value: assignment.contract }) !== stableDigest({ value: approved.contract })) fail("assignment does not match approval snapshot");
     if (!revoked.has(assignment.id)) {
       if (component.assignmentId) fail(`component ${assignment.componentId} has more than one active assignment`);
@@ -497,7 +542,8 @@ export function replayStatus(options: { snapshot: CoordinationSnapshot; approval
     const assignment = assignmentMap.get(submission.assignmentId);
     if (!assignment) fail("submission references unknown assignment");
     const component = status.components[assignment.componentId];
-    const stale = revoked.has(assignment.id) || component.assignmentId !== assignment.id || submission.owner !== assignment.owner || submission.repository !== assignment.repository || submission.change !== assignment.change || submission.base !== assignment.base || submission.planFingerprint !== assignment.planFingerprint || submission.contractFingerprint !== assignment.contract.fingerprint;
+    const stale = revoked.has(assignment.id) || component.assignmentId !== assignment.id || submission.owner !== assignment.owner || submission.repository !== assignment.repository || submission.change !== assignment.change || submission.base !== assignment.base || submission.planFingerprint !== assignment.planFingerprint || submission.contractFingerprint !== assignment.contract.fingerprint ||
+      (submission.version === 2 && submission.planningRevision !== assignment.planningSource?.revision);
     status.submissions[submission.id] = { assignmentId: assignment.id, disposition: stale ? "stale" : "pending", ...(stale ? { reason: "Assignment revoked or approved input identity mismatch" } : {}) };
     if (!stale) {
       component.submissionId = submission.id; component.phase = submission.outcome === "completed" ? "submitted" : submission.outcome;
@@ -546,6 +592,7 @@ export function replayStatus(options: { snapshot: CoordinationSnapshot; approval
       if (event.stage === "final") completed = undefined;
     }
     else if (event.type === "completed") {
+      if (manifest.version === 2 && event.archive && event.archive.storeDeliveryBranch !== manifest.coordinationBranch) fail("Store archive scope requires declared coordination branch");
       const review = reviews.find(review => review.id === event.reviewEventId && review.stage === "final");
       if (!review || review !== [...reviews].reverse().find(review => review.stage === "final" && exactTuple(review.tuple, "final")) || !exactTuple(event.tuple, "final") || stableDigest({ value: event.tuple }) !== stableDigest({ value: review.tuple }) || review.findings.some(blocking) || review.verification.some(check => check.exitCode !== 0)) fail("completion requires the latest passing exact merged tuple review");
       if (review.approvalId && event.consent.token !== stableDigest({ value: { tuple: event.tuple, reviewEventId: review.id, approvalId: review.approvalId, reviewToken: review.snapshotToken, ...(event.archive ? { archive: event.archive, archiveToken: event.archiveToken, ...(event.archiveBases ? { archiveBases: event.archiveBases } : {}) } : {}) } })) fail("completion consent does not bind exact final review and tuple");
@@ -554,19 +601,26 @@ export function replayStatus(options: { snapshot: CoordinationSnapshot; approval
       const accepted = acceptedMilestones.get(event.componentId), assignment = acceptedAssignments.get(event.componentId);
       if (!accepted || !assignment || accepted.id !== event.acceptanceId || event.findings.some(blocking) || event.verification.some(check => check.exitCode !== 0) || stableDigest({ value: event.verification.map(check => check.command) }) !== stableDigest({ value: assignment.settings.verifyIntegration })) fail("delivered acceptance requires current accepted snapshot and passing exact independent checks/review");
     } else if (event.type === "archive-approved") {
+      if (manifest.version === 2 && event.scope.storeDeliveryBranch !== manifest.coordinationBranch) fail("Store archive scope requires declared coordination branch");
       if (!completed || completed.id !== event.completionEventId || event.snapshotToken !== event.consent.token || event.scope.componentIds.some(id => !Object.hasOwn(manifest.components, id))) fail("archive scope approval requires delivery completion and explicit bound consent");
     } else if (event.type === "archive-prepared") {
       if (!completed || completed.id !== event.completionEventId || !event.base || !event.snapshotToken || !event.preparedBranch || !event.evidence?.trim()) fail("archive preparation requires current delivery completion and modern scope/base evidence");
       const approval = events.filter((candidate): candidate is Extract<CoordinationEvent, { type: "archive-approved" }> => candidate.type === "archive-approved" && candidate.sequence < event.sequence && candidate.completionEventId === event.completionEventId && candidate.snapshotToken === event.snapshotToken).at(-1);
       const scope = approval?.scope ?? (completed.archiveToken === event.snapshotToken ? completed.archive : undefined);
       const bases = approval?.bases ?? (completed.archiveToken === event.snapshotToken ? completed.archiveBases : undefined);
-      if (!scope || (event.componentId ? !scope.componentIds.includes(event.componentId) || event.branch !== manifest.components[event.componentId].deliveryBranch : !scope.includeStore || event.branch !== scope.storeDeliveryBranch)) fail("archive prepared result lacks approved exact scope and canonical branch");
-      const base = event.componentId ? bases?.components[event.componentId] : bases?.store;
+      if (!scope || (event.componentId ? !scope.componentIds.includes(event.componentId) || event.branch !== (manifest.version === 2 ? scope.storeDeliveryBranch : manifest.components[event.componentId].deliveryBranch) : !scope.includeStore || event.branch !== scope.storeDeliveryBranch)) fail("archive prepared result lacks approved exact scope and canonical branch");
+      let base = event.componentId ? bases?.components[event.componentId] : bases?.store;
+      if (manifest.version === 2) {
+        const order = [...scope.componentIds].sort().concat(scope.includeStore ? ["@store"] : []);
+        const previous = events.filter((candidate): candidate is Extract<CoordinationEvent, { type: "archive-prepared" | "archive-delivered" }> => candidate.type === "archive-prepared" && candidate.sequence < event.sequence && candidate.completionEventId === event.completionEventId && candidate.snapshotToken === event.snapshotToken);
+        if (order[previous.length] !== (event.componentId ?? "@store")) fail("Store archive preparation requires ordered cumulative project evidence");
+        base = previous.at(-1)?.commit ?? bases?.store;
+      }
       if (!base || event.base !== base) fail("archive prepared base differs from approved consent scope");
       const change = event.componentId ? manifest.components[event.componentId].change : manifest.sharedChange;
       const review = reviews.find(review => review.id === completed!.reviewEventId);
       const contract = approvalMap.get(review?.approvalId ?? status.approvalId ?? "")?.contract;
-      const root = event.componentId ? "openspec" : contract ? storeArchiveRoot(contract, change) : "openspec";
+      const root = event.componentId ? manifest.version === 2 ? manifest.components[event.componentId].planning.openspecRoot : "openspec" : contract ? storeArchiveRoot(contract, change) : "openspec";
       const { active, archived, specs } = archivePaths(root, change), folders = new Set<string>();
       if (!event.paths.length || new Set(event.paths).size !== event.paths.length) fail("archive path scope requires unique changed paths");
       for (const path of event.paths) {
@@ -605,6 +659,19 @@ export function replayStatus(options: { snapshot: CoordinationSnapshot; approval
         if (revokedSoFar.has(event.assignmentId) || receipt.owner !== assignment.owner || receipt.repository !== assignment.repository || receipt.change !== assignment.change || receipt.base !== assignment.base || receipt.planFingerprint !== assignment.planFingerprint || receipt.contractFingerprint !== assignment.contract.fingerprint) continue;
         if (staleAcceptanceAssignments.has(assignment.id) || dependencyBlockers({ manifest, componentId: event.componentId, components: status.components, assignment, historical: true }).length) fail("acceptance requires exact current dependency commits; assignment is stale");
         if (receipt.outcome !== "completed" || receipt.result?.commit !== event.commit || receipt.review?.commit !== event.commit || receipt.review.findings.some(blocking) || receipt.tasks.some(task => !task.completed) || receipt.verification.some(check => check.exitCode !== 0)) fail("acceptance requires a completed exact-commit passing receipt");
+        if (receipt.version === 2 && assignment.version === 2) {
+          const commands = stableDigest({ value: assignment.settings.verifyIntegration });
+          for (const checks of [receipt.verification, event.verification]) {
+            if (!checks || checks.some(check => check.exitCode !== 0) || stableDigest({ value: checks.map(check => check.command) }) !== commands)
+              fail("Store acceptance requires exact passing approved verification on the receipt and acceptance event");
+          }
+          const approved = loadSourcePlan(assignment.planningSource).tasks;
+          const reported = new Map(receipt.tasks.map(task => [task.id, task.evidence]));
+          if (receipt.planningRevision !== assignment.planningSource.revision || approved.length !== reported.size || approved.some(task => {
+            const evidence = reported.get(task.id);
+            return task.completed ? evidence?.kind !== "baseline" || evidence.base !== assignment.base : evidence?.kind !== "integrated";
+          })) fail("Store acceptance requires exact approved task evidence and planning revision");
+        }
         if (component.acceptedCommit !== event.commit || component.submissionId !== event.submissionId || acceptedAssignments.get(event.componentId)?.id !== event.assignmentId) {
           if (component.acceptedCommit) invalidateDependents(event.componentId);
           reviews.length = 0; completed = undefined;
@@ -775,11 +842,13 @@ export class CoordinationStore {
     // Only committed identities are cached; callers receive their own mutable copy.
     if (this.cachedSnapshot?.head === head) return structuredClone(this.cachedSnapshot);
     const entries = this.entries(head), manifestEntry = entries.find(e => e.path === `${this.directory}/manifest.yaml`);
+    committedBlobs({ root: this.root, objects: entries.map(entry => entry.object) });
     if (!manifestEntry) throw new Error(`Missing committed feature manifest: ${this.featureId}`);
     const manifest = decodeManifest({ value: committedBlob({ root: this.root, object: manifestEntry.object }).toString("utf8") });
     if (manifest.featureId !== this.featureId) throw new Error("Manifest feature identity mismatch");
     const records = entries.filter(e => e !== manifestEntry).map(entry => {
       const record = decodeRecord({ value: committedBlob({ root: this.root, object: entry.object }).toString("utf8") });
+      if (record.version !== manifest.version) fail("record version differs from manifest version");
       if (entry.path !== this.recordPath(record.kind, record.id)) throw new Error("Record filename or kind does not match its immutable identity");
       return record;
     });
@@ -789,21 +858,21 @@ export class CoordinationStore {
   /** Approval authority follows introduction on first-parent history, never user timestamps. */
   authoritativeApproval(options: { snapshot?: CoordinationSnapshot } = {}): ApprovalRecord | undefined {
     const snapshot = options.snapshot ?? this.readSnapshot();
+    if (snapshot.records.some(record => record.version !== snapshot.manifest.version)) fail("record version differs from manifest version");
     const approvals = snapshot.records.filter((r): r is ApprovalRecord => r.kind === "approval");
     const key = JSON.stringify([snapshot.head, approvals.map(record => record.id).sort()]);
     if (this.cachedApproval?.key === key) return approvals.find(record => record.id === this.cachedApproval!.id);
     if (!approvals.length) { this.cachedApproval = { key }; return undefined; }
-    const commits = git(this.root, "rev-list", "--first-parent", snapshot.head).split("\n");
-    for (const commit of commits) {
-      const parent = attempt(() => git(this.root, "rev-parse", `${commit}^1`));
-      const introduced = approvals.filter(record => {
-        const path = `${this.directory}/approvals/${record.id}.json`;
-        return attempt(() => git(this.root, "rev-parse", `${commit}:${path}`)) !== undefined &&
-          (!parent || attempt(() => git(this.root, "rev-parse", `${parent}:${path}`)) === undefined);
-      });
-      if (introduced.length > 1) throw new Error("Ambiguous approval history: multiple approvals introduced in one coordination commit");
-      if (introduced.length) { this.cachedApproval = { key, id: introduced[0].id }; return introduced[0]; }
+    const paths = new Map(approvals.map(record => [`${this.directory}/approvals/${record.id}.json`, record]));
+    const changes = gitRaw(this.root, "log", "--first-parent", "--full-history", "--diff-merges=first-parent", "--diff-filter=A", "--format=commit %H", "--name-only", snapshot.head, "--", `${this.directory}/approvals`);
+    const introduced: ApprovalRecord[] = [];
+    for (const line of changes.split("\n")) {
+      if (/^commit [a-f0-9]+$/.test(line) && introduced.length) break;
+      const record = paths.get(line.trim());
+      if (record) introduced.push(record);
     }
+    if (introduced.length > 1) throw new Error("Ambiguous approval history: multiple approvals introduced in one coordination commit");
+    if (introduced.length) { this.cachedApproval = { key, id: introduced[0].id }; return introduced[0]; }
     if (approvals.length) throw new Error("Approval is not introduced on authoritative coordination history");
     return undefined;
   }
@@ -819,6 +888,7 @@ export class CoordinationStore {
   }
   writeManifest(options: { manifest: FeatureManifest; sharedTasks: { id: string; completed: boolean }[]; expectedHead: string; operationId: string }): RecordWriteResult {
     const manifest = decodeManifest({ value: options.manifest, sharedTasks: options.sharedTasks });
+    validateId({ value: options.operationId, label: "operation", version: manifest.version });
     if (manifest.featureId !== this.featureId) throw new Error("Manifest feature identity mismatch");
     return this.persist({ path: `${this.directory}/manifest.yaml`, bytes: Buffer.from(stringify(manifest)), branch: manifest.coordinationBranch, expectedHead: options.expectedHead, operationId: options.operationId });
   }
@@ -835,6 +905,19 @@ export class CoordinationStore {
     const bytes = options.bytes === undefined ? Buffer.from(JSON.stringify(record, null, 2) + "\n") : Buffer.from(options.bytes);
     if (stableDigest({ value: decodeRecord({ value: bytes.toString("utf8") }) }) !== stableDigest({ value: record })) throw new Error("Imported receipt bytes do not match record payload");
     const companions: { path: string; bytes: Buffer }[] = [];
+    if (record.version === 2 && record.kind === "event" && record.type === "accepted") {
+      const assignment = snapshot.records.find((entry): entry is AssignmentRecord => entry.kind === "assignment" && entry.id === record.assignmentId);
+      if (assignment?.version !== 2) throw new Error("Store acceptance requires approved component source");
+      const path = `${assignment.planningSource.openspecRoot}/changes/${assignment.change}/tasks.md`;
+      const approved = assignment.planningSource.files.find(file => file.path === path);
+      if (!approved) throw new Error("Approved Store tasks are missing");
+      const source = committedBlob({ root: this.root, object: git(this.root, "rev-parse", `${snapshot.head}:${path}`) }).toString("utf8");
+      const normalize = (value: string) => value.replace(/(\[[ xX]\])/g, "[ ]").trimEnd();
+      if (normalize(source) !== normalize(approved.content)) throw new Error("Component task text drifted from approved input");
+      const lines = source.split("\n");
+      for (const task of tasksFrom(source)) lines[task.line] = lines[task.line].replace(/\[[ xX]\]/, "[x]");
+      companions.push({ path, bytes: Buffer.from(lines.join("\n")) });
+    }
     if (record.kind === "event" && (record.type === "merged" || (record.type === "reviewed" && record.stage === "final"))) {
       const approvals = snapshot.records.filter((r): r is ApprovalRecord => r.kind === "approval");
       // Current authority is explicit in reviewed evidence; merge uses its accepted assignment.
@@ -894,7 +977,9 @@ export class CoordinationStore {
     for (const companion of companions) {
       const target = this.safePath(companion.path);
       const original = committedBlob({ root: this.root, object: git(this.root, "rev-parse", `${options.expectedHead}:${companion.path}`) });
-      if (!existsSync(target) || (!readFileSync(target).equals(original) && !readFileSync(target).equals(companion.bytes))) throw new Error("Shared task checkout conflicts with pending milestone bytes");
+      const text = (bytes: Buffer) => bytes.toString("utf8").replace(/\r\n/g, "\n");
+      const actual = existsSync(target) ? readFileSync(target) : undefined;
+      if (!actual || (text(actual) !== text(original) && text(actual) !== text(companion.bytes))) throw new Error("Task checkout conflicts with pending milestone bytes");
     }
     const created = !existsSync(path);
     this.safePath(options.path, true);

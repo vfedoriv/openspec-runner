@@ -9,6 +9,8 @@ import { inspectTerminal, closeInspectedTerminal } from "../dist/terminal-cleanu
 import { configFrom } from "../dist/plan.js";
 import { inspectOrcaWorktree } from "../dist/orca-worktrees.js";
 import { installFakeOrca } from "./helpers/fake-orca.mjs";
+import { featureFixture } from "./helpers/feature-fixture.mjs";
+import { codexWorkerPermissions } from "../dist/harnesses/codex-permissions.js";
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "osr-orca-")), root = join(dir, "repo"), bin = join(dir, "bin");
@@ -29,6 +31,37 @@ function fixture(t) {
   const spec = { branch: "openspec-runner/task", path: join(dir, "planned"), base };
   return { dir, root, git, base, fake, spec };
 }
+
+test("feature review prepares the actual Orca worktree instead of its planned path", t => {
+  const { dir, root, bin, f, approve } = featureFixture(t);
+  installFakeOrca(dir, root, bin);
+  const configPath = join(root, "openspec/runner.yaml");
+  const config = JSON.parse(readFileSync(configPath, "utf8"));
+  config.worktrees = "orca";
+  writeFileSync(configPath, JSON.stringify(config));
+  execFileSync("git", ["add", "."], { cwd: root });
+  execFileSync("git", ["commit", "-m", "Select Orca worktrees"], { cwd: root });
+  approve();
+  const job = f.launch("demo", "review");
+  assert.ok(job.path.startsWith(join(dir, "orca workspaces")));
+  assert.match(job.branch, /^openspec-runner\/demo\/review\//);
+  assert.equal(job.setupDone, true);
+  assert.equal(job.phase, "manual");
+  assert.equal(f.read("demo").jobs[0].path, job.path);
+  assert.equal(readFileSync(join(job.path, "output.txt"), "utf8").trimEnd(), "base");
+});
+
+test("Orca workers retain a private branch namespace for managed Codex permissions", t => {
+  const { root, git, spec } = fixture(t);
+  const workspace = createWorktree(root, spec, "orca");
+  const gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], { cwd: workspace.path, encoding: "utf8" }).trim();
+  const common = join(root, ".git");
+  const policy = codexWorkerPermissions({ cwd: workspace.path, common, gitDir, branch: workspace.branch });
+  assert.equal(workspace.branch, spec.branch);
+  assert.equal(policy.profile.filesystem[join(common, "refs", "heads")], undefined);
+  assert.equal(policy.profile.filesystem[join(common, "refs", "heads", "main")], undefined);
+  assert.equal(git("rev-parse", workspace.branch), spec.base);
+});
 
 test("Orca config accepts both schema versions and auto-detection uses the desktop terminal handle", t => {
   const { root, fake } = fixture(t);
@@ -53,7 +86,7 @@ for (const partial of [false, true]) test(`Orca uses the exact base and reconcil
   const result = createWorktree(root, spec, "orca");
   assert.equal(result.base, base);
   assert.notEqual(result.path, spec.path);
-  assert.match(result.branch, /^orca-prefix\//);
+  assert.equal(result.branch, spec.branch);
   assert.equal(readFileSync(join(result.path, "tracked.txt"), "utf8"), "base");
   assert.deepEqual(createWorktree(root, spec, "orca"), result);
   assert.deepEqual(createWorktree(root, result, "orca"), result);
@@ -83,6 +116,31 @@ function launched(t) {
     () => saves.push(structuredClone(terminal)), "node worker.js", "codex", "orca");
   return { ...f, terminal, saves, a: { terminal, path: f.root, worker: { exitedAt: "now" } } };
 }
+
+test("Orca initial terminal lookup tolerates discovery lag without duplicate creation", t => {
+  const { root, fake } = fixture(t), terminal = {};
+  fake.set({ lookupMissing: 2 });
+  startTerminal(root, root, root, "lag", {}, "", terminal, () => {}, "node worker.js", "codex", "orca");
+  assert.equal(terminal.phase, "submitted");
+  assert.equal(fake.calls().filter(a => a[0] === "worktree" && a[1] === "show").length, 3);
+  assert.equal(fake.calls().filter(a => a[0] === "terminal" && a[1] === "create").length, 1);
+});
+
+for (const options of [{ lookupMissing: 100 }, { lookupMissing: 1, lookupRuntimeId: "changed" },
+  { lookupWrongHost: true }, { lookupWrongPath: true }, { lookupMissing: 1, lookupErrorCode: "failed" }])
+test(`Orca initial terminal lookup fails safely: ${JSON.stringify(options)}`, t => {
+  const { root, fake } = fixture(t), terminal = {};
+  fake.set(options);
+  const started = Date.now();
+  assert.throws(() => startTerminal(root, root, root, "lag", {}, "", terminal, () => {}, "node worker.js", "codex", "orca"));
+  assert.ok(Date.now() - started < 10000, "Initial workspace discovery exceeded its bounded lookup budget");
+  assert.equal(fake.calls().filter(a => a[0] === "terminal" && a[1] === "create").length, 0);
+  assert.equal(terminal.phase, undefined);
+  if (options.lookupMissing !== 100)
+    assert.equal(fake.calls().filter(a => a[0] === "worktree" && a[1] === "show").length, 1);
+  else
+    assert.ok(fake.calls().filter(a => a[0] === "worktree" && a[1] === "show").length > 1);
+});
 
 test("Orca creates an unfocused supervised terminal once, attaches, saves output, and verifies closure", t => {
   const { root, dir, fake, terminal, saves, a } = launched(t);

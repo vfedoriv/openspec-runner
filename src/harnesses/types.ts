@@ -3,6 +3,10 @@ import type { Assignment } from "../plan.js";
 export type HarnessId = string;
 
 export interface WorkerReceipt {
+  linuxNonce?: string;
+  linuxIdentity?: import("../platform-process.js").LinuxProvenance;
+  linuxObserved?: import("../platform-process.js").ProcessIdentity[];
+  linuxStop?: { version: 1; binding: string; integrity: string; receipt: import("../platform-process.js").LinuxStopReceipt };
   token: string;
   pid?: number;
   processStart?: string;
@@ -57,6 +61,8 @@ export interface HarnessCapabilities {
     exactResume: boolean;
     effort: boolean;
     structuredActivity?: boolean;
+    /** CLI can deny writes while granting scoped Store context/skill reads. */
+    storeReadPermissions?: boolean;
   };
 }
 
@@ -74,6 +80,14 @@ export interface ManagedInvocationContext {
   common: string;
   gitDir: string;
   branch: string;
+  store?: StoreInvocationScope;
+}
+export interface StoreInvocationScope {
+  selection?: { storeRoot: string; featureId: string; componentId: string; assignmentId: string; change: string };
+  root: string;
+  common: string;
+  runtimeDir: string;
+  contextPaths: string[];
 }
 
 export interface ModelDiscovery {
@@ -108,13 +122,14 @@ export interface HarnessAdapter {
     config?: AgentConfig,
   ): HarnessSettings;
   capabilities(cwd?: string, settings?: HarnessSettings): Promise<HarnessCapabilities>;
-  models(): Promise<ModelDiscovery>;
+  models(options?: { includeHidden?: boolean; discover?: boolean; cwd?: string }): Promise<ModelDiscovery>;
   initialInvocation(
     settings: HarnessSettings,
     cwd: string,
     commonGitDir: string,
     prompt: string,
     session: string,
+    store?: StoreInvocationScope,
   ): Invocation;
   activityInvocation?(invocation: Invocation, capabilities: HarnessCapabilities): Invocation;
   managedInvocation?(invocation: Invocation, context: ManagedInvocationContext): Invocation;
@@ -124,6 +139,7 @@ export interface HarnessAdapter {
     cwd: string,
     commonGitDir: string,
     session: string,
+    store?: StoreInvocationScope,
   ): Invocation;
   planningRules(root?: string, config?: AgentConfig): PlanningRulesResult;
 }

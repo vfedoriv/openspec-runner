@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -9,16 +9,32 @@ test("dashboard emits once json and plain without ui", t => {
   const root = mkdtempSync(join(tmpdir(), "dashboard-cli-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   spawnSync("git", ["init", "-b", "main"], { cwd: root });
+  const entries = readdirSync(root);
   for (const args of [["--once"], [], ["--json"], ["--json", "--change", "missing"]]) {
     const result = spawnSync(process.execPath, [entry, "dashboard", ...args], { cwd: root, encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
     if (args.includes("--json")) { const s = JSON.parse(result.stdout); assert.equal(s.version, 1); assert.deepEqual(s.features, []); }
     else assert.match(result.stdout, /Features.*0|0 features/i);
   }
-  for (const args of [["--bogus"], ["--store", "store"], ["--map", "map"], ["extra"]]) {
+  assert.deepEqual(readdirSync(root), entries);
+  assert.equal(existsSync(join(root, ".git", "openspec-runner")), false);
+  for (const args of [["--bogus"], ["--map", "map"], ["extra"]]) {
     const result = spawnSync(process.execPath, [entry, "dashboard", ...args], { cwd: root, encoding: "utf8" });
-    assert.equal(result.status, 1); assert.match(result.stderr, /Unknown|together|Unexpected/);
+    assert.equal(result.status, 1); assert.match(result.stderr, /Unknown|requires|Unexpected/);
   }
+});
+
+test("dashboard Store-only json works without a map or code-local configuration", t => {
+  const root = mkdtempSync(join(tmpdir(), "dashboard-store-only-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  spawnSync("git", ["init", "-b", "main"], { cwd: root });
+  const result = spawnSync(process.execPath, [entry, "dashboard", "--store", root, "--once", "--json"], { cwd: root, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  const snapshot = JSON.parse(result.stdout);
+  assert.equal(snapshot.settings.targets.filter(target => target.kind === "runner").length, 1);
+  assert.equal(snapshot.setup.configuration, "missing");
+  assert.equal(existsSync(join(root, "openspec")), false);
+  assert.equal(existsSync(join(root, ".git/openspec-runner")), false);
 });
 import { EventEmitter } from "node:events";
 import childProcess from "node:child_process";
@@ -125,6 +141,25 @@ test("collector keeps stale reasons bounded across repeated source failures", t 
   assert.deepEqual(f.snapshots.at(-1).tasks[0].reasons, ["Source data is stale"]);
   assert.equal(f.snapshots.at(-1).sources["local:a"].collectedAt, "2026-10-07T00:00:00Z");
 });
+
+for (const failure of ["source", "transport"]) {
+  test(`collector retains settings read-only with original observation time after ${failure} failure`, t => {
+    const f = fakeCollector(t), good = freshSnapshot();
+    good.settings = { targets: [{ id: "runner:shared", kind: "runner", selection: { storeRoot: "/store" }, path: "/store/openspec/runner.yaml", editable: true }], errors: [], stale: false };
+    good.sources.settings = { collectedAt: "settings-first", stale: false };
+    f.collector.refresh(); f.respond(good);
+    f.collector.refresh();
+    if (failure === "transport") f.children.at(-1).emit("error", new Error("lost"));
+    else f.respond({ ...freshSnapshot(), collectedAt: "settings-failure", settings: { targets: [], errors: ["Store unavailable"], stale: false }, errors: [{ source: "settings", message: "Store unavailable", stale: false }] });
+    const stale = f.snapshots.at(-1);
+    assert.equal(stale.settings.stale, true);
+    assert.equal(stale.settings.targets[0].editable, false);
+    assert.match(stale.settings.targets[0].reason, /stale/i);
+    assert.equal(stale.sources.settings.collectedAt, "settings-first");
+    assert.equal(stale.sources.settings.stale, true);
+    assert.equal(good.settings.targets[0].editable, true);
+  });
+}
 
 for (const source of ["coordination", "shared:team"]) {
   test(`collector retains shared data on ${source} failure while local observations stay fresh`, t => {

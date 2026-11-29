@@ -9,7 +9,9 @@ approval through isolated implementation, whole-feature review, bounded repairs,
 final approval, OpenSpec archival, and completion on a retained integration
 branch.
 
-The package installs eight project-local agent skills:
+Use repository-local `openspec/` for the single-repository workflow. Features spanning code repositories use the [Store-only workflow](docs/store-only-workflow.md): shared and component planning, configuration, progress, runtime and archives stay in the Store; code repositories contain implementation and tests. Existing version-1 linked histories remain compatible.
+
+Local `init` installs eight project-local agent skills. Store-backed workers use bundled skill paths and need no installation in code repositories:
 
 | Skill | Where it runs | Responsibility |
 |---|---|---|
@@ -63,6 +65,8 @@ use the `$skill-name` mention syntax.
 - [Developing the runner](#developing-the-runner)
 
 ## Documentation
+
+See [Store dashboard screen examples](docs/dashboard-guide.md#store-settings-screen-examples) for the six-view tab strip, framed Store scope/editor/preview and THIS MACHINE connection form.
 
 The [documentation index](docs/README.md) links the user guides, references, and
 workflow diagrams. Start with the [user guide](docs/user-guide.md) for the current
@@ -880,6 +884,20 @@ nothing, and the runner never injects a permission bypass.
 
 ### Per-change assignments: `execution.yaml`
 
+After project initialization, generate a starter from the numbered checkboxes:
+
+```sh
+openspec-runner init-execution user-auth --dry-run
+openspec-runner init-execution user-auth
+openspec-runner validate user-auth --json
+```
+
+Review and edit the generated file before validation. It includes completed
+tasks and uses the project's default harness. Empty assignments use the usual
+model and effort resolution, declare no dependencies, and leave parallel
+execution disabled. Existing files are preserved. Managed feature approval
+still requires explicit role settings.
+
 Place `execution.yaml` beside the change's `tasks.md`:
 
 ```yaml
@@ -1119,10 +1137,11 @@ auto` detects Orca through `ORCA_TERMINAL_HANDLE`. Each selected task gets a
 dedicated background terminal running the saved supervised Codex or Claude
 worker command. It does not send prompts into an existing interactive agent.
 
-The worktree adapter calls `orca worktree create --base-branch <commit> --setup
-skip --no-parent`. It records Orca's actual branch and path, which follow the
-app's workspace and branch-prefix settings, and verifies the base against local
-Git. A unique attempt marker in the worktree comment supports reconciliation
+The worktree adapter calls `orca worktree create --base-branch <commit> --branch
+<runner-branch> --setup skip --no-parent`. The explicit branch keeps workers in
+the runner's private Git namespace for managed Codex permissions. It records
+Orca's actual branch and path, respects the app's workspace location, and
+verifies the base against local Git. A unique attempt marker in the worktree comment supports reconciliation
 after a partial creation failure; retain that comment until preparation finishes.
 The internal integration worktree continues to use Git directly. Runner `setup`
 commands still run normally; Orca setup commands are skipped.
@@ -1141,7 +1160,9 @@ refresh to reflect the external removal. No unrelated terminals are closed.
 
 `worktrees: auto` retains its Worktrunk/Git behavior. The two adapter settings
 are independent; Orca terminals also work with Git/Worktrunk worktrees once
-Orca can resolve their paths. This integration requires a local runtime on the
+Orca can resolve their paths. Initial terminal launch waits up to five seconds
+for a structured missing-worktree response while Orca discovers a new checkout;
+terminal creation is still attempted only once. This integration requires a local runtime on the
 same host and filesystem as the runner. Remote/SSH targets and WSL-to-Windows
 app bridging are unsupported. Native Windows supports these resource backends;
 Worktrunk uses `git-wt.exe` and owned Orca terminals explicitly use PowerShell 7.
@@ -1267,6 +1288,12 @@ in removed directories. Old interactive sessions require review before cleanup.
 
 ## Recovery and plan changes
 
+Check the `recovery` entries in `openspec-runner status <change> --json` or
+`openspec-runner feature status <change> --json`. For conflicts, resolve and
+stage changes in the listed integration worktree before running the continue
+command. If a report is accepted and exit evidence is still missing, inspect
+the listed attempt or log and refresh status.
+
 ### Interrupted preparation
 
 Attempts are persisted before external worktree, setup, or terminal side effects.
@@ -1369,7 +1396,8 @@ and passing current final review/consent; archive pending/prepared/archived is i
 | Command | Purpose |
 |---|---|
 | `init [--agent codex\|claude\|all]` | Create `runner.yaml` when absent and install selected project skills |
-| `models [--agent HARNESS] [--json]` | Query the selected harness model capabilities; Claude discovery is explicitly non-exhaustive |
+| `models [--agent HARNESS] [--catalog] [--json]` | Query model capabilities. Use `--catalog` for the normalized dashboard format and live Copilot CLI discovery. |
+| `execution-settings CHANGE --file PATCH --dry-run --json` | Preview task model and effort changes. Apply the reviewed patch with `--confirm TOKEN`. |
 | `doctor [--agent HARNESS] [--json]` | Diagnose project configuration and local execution tools before selecting tasks |
 | `planning-rules --agent HARNESS [--json]` | Show bundled and configured versioned planning guidance with hashes |
 | `feature start <change> [--json]` | Register an opt-in lifecycle before its OpenSpec artifacts are complete |
@@ -1387,6 +1415,7 @@ and passing current final review/consent; archive pending/prepared/archived is i
 | `feature recover <change> --attempt ID` | Record a provably interrupted feature job without redispatching it |
 | `feature worker\|begin\|report ...` | Runner-owned supervised review/repair protocol |
 | `validate <change> [--json]` | Validate task numbering, coverage, dependencies, and OpenSpec readiness |
+| `init-execution <change> [--dry-run] [--json]` | Preview or create starter task assignments |
 | `status <change> [--json]` | Inspect task state, or route a managed change to its feature status |
 | `launch <change> --tasks IDS [--agent HARNESS]` | Launch exactly the selected tasks through one harness |
 | `launch ... --dry-run --json` | Preview without creating resources |
@@ -1702,11 +1731,12 @@ change and associated imported assignments. Supply `--store` and `--map` togethe
 paths resolve from the current directory and retain existing identity/map checks.
 
 The interactive dashboard refreshes every two seconds through one asynchronous
-collector, keeping keyboard input available while it reads. Its five views are
+collector, keeping keyboard input available while it reads. Its six views are
 Overview (counts and current work), Attention (blockers and data errors), Features
 (tasks, dependencies, settings and lifecycle evidence), Sessions (attempts,
-reports, identities, saved terminals and activity), and Assignments (component
-owners, coordination revisions and assignment/submission/acceptance/delivery).
+reports, identities, saved terminals and activity), Assignments (component
+owners, coordination revisions and assignment/submission/acceptance/delivery),
+and Store (explicit scopes, typed editors, exact previews and THIS MACHINE connections).
 Completed, integrated, accepted and delivered states remain distinct.
 
 | Key | Action |
@@ -1780,3 +1810,27 @@ matching caller context; fake-backend coverage does not establish live backend
 availability or authentication.
 
 Copilot CLI (`copilot`) and VS Code Copilot (`copilot-vscode`) can execute runner-managed workers. See the [Copilot setup and verification guide](docs/COPILOT_SUPPORT_VERIFICATION.md) for model selection, native hooks, completion evidence, and recovery.
+
+## Store settings from the dashboard
+
+Open `openspec-runner dashboard --store STORE --map MACHINE_MAP.json` and select
+the **Store** tab (or `g` → **Store settings**). A fresh Store can be inspected without a manifest, map, or
+runner files in the code checkout. Missing runner configuration remains
+inspect-only until the separate `init --store STORE --file MANIFEST --json` setup.
+
+Settings cover five phases: shared/component runner defaults; OpenSpec project
+context, rules and configured planning supplements; per-task execution overrides
+and dependencies; coordination manifest drafts; and machine Store connections,
+canonical metadata remote and explicit machine maps. See the
+[dashboard guide](docs/dashboard-guide.md) and
+[Store-only workflow](docs/store-only-workflow.md) for field and command details.
+
+Each save needs a fresh preview and changes one selected file or disclosed machine
+operation. Saving planning files does not commit, approve, assign, update imported
+pins, generate skills, or launch workers. Commit each reviewed draft, renew affected
+approvals and assignments, then explicitly retire/reimport any replaced local
+assignment before launching. Active assignments and pending operations block
+planning saves. Machine default selection does not switch an open dashboard.
+
+The [verification record](docs/verification/2026-11-28-store-dashboard-settings.md)
+separates automated disposable-fixture evidence from physical terminal checks.

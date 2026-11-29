@@ -1,9 +1,36 @@
 import { test } from "node:test";
+import { linuxPidfdOptions } from "./helpers/linux-pidfd-support.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { blocking, featureActive, featurePath, readFeature, settingsIdentity, validateFeatureReport } from "../dist/feature-state.js";
+import { resolveFeatureApprovalSettings } from "../dist/feature.js";
+
+test("managed role resolution preserves explicit task settings and Claude default effort", () => {
+  const plan = {
+    agent: "codex", config: { agents: {} },
+    tasks: [{ id: "1.1" }, { id: "1.2" }],
+    assignments: {
+      "1.1": { dependsOn: [], parallel: false },
+      "1.2": { model: "pinned", reasoningEffort: "high", dependsOn: [], parallel: false },
+    },
+  };
+  const input = {
+    implementation: { harness: "codex", model: "changed-default", effort: "medium" },
+    review: { harness: "claude", model: "sonnet" },
+    repair: { harness: "codex", model: "repair", effort: "high" },
+  };
+  const resolved = resolveFeatureApprovalSettings({ plan, input });
+  assert.deepEqual(Object.values(resolved.tasks).map(task => [task.model, task.reasoningEffort]), [
+    ["changed-default", "medium"], ["pinned", "high"],
+  ]);
+  assert.equal(resolved.review.effort, undefined);
+  assert.equal(resolved.repair.harness, "codex");
+  assert.throws(() => resolveFeatureApprovalSettings({
+    plan, input: { ...input, implementation: { harness: "codex", model: "changed-default" } },
+  }), /explicit Codex effort/);
+});
 
 const report = () => ({ attempt: "job", session: "session", outcome: "completed", head: "a".repeat(40),
   fingerprint: "fingerprint", summary: "Reviewed", verification: ["Checked acceptance criteria"], findings: [] });
@@ -51,4 +78,24 @@ test("feature names cannot escape runtime storage and invalid state fails closed
   assert.equal(readFeature(dir, "demo"), undefined);
   writeFileSync(featurePath(dir, "demo"), JSON.stringify({ version: 999, change: "demo", jobs: [] }));
   assert.throws(() => readFeature(dir, "demo"), /Invalid or unsupported/);
+});
+
+import { recoveryFixture } from "./helpers/copilot-recovery-fixture.mjs";
+import { Feature } from "../dist/feature.js";
+import { existsSync, readFileSync } from "node:fs";
+test("public Linux feature cancellation retains failed job and permits explicit new review", { ...linuxPidfdOptions, timeout: 30000 }, async t => {
+  const x = await recoveryFixture(t, true);
+  assert.throws(x.preview, /active/i);
+  x.prepare(); x.reconcile(); x.reconcile();
+  const j = x.current();
+  assert.equal(j.phase, "failed"); assert.equal(j.worker.exitCode, null); assert.equal(j.worker.launcher.exitCode, null);
+  assert.equal(j.worker.completion, undefined); assert.equal(j.session, 'session-'+j.id);
+  assert.ok(existsSync(j.path)); assert.ok(existsSync(j.worker.log));
+  x.preview(); const next = x.f.launch("demo", "review", true); assert.notEqual(next.id, j.id);
+  const before = JSON.stringify(x.f.read("demo"));
+  const old = new Feature(j.path);
+  assert.throws(() => old.report("demo",j.id,j.report), /current|job|superseded/i);
+  await assert.rejects(old.worker("demo",j.id), /current|job|started|ready|superseded/i);
+  assert.throws(x.prepare, /current exact/i);
+  assert.equal(JSON.stringify(x.f.read("demo")),before);
 });

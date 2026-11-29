@@ -1,5 +1,38 @@
 # Copilot worker verification
 
+## Current disposition — 2026-11-22
+
+The optional SDK is now `@microsoft/copilot-sdk@2.0.1`. On native Linux,
+installed Copilot CLI1.0.114 successfully initialized protocol4 through explicit
+spawned stdio in `coding-agent` mode. Discovery uses the absolute installed worker
+executable and caller cwd/inherited configuration; there is no implicit in-process,
+remote-server or bundled-runtime fallback. Prompt-free normal discovery PASS:
+`auto` / `Auto`, effort unsupported. Readiness-synchronized SIGINT130 and SIGTERM143
+both left empty success stdout and no observed owned survivors. No session or
+inference was created by these probes. See the [2026-11-22 remediation record](verification/2026-11-22-copilot-remediation.md).
+
+The Free-account `auto` worker and a fresh prepared late-stop Linux recovery plus
+explicit independent retry PASS. The old attempt remains failed with worker and
+launcher null exit and no completion receipt; only the distinct replacement has
+real OS0, launcher0, matching report/root stop/process-exit receipt and integration
+of exact `HELLO\n` bytes. Separate abrupt supervisor loss before root stop is
+BLOCKED safely: no report, proof, completion or retry is invented. Historical
+unprepared records remain blocked. These bounded observations do not establish
+containment of arbitrary previously unseen daemonization.
+
+`Copilot Fusion` is the user's CLI display label; the SDK independently returned
+`auto` / `Auto`. Neither this label nor `auto` identifies a concrete routed model.
+Paid non-auto and explicit effort live acceptance are DEFERRED for this Free
+account. Runner effort remains unsupported. Optional VS Code discovery bridge is
+DEFERRED; authenticated editor and native Windows reruns remain BLOCKED here.
+Store-linked Copilot authority remains UNSUPPORTED by the unchanged validators.
+
+Before any support expansion, apply the
+[conditional capability and authority gates](DOCUMENTED_LIMITS.md#copilot-remediation-boundaries--2026-11-22):
+entitled-account startup/effective-setting evidence for effort, a separate shared
+authority compatibility design for Store-linked Copilot, and exact editor
+profile/host/consent/chat-completion evidence for a discovery bridge.
+
 Copilot CLI and VS Code Copilot are distinct harnesses: `copilot` and
 `copilot-vscode`. Both execute implementation, review, and repair workers.
 Use a supported runner host, including native Windows with Git/manual resources
@@ -92,8 +125,11 @@ launch previews, implementation/review/repair, integration, and interrupted
 supervisor recovery for the editor. This is the historical pre-smoke automated
 record; the later authenticated results above supersede its live-testing status.
 
-Full CLI/editor acceptance, including cancellation and recovery, remains
-**pending**. The production startup correction uses `--trust-folder -p PROMPT`
+The full CLI/editor matrix remains **incomplete**. Cancellation and interrupted-
+supervisor recovery have specific live passes in the expanded record above;
+these do not establish every host/backend combination. The checklist below is
+a repeatable per-environment procedure, not a claim that every item is untested.
+Track outstanding cases in the [coverage plan](superpowers/plans/2026-11-20-verification-coverage.md). The production startup correction uses `--trust-folder -p PROMPT`
 without a reserved session ID; trust applies only to the new invocation and does
 not grant tool permissions. Existing reserved attempts require an explicit fresh
 retry after inspection. Attachment uses `--resume` with the observed session ID.
@@ -120,8 +156,8 @@ hook schema, requested model, and any independently observed model evidence.
 - [ ] Repeat with a managed reviewer, a blocking finding, a repair worker, and
   a fresh reviewer. Confirm the existing final user approval remains required.
 - Not applicable to the current shared-record contract: Copilot assignments are
-  rejected by its Codex/Claude-only validator, and native Windows delegation is
-  excluded. Test delegated Copilot execution only after that contract is extended.
+  rejected by its Codex/Claude-only validator. Native Windows delegation is
+  verified only for Codex/Claude with Git/manual resources, not Copilot. Test delegated Copilot execution only after that contract is extended.
 - [ ] Disable hooks or cancel a worker. Confirm no result integrates and the
   saved worktree/log/session remain available for inspection.
 - [ ] Interrupt the editor supervisor. Retry/cleanup must retain uncertain

@@ -2,6 +2,40 @@ import test from "node:test";
 import assert from "node:assert/strict";
 const filters = { search: "", includeCompleted: false, includeOlderAttempts: false, sort: "name" };
 const snapshot = { version: 1, collectedAt: "now", repository: { root: "/repo" }, features: [{ id: "local:a", origin: "local", change: "Alpha", completed: 0, total: 1, taskIds: ["t"], sessionIds: [] }, { id: "local:b", origin: "local", change: "Beta", phase: "completed", completed: 1, total: 1, taskIds: [], sessionIds: [] }], tasks: [{ id: "t", featureId: "local:a", harness: "claude", task: { id: "1.1", description: "Build", completed: false }, ready: true, reasons: [], assignment: { dependsOn: [], model: "model" }, attempts: [] }], sessions: [], assignments: [], attention: [{ id: "alert", source: "local:a", targetId: "t", priority: 1, message: "Blocked" }], errors: [], sources: {} };
+test("first-run guidance advances with collected project evidence", async () => {
+  const { firstRunRows } = await import("../dist/dashboard-view.js");
+  const s = { ...structuredClone(snapshot), features: [], tasks: [], setup: { configuration: "missing" } };
+  assert.equal(firstRunRows(s)[0].projectSetup, true);
+  s.setup.configuration = "invalid";
+  assert.equal(firstRunRows(s)[0].primary, "project:doctor");
+  s.setup.configuration = "ready";
+  assert.match(firstRunRows(s)[0].label, /numbered checkboxes/);
+  s.setup.scopedChange = "Alpha";
+  assert.match(firstRunRows(s)[0].label, /No local change named Alpha/);
+  s.errors.push({ source: "local:Alpha", message: "Duplicate task number: 1.1" });
+  assert.match(firstRunRows(s)[0].label, /Duplicate task/);
+  s.errors = [];
+  s.features = [{ ...snapshot.features[0], missingExecution: true }];
+  assert.equal(firstRunRows(s)[0].primary, "local:a:starter-create");
+  s.features[0].missingExecution = false;
+  s.features[0].planFingerprint = "current";
+  assert.equal(firstRunRows(s)[0].primary, "local:a:validate");
+  assert.deepEqual(firstRunRows(s, new Set(["local:a:current"])), []);
+  s.features[0].completed = 1;
+  assert.deepEqual(firstRunRows(s), []);
+});
+test("filter choices keep exact owners with spaces and preserve a disappeared selection", async () => {
+  const { dashboardFilterChoices } = await import("../dist/dashboard-view.js");
+  const s = { ...snapshot, assignments: [
+    { id: "a", owner: "Build Team", componentId: "api", featureId: "local:a", status: { phase: "assigned" } },
+  ] };
+  assert.deepEqual(dashboardFilterChoices(s, "Assignments", { ...filters, owner: "Former Owner" }, "owner"), [
+    { value: undefined, label: "Any", count: 1 },
+    { value: "Build Team", label: "Build Team", count: 1 },
+    { value: "Former Owner", label: "Former Owner", count: 0 },
+  ]);
+});
+
 test("views default to active work and filter the current view", async () => {
   const { selectDashboardRows } = await import("../dist/dashboard-view.js");
   assert.deepEqual(selectDashboardRows(snapshot, "Overview", filters).map(r => r.id), ["local:a"]);
@@ -34,6 +68,54 @@ test("activity reads use collector IPC and page errors leave snapshots intact", 
     await assert.rejects(collector.readActivity({ log: "/missing", identity: { attemptId: "a", harness: "codex" }, direction: "older" }, abort.signal), /cancel/i);
   } finally { await collector.close(); }
 });
+test("timeline links historical attempts and separates accepted reports from integration", async () => {
+  const { featureTimeline } = await import("../dist/dashboard-view.js");
+  const s = structuredClone(snapshot);
+  const at = "2026-11-14T08:00:00.000Z";
+  const approval = { token: "approved", at };
+  s.features[0].state = { approval, approvalHistory: [approval], jobs: [] };
+  s.sessions = [
+    { id: "old", featureId: "local:a", role: "implementation", attempt: { id: "old", task: "1.1", phase: "failed", report: { outcome: "failed" } } },
+    { id: "new", featureId: "local:a", role: "implementation", attempt: { id: "new", task: "1.1", phase: "completed", report: { outcome: "completed" }, worker: { exitedAt: at } } },
+    { id: "repair", featureId: "local:a", role: "repair", attempt: { id: "repair", phase: "integrated", report: { outcome: "completed" } } },
+  ];
+  const events = featureTimeline(s, "local:a");
+  assert.deepEqual(events.slice(0, 2).map(event => event.id), [`approval:approved:${at}`, "new:exit"]);
+  assert.equal(events.find(event => event.id === "old:report").targetId, "old");
+  assert.equal(events.find(event => event.id === "new:report").at, undefined);
+  assert.ok(!events.some(event => event.id === "new:integrated"));
+  assert.ok(events.some(event => event.id === "repair:integrated"));
+  assert.deepEqual(featureTimeline(structuredClone(s), "local:a"), events);
+});
+
+test("Overview prioritizes recovery and keeps worker waits separate", async () => {
+  const { selectDashboardRows } = await import("../dist/dashboard-view.js");
+  const s = structuredClone(snapshot);
+  const feature = s.features[0];
+  feature.phase = "awaiting-final-approval";
+  feature.state = { approval: {}, jobs: [] };
+  feature.recovery = [
+    { kind: "worker", attempt: "waiting", evidence: "Report accepted. Waiting for exit.", argv: [] },
+    { kind: "integration", task: "1.1", evidence: "Git index contains unresolved conflicts.", argv: [] },
+  ];
+  feature.execution = { head: "head", path: "/integration", fingerprint: "plan" };
+  feature.nextAction = { integrate: ["integrate", "Alpha", "--tasks", "1.1"] };
+  s.tasks[0].attempts = [{ id: "original", phase: "completed" }];
+  const filters = { search: "", includeCompleted: true, includeOlderAttempts: false, sort: "name" };
+  const rows = selectDashboardRows(s, "Overview", filters);
+  assert.match(rows[0].label, /Needs you.*Resolve conflict in task 1.1/);
+  assert.ok(rows.find(row => row.primary?.endsWith(":managed-final")));
+  assert.ok(rows.find(row => /In progress.*Waiting for exit/.test(row.label)));
+  const integration = rows.find(row => row.primary?.endsWith(":integrate-run"));
+  assert.equal(integration.targetId, feature.id);
+  assert.equal(integration.tasks, "1.1");
+  assert.equal(rows.filter(row => row.primary === integration.primary).length, 1);
+  s.tasks[0].attempts.push({ id: "replacement", phase: "completed" });
+  assert.notEqual(selectDashboardRows(s, "Overview", filters).find(row => row.primary === integration.primary).id, integration.id);
+  s.sources[feature.id] = { stale: true };
+  assert.ok(selectDashboardRows(s, "Overview", filters).every(row => row.targetId !== feature.id || !row.primary));
+});
+
 test("keys navigate details filters help and narrow terminals while collection is unresolved", async () => {
   const { PassThrough, Writable } = await import("node:stream");
   const React = await import("react"); const { render } = await import("ink");
@@ -42,17 +124,32 @@ test("keys navigate details filters help and narrow terminals while collection i
   let output = ""; const stdout = new Writable({ write(chunk, encoding, done) { output += chunk.toString(); done(); } }); stdout.isTTY = true; stdout.columns = 40; stdout.rows = 12;
   const lifetime = new AbortController(); let quit = false;
   const collector = { refresh() {}, close: async () => {}, readActivity: async () => new Promise(() => {}) };
-  const instance = render(React.createElement(DashboardUi, { snapshot, collector, lifetime: lifetime.signal, quit() { quit = true; } }), { stdin, stdout, stderr: stdout, interactive: true, exitOnCtrlC: false, patchConsole: false });
+  const suggested = structuredClone(snapshot);
+  suggested.features[0].nextAction = { launch: ["launch", "Alpha", "--tasks", "1.1", "--dry-run", "--json"] };
+  const instance = render(React.createElement(DashboardUi, { snapshot: suggested, collector, lifetime: lifetime.signal, quit() { quit = true; } }), { stdin, stdout, stderr: stdout, interactive: true, exitOnCtrlC: false, patchConsole: false });
   const key = async value => { stdin.write(value); await new Promise(resolve => setTimeout(resolve, 35)); await instance.waitUntilRenderFlush(); };
   try {
     await instance.waitUntilRenderFlush(); assert.match(output, /Overview/);
+    await key("g"); assert.match(output, /Check project/);
+    for (let i = 0; i < 3; i++) await key("\u001b[B");
+    await key("\r"); assert.match(output, /Enter confirm/);
+    await key("\u001b"); assert.match(output, /Cancelled/);
+    await key("s"); await key("unman"); assert.match(output, /unmanaged \(1\)/);
+    await key("\r"); assert.match(output, /s:unmanaged/);
     await key("\u001b[C"); assert.match(output, /Attention/);
+    assert.match(output.split("\n").slice(-12).join("\n"), /s:all/);
     await key("\r"); assert.match(output, /details/);
     await key("?"); assert.match(output, /Esc back/);
     await key("\u001b"); await key("/"); await key("blocked"); await key("\r");
     assert.match(output, /blocked/);
-    await key("\u001b"); await key("\u001b[D"); await key("/"); for (let i = 0; i < 7; i++) await key("\u007f"); await key("\r"); await key("a"); await key("\u001b[B"); await key("\u001b[B"); await key("\r"); assert.match(output, /openspec-runner.*launch/);
-    await key("q"); assert.equal(quit, true);
+    await key("\u001b"); await key("\u001b[D"); assert.match(output.split("\n").slice(-12).join("\n"), /s:unmanaged/);
+    await key("0"); assert.match(output.split("\n").slice(-12).join("\n"), /s:all/);
+    await key("a"); await key("\u001b[B"); await key("\u001b[B"); await key("\r"); assert.match(output, /openspec-runner.*launch/);
+    await key("\u001b"); await key("a"); await key("\u001b[B"); await key("\r");
+    assert.match(output, /tasks: 1\.1/);
+    await key("\u0015"); await key("1.2");
+    assert.match(output, /tasks: 1\.2/);
+    await key("\u001b"); await key("q"); assert.equal(quit, true);
   } finally { lifetime.abort(); instance.unmount(); instance.cleanup(); stdin.destroy(); }
 });
 test("closing collector rejects queued and active activity without waiting for snapshots", async () => {
@@ -70,7 +167,7 @@ test("closing collector rejects queued and active activity without waiting for s
 test("managed features stay active after tasks finish until lifecycle completion", async () => {
   const { selectDashboardRows } = await import("../dist/dashboard-view.js");
   const managed = { ...snapshot, features: [{ ...snapshot.features[0], completed: 1, phase: "awaiting-final-approval" }] };
-  assert.equal(selectDashboardRows(managed, "Overview", filters).length, 1);
+  assert.deepEqual(selectDashboardRows(managed, "Overview", filters).map(row => row.targetId), ["local:a", "local:a"]);
 });
 test("session activity ignores a late response after selection changes and exposes raw follow controls", async () => {
   const { PassThrough, Writable } = await import("node:stream");
@@ -110,24 +207,91 @@ test("collector metadata records missing worktree and valid capacity and harness
   assert.equal(result.sessions[0].worktreeAvailable, false);
   assert.equal(result.repository.maxParallel, 4); assert.equal(result.tasks[0].harness, "codex");
 });
-async function activityUiFixture(t, { height = 12 } = {}) {
+async function activityUiFixture(t, { height = 12, width = 100, dashboard, navigate = true } = {}) {
   const { PassThrough, Writable } = await import("node:stream");
   const React = await import("react"); const { render } = await import("ink"); const { DashboardUi } = await import("../dist/dashboard-ui.js");
   const stdin = new PassThrough(); stdin.isTTY = true; stdin.setRawMode = () => stdin;
-  let output = ""; const stdout = new Writable({ write(chunk, encoding, done) { output += chunk.toString(); done(); } }); stdout.isTTY = true; stdout.columns = 100; stdout.rows = height;
+  let output = ""; const stdout = new Writable({ write(chunk, encoding, done) { output += chunk.toString(); done(); } }); stdout.isTTY = true; stdout.columns = width; stdout.rows = height;
   const lifetime = new AbortController(), requests = [];
   const collector = { refresh() {}, close: async () => {}, readActivity(options, signal) { return new Promise(resolve => requests.push({ options, signal, resolve })); } };
   const session = { id: "stream", featureId: "local:a", taskId: "t", role: "implementation", phase: "running", process: "unknown", terminal: "unknown", log: "/log", attempt: { id: "stream", agent: "codex", phase: "running", path: "/worktree", terminal: {}, base: "a".repeat(40) } };
-  const fixture = { ...snapshot, sessions: [session] };
+  const fixture = dashboard ?? { ...snapshot, sessions: [session] };
   const props = { snapshot: fixture, collector, lifetime: lifetime.signal, quit() {} };
   const instance = render(React.createElement(DashboardUi, props), { stdin, stdout, stderr: stdout, interactive: true, exitOnCtrlC: false, patchConsole: false });
   t.after(() => { lifetime.abort(); instance.unmount(); instance.cleanup(); stdin.destroy(); });
   const flush = async () => { await new Promise(resolve => setTimeout(resolve, 40)); await instance.waitUntilRenderFlush(); };
   const key = async input => { output = ""; stdin.write(input); await flush(); };
-  await flush(); await key("\u001b[C"); await key("\u001b[C"); await key("\u001b[C");
-  await key("\r"); await key("\r");
-  return { requests, key, flush, get output() { return output; }, clone() { instance.rerender(React.createElement(DashboardUi, { ...props, snapshot: structuredClone(fixture) })); }, page(entries, cursor) { return { entries: entries.map((text, i) => ({ version: 1, id: text, identity: { attemptId: "stream", harness: "codex" }, kind: "message", stream: "stdout", text })), ...(cursor ? { cursor } : {}), reset: false, errors: [] }; } };
+  await flush();
+  if (navigate) {
+    await key("\u001b[C"); await key("\u001b[C"); await key("\u001b[C");
+    await key("\r"); await key("\r");
+  }
+  return { requests, key, flush, get output() { return output; }, clone(next = fixture) { instance.rerender(React.createElement(DashboardUi, { ...props, snapshot: structuredClone(next) })); }, page(entries, cursor) { return { entries: entries.map((text, i) => ({ version: 1, id: text, identity: { attemptId: "stream", harness: "codex" }, kind: "message", stream: "stdout", text })), ...(cursor ? { cursor } : {}), reset: false, errors: [] }; } };
 }
+
+test("picker keeps its selection across refresh and Any clears only that filter", async t => {
+  const dashboard = { ...snapshot, assignments: [{ id: "a", featureId: "local:a", owner: "Build Team" }] };
+  const ui = await activityUiFixture(t, { dashboard, navigate: false, width: 48 });
+  await ui.key("o"); await ui.key("build");
+  assert.match(ui.output, /Build Team \(1\)/);
+  ui.clone(dashboard); await ui.flush();
+  await ui.key("\r");
+  assert.match(ui.output, /o:Build Team/);
+  await ui.key("o"); await ui.key("\u001b[A"); await ui.key("\r");
+  assert.match(ui.output, /o:all/);
+});
+
+test("Overview rejects an integration form after its attempt is replaced", async t => {
+  const dashboard = structuredClone(snapshot);
+  const feature = dashboard.features[0];
+  feature.execution = { head: "head", path: "/integration", fingerprint: "plan" };
+  feature.nextAction = { integrate: ["integrate", "Alpha", "--tasks", "1.1"] };
+  dashboard.tasks[0].attempts = [{ id: "first", phase: "completed" }];
+  const ui = await activityUiFixture(t, { dashboard, navigate: false });
+  await ui.key("\r"); assert.match(ui.output, /tasks: 1.1/);
+  dashboard.tasks[0].attempts.push({ id: "second", phase: "completed" });
+  ui.clone(dashboard); await ui.flush();
+  await ui.key("\r"); assert.match(ui.output, /Selection changed/);
+});
+
+test("timeline keeps an older attempt selected when fresh evidence arrives", async t => {
+  const dashboard = structuredClone(snapshot);
+  const session = (id, exitedAt) => ({ id, featureId: "local:a", role: "implementation", phase: "failed",
+    attempt: { id, task: "1.1", phase: "failed", terminal: {}, worker: { exitedAt } } });
+  dashboard.sessions = [session("original-attempt", "2026-11-12T08:00:00Z")];
+  const ui = await activityUiFixture(t, { dashboard, navigate: false });
+  await ui.key("c"); await ui.key("\u001b[C"); await ui.key("\u001b[C");
+  await ui.key("/");
+  await ui.key("Alpha");
+  await ui.key("\r");
+  const { actionsFor } = await import("../dist/dashboard-actions.js");
+  await ui.key("a");
+  for (const action of actionsFor(dashboard, "local:a")) {
+    if (action.kind === "timeline") break;
+    await ui.key("\u001b[B");
+  }
+  await ui.key("\r"); assert.match(ui.output, /Timeline.*Alpha/);
+  dashboard.sessions.push(session("new-attempt", "2026-11-14T08:00:00Z"));
+  ui.clone(dashboard); await ui.flush();
+  await ui.key("\r"); assert.match(ui.output, /Worker exit recorded.*original-attempt/);
+  await ui.key("\u001b"); assert.match(ui.output, /▸.*original-attempt/);
+});
+
+test("guided validation leaves a failed check visible and offers it again", async t => {
+  const { featureFixture } = await import("./helpers/feature-fixture.mjs");
+  const { collectDashboard } = await import("../dist/dashboard-reader.js");
+  const fixture = featureFixture(t, { unchecked: true });
+  fixture.control({ notReady: true });
+  const dashboard = collectDashboard({ cwd: fixture.root });
+  const ui = await activityUiFixture(t, { dashboard, navigate: false });
+  await ui.key("\r");
+  const deadline = Date.now() + 8000;
+  while (!/Action failed/.test(ui.output) && Date.now() < deadline) await ui.flush();
+  assert.match(ui.output, /Action failed/);
+  assert.match(ui.output, /Prepare missing artifacts/);
+  ui.clone(collectDashboard({ cwd: fixture.root })); await ui.flush();
+  await ui.key("\u001b"); assert.match(ui.output, /Validate the change/);
+});
 test("empty activity pages preserve newer and older continuation boundaries", async t => {
   const ui = await activityUiFixture(t);
   ui.requests[0].resolve(ui.page(["saved tail"], "tail-boundary")); await ui.flush();
@@ -262,3 +426,100 @@ for (const [name, completed, total, expected] of [["shared-only", 0, 0, "0/0"], 
     } finally { lifetime.abort(); instance.unmount(); instance.cleanup(); stdin.destroy(); }
   });
 }
+
+test("session details distinguish requested and observed model", async () => {
+  const { detailLines } = await import("../dist/dashboard-view.js");
+  const session = { id: "session:model", featureId: "local:a", attempt: {
+    id: "attempt:model", settings: { model: "auto", requestedModel: "auto", observedModel: "observed-model", sources: ["task.model"] },
+  } };
+  const lines = detailLines({ ...snapshot, sessions: [session] }, session.id);
+  assert.ok(lines.includes("Requested model: auto"));
+  assert.ok(lines.includes("Observed model: observed-model"));
+  assert.ok(lines.includes("Attempt settings sources: task.model"));
+  delete session.attempt.settings.observedModel;
+  assert.ok(!detailLines({ ...snapshot, sessions: [session] }, session.id).some(line => line.startsWith("Observed model:")));
+});
+
+test("task details distinguish configured and approved model settings", async () => {
+  const { detailLines } = await import("../dist/dashboard-view.js");
+  const task = { id: "task:model", featureId: "local:a", task: { id: "1.1" }, assignment: { model: "new-model" } };
+  const features = snapshot.features.map(feature => feature.id === task.featureId ? {
+    ...feature, state: { approval: { tasks: { "1.1": { model: "approved-model", effort: "high" } } } },
+  } : feature);
+  const lines = detailLines({ ...snapshot, features, tasks: [task] }, task.id);
+  assert.ok(lines.includes("Configured model: new-model"));
+  assert.ok(lines.includes("Configured effort: Inherit"));
+  assert.ok(lines.includes("Approved model: approved-model · effort high"));
+});
+
+test("Store settings isolates parent shortcuts while editing literal text", async t => {
+  const React = await import("react"); const { render } = await import("ink");
+  const { DashboardUi } = await import("../dist/dashboard-ui.js");
+  const { PassThrough, Writable } = await import("node:stream");
+  const stdin = new PassThrough(); stdin.isTTY = true; stdin.setRawMode = () => stdin;
+  let output = "", quits = 0, refreshes = 0;
+  const stdout = new Writable({ write(chunk, _, done) { output += chunk; done(); } }); stdout.columns = 70; stdout.rows = 14; stdout.isTTY = true;
+  const fixture = structuredClone(snapshot); fixture.storeContext = { store: "/store" };
+  const target = { id: "runner", kind: "runner", path: "/store/openspec/runner.yaml", selection: { storeRoot: "/store" }, editable: true };
+  fixture.settings = { targets: [target], errors: [], stale: false };
+  const lifetime = new AbortController();
+  const runAction = async () => ({ text: "", settingsDocument: { target, explicit: { version: 1, defaultModel: "session" }, effective: { defaultModel: "session" }, errors: [] } });
+  const instance = render(React.createElement(DashboardUi, { snapshot: fixture, lifetime: lifetime.signal, runAction, quit() { quits++; }, collector: { refresh() { refreshes++; } } }), { stdin, stdout, stderr: stdout, interactive: true, exitOnCtrlC: false, patchConsole: false });
+  t.after(() => { lifetime.abort(); instance.unmount(); instance.cleanup(); stdin.destroy(); });
+  const key = async input => { stdin.write(input); await new Promise(resolve => setTimeout(resolve, 45)); await instance.waitUntilRenderFlush(); };
+  await key("g"); await key("\r"); await key("\r"); await key("\r"); await key("qrgpd");
+  assert.equal(quits, 0); assert.equal(refreshes, 0); assert.match(output, /Value: sessionqrgpd/);
+});
+
+
+test("Settings managed roles navigation uses the explicitly opened feature instead of prior selection", async t => {
+  const React = await import("react"), { render } = await import("ink"), { DashboardUi } = await import("../dist/dashboard-ui.js"), { PassThrough, Writable } = await import("node:stream");
+  const stdin = new PassThrough(); stdin.isTTY = true; stdin.setRawMode = () => stdin;
+  let output = ""; const stdout = new Writable({ write(chunk, _, done) { output += chunk; done(); } }); stdout.columns = 100; stdout.rows = 25; stdout.isTTY = true;
+  const fixture = structuredClone(snapshot); fixture.storeContext = { store: "/store" };
+  for (const feature of fixture.features) { feature.phase = "planning"; feature.state = { planningRoot: feature.change === "Beta" ? "/store" : "/unrelated", jobs: [], approval: { implementation: { harness: "codex", model: feature.change + "-approved", effort: "high" }, review: { harness: "codex", model: "review" }, repair: { harness: "codex", model: "repair" }, maxFixRounds: 2 } }; }
+  fixture.features[1].completed = 0;
+  fixture.features.unshift({ ...structuredClone(fixture.features[0]), id: "local:collision", change: "Beta", state: { ...structuredClone(fixture.features[0].state), planningRoot: "/unrelated", approval: { implementation: { harness: "codex", model: "collision-model" } } } });
+  const target = { id: "execution", kind: "execution", path: "/store/openspec/changes/Beta/execution.yaml", selection: { storeRoot: "/store", change: "Beta" }, editable: true };
+  fixture.settings = { targets: [target], errors: [], stale: false };
+  const lifetime = new AbortController();
+  const runAction = async () => ({ text: "", settingsDocument: { target, explicit: { version: 2, tasks: {} }, effective: { agent: "codex" }, errors: [] } });
+  const instance = render(React.createElement(DashboardUi, { snapshot: fixture, lifetime: lifetime.signal, runAction, readCatalog: async () => ({ entries: [], status: "unavailable" }), quit() {}, collector: { refresh() {} } }), { stdin, stdout, stderr: stdout, interactive: true, exitOnCtrlC: false, patchConsole: false });
+  t.after(() => { lifetime.abort(); instance.unmount(); instance.cleanup(); stdin.destroy(); });
+  const key = async input => { output = ""; stdin.write(input); await new Promise(resolve => setTimeout(resolve, 50)); await instance.waitUntilRenderFlush(); };
+  await key("g"); await key("\r"); await key("\r"); await key("a");
+  assert.match(output, /Beta-approved/); assert.doesNotMatch(output, /Alpha-approved|collision-model/);
+});
+
+test("Store is the sixth dashboard view without assignment rows", async () => {
+  const { dashboardViews, selectDashboardRows } = await import("../dist/dashboard-view.js");
+  assert.deepEqual(dashboardViews, ["Overview", "Attention", "Features", "Sessions", "Assignments", "Store"]);
+  assert.deepEqual(selectDashboardRows(snapshot, "Store", filters), []);
+});
+
+test("Store top tab cycles six views and owns idle shortcuts without a selected Store", async t => {
+  const React = await import("react"), { render } = await import("ink"), { DashboardUi } = await import("../dist/dashboard-ui.js"), { PassThrough, Writable } = await import("node:stream");
+  const stdin = new PassThrough(); stdin.isTTY = true; stdin.setRawMode = () => stdin;
+  let output = "", quits = 0, refreshes = 0;
+  const stdout = new Writable({ write(chunk, _, done) { output += chunk; done(); } }); stdout.columns = 40; stdout.rows = 10; stdout.isTTY = true;
+  const lifetime = new AbortController();
+  const instance = render(React.createElement(DashboardUi, { snapshot, lifetime: lifetime.signal, quit() { quits++; }, collector: { refresh() { refreshes++; } } }), { stdin, stdout, stderr: stdout, interactive: true, exitOnCtrlC: false, patchConsole: false });
+  t.after(() => { lifetime.abort(); instance.unmount(); instance.cleanup(); stdin.destroy(); });
+  const key = async input => { output = ""; stdin.write(input); await new Promise(resolve => setTimeout(resolve, 45)); await instance.waitUntilRenderFlush(); };
+  await key("\u001b[D"); assert.match(output, /Store/); assert.match(output, /No Store selected/);
+  await key("r"); assert.equal(refreshes, 1);
+  await key("\u001b[C"); assert.match(output, /Overview/);
+  await key("\u001b[D"); await key("q"); assert.equal(quits, 1);
+});
+
+
+test("Store reconnect loading keeps quit and view navigation active", async t => {
+  const React = await import("react"), { render } = await import("ink"), { DashboardUi } = await import("../dist/dashboard-ui.js"), { PassThrough, Writable } = await import("node:stream");
+  const stdin = new PassThrough(); stdin.isTTY = true; stdin.setRawMode = () => stdin;
+  let output = "", quits = 0; const stdout = new Writable({ write(chunk, _, done) { output += chunk; done(); } }); stdout.columns = 40; stdout.rows = 10; stdout.isTTY = true;
+  const lifetime = new AbortController();
+  const app = render(React.createElement(DashboardUi, { initialView: "Store", failure: "Connection failed", lifetime: lifetime.signal, quit() { quits++; }, collector: { refresh() {} } }), { stdin, stdout, stderr: stdout, exitOnCtrlC: false });
+  t.after(() => { lifetime.abort(); app.unmount(); app.cleanup(); stdin.destroy(); });
+  stdin.write("q"); await new Promise(resolve => setTimeout(resolve, 45)); await app.waitUntilRenderFlush(); assert.equal(quits, 1);
+  output = ""; stdin.write("\u001b[C"); await new Promise(resolve => setTimeout(resolve, 45)); await app.waitUntilRenderFlush(); assert.match(output, /Overview/);
+});

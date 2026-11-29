@@ -88,7 +88,19 @@ function fixture(t, options = {}) {
   );
   executable(
     join(bin, "codex"),
-    `if(process.argv.includes('--version')) console.log('codex-cli 0.153.4'); else {const rl=require('readline').createInterface({input:process.stdin});rl.on('line',l=>{const m=JSON.parse(l);if(m.id) console.log(JSON.stringify({id:m.id,result:m.method==='initialize'?{}:{data:[{id:'model-a',model:'model-a',defaultReasoningEffort:'medium',supportedReasoningEfforts:[{reasoningEffort:'medium'}]}],nextCursor:null}}));});}`,
+    `if(process.argv.includes('--version')) console.log('codex-cli 0.153.4'); else {
+      const rl=require('readline').createInterface({input:process.stdin});
+      rl.on('line', line => {
+        const m=JSON.parse(line);
+        if (!m.id) return;
+        let result = {};
+        if (m.method === 'model/list') {
+          if (m.params.cursor === 'second') result = {data: [{id:'model-b',model:'model-b',displayName:'Model B'},...(m.params.includeHidden ? [{id:'hidden',model:'hidden',hidden:true}] : [])],nextCursor:null};
+          else result = {data:[{id:'model-a',model:'model-a',defaultReasoningEffort:'medium',supportedReasoningEfforts:[{reasoningEffort:'medium'}]}],nextCursor:'second'};
+        }
+        console.log(JSON.stringify({id:m.id,result}));
+      });
+    }`,
   );
   git(root, "init", "-b", "main");
   git(root, "config", "user.email", "test@example.invalid");
@@ -247,9 +259,47 @@ test("version-tested SQLite metadata reads current calling thread after model sw
   executable(join(f.bin, "codex"), `console.log('codex-cli 9.0.0')`);
   await assert.rejects(sessionSettings("caller", home), /Unsupported/);
 });
-test("model/list reads advertised model defaults through app-server", async (t) => {
-  fixture(t);
+test("model/list paginates and preserves the legacy and normalized CLI projections", async (t) => {
+  const { root } = fixture(t);
   assert.equal((await models())[0].defaultReasoningEffort, "medium");
+  const cli = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
+  const catalog = (...args) => JSON.parse(execFileSync(process.execPath, [cli, "models", ...args, "--json"], { cwd: root, encoding: "utf8" }));
+  assert.deepEqual(catalog().map(row => row.model), ["model-a", "model-b", "hidden"]);
+  assert.deepEqual(catalog("--agent", "codex").models.map(row => row.model), ["model-a", "model-b", "hidden"]);
+  const normalized = catalog("--agent", "codex", "--catalog");
+  assert.equal(normalized.scope, root);
+  assert.deepEqual(normalized.entries.filter(row => row.source === "discovered").map(row => row.selector), ["model-a", "model-b"]);
+  assert.equal(normalized.entries.find(row => row.selector === "model-b").label, "Model B");
+});
+
+test("launch previews resolve mixed task models, validate effort, and preserve scheduling checks", (t) => {
+  const { root } = fixture(t);
+  const path = join(root, "openspec/changes/demo/execution.yaml");
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  manifest.tasks["1.2"].model = "model-b";
+  manifest.tasks["1.2"].reasoningEffort = "high";
+  manifest.tasks["2.1"].dependsOn = [];
+  writeFileSync(path, JSON.stringify(manifest));
+  git(root, "add", ".");
+  git(root, "commit", "-m", "Assign a task model");
+  const cli = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
+  const launch = (ids, ...flags) => JSON.parse(execFileSync(process.execPath, [
+    cli, "launch", "demo", "--tasks", ids, "--default-model", "model-a", "--dry-run", "--json", ...flags,
+  ], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+  const preview = launch("1.1,1.2");
+  assert.deepEqual(preview.tasks.map(row => [row.settings.model, row.settings.reasoningEffort, row.modelSource]), [
+    ["model-a", "medium", "Launch default"],
+    ["model-b", "high", "Explicit task assignment takes precedence"],
+  ]);
+  assert.match(preview.executionIdentity, /^[a-f0-9]{64}$/);
+  const failsWith = pattern => error => { assert.match(error.stdout + error.stderr, pattern); return true; };
+  assert.throws(() => launch("1.1", "--default-effort", "high"), failsWith(/does not advertise effort high/));
+  assert.throws(() => launch("1.1,2.1"), failsWith(/parallel|exclusive/i));
+  manifest.tasks["2.1"].dependsOn = ["1.1"];
+  writeFileSync(path, JSON.stringify(manifest));
+  git(root, "add", ".");
+  git(root, "commit", "-m", "Restore dependency");
+  assert.throws(() => launch("2.1"), failsWith(/dependenc/i));
 });
 test("status and dashboard suggest the same batch and wait for exit before suggesting integration", (t) => {
   const { runner: r, root } = fixture(t);
@@ -293,6 +343,12 @@ test("status limits launch suggestions by shared capacity and prioritizes pendin
   r.save(state);
   assert.equal(status().launch, undefined);
   assert.deepEqual(status().blocker.argv, ["integrate", "demo", "--continue"]);
+  const [recovery] = r.status("demo").recovery;
+  assert.equal(recovery.task, "1.1");
+  assert.equal(recovery.attempt, state.attempts[0].id);
+  assert.equal(recovery.worktree, state.integration.path);
+  assert.match(recovery.evidence, /no unresolved conflicts/);
+  assert.deepEqual(recovery.argv, ["integrate", "demo", "--continue"]);
 });
 
 test("status respects an exclusive task running in another change", (t) => {
@@ -433,6 +489,13 @@ test("conflicted integration blocks dependent tasks, supports abort then continu
   complete(r, a, "shared.txt", "one\n");
   complete(r, b, "shared.txt", "two\n");
   assert.throws(() => r.integrate("demo", ["1.1", "1.2"]), /CONFLICT|conflict/);
+  const beforeRecovery = readFileSync(r.path("demo"), "utf8");
+  const [recovery] = r.status("demo").recovery;
+  assert.equal(recovery.attempt, b.id);
+  assert.match(recovery.evidence, /contains unresolved conflicts/);
+  assert.match(recovery.next, /Resolve and stage/);
+  assert.deepEqual(collectDashboard({ cwd: r.repo.root }).features[0].recovery, [recovery]);
+  assert.equal(readFileSync(r.path("demo"), "utf8"), beforeRecovery);
   assert.ok(readCurrentSummary({ cwd: r.repo.root, change: "demo", task: "1.1" }));
   assert.throws(() => r.launch("demo", ["2.1"], settings), /integration/);
   r.integrate("demo", [], "abort");
@@ -926,12 +989,19 @@ test("unacknowledged worker exit prevents integration, terminal closure and remo
   const a = r.launch("demo", ["1.1"], settings)[0]; complete(r, a);
   const paneState = liveTerminal(r, a, bin, dir, "close", t);
   const s = r.read("demo"); delete s.attempts[0].worker.exitedAt; r.save(s);
+  const [waiting] = r.status("demo").recovery;
+  assert.equal(waiting.attempt, a.id);
+  assert.match(waiting.evidence, /Report accepted \(completed\).*No supervised exit receipt/);
   assert.throws(
     () => r.integrate("demo", ["1.1"]),
     /supervised worker has not exited/,
   );
   assert.equal(r.read("demo").attempts[0].phase, "completed");
   assert.equal(JSON.parse(readFileSync(paneState)).closed, false);
+  s.attempts[0].worker.exitedAt = new Date().toISOString();
+  s.attempts[0].worker.exitCode = 0;
+  r.save(s);
+  assert.deepEqual(r.status("demo").recovery, []);
   assert.equal(existsSync(a.path), true);
 });
 

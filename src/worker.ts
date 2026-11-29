@@ -8,6 +8,7 @@ import { ClaudeStreamDecoder } from "./harnesses/claude-stream.js";
 import { superviseCopilot } from "./harnesses/copilot-supervisor.js";
 import { resolveCommand } from "./platform-command.js";
 import { observeProcess, stopOwnedProcess, windowsTreeIsGone } from "./platform-process.js";
+import type { StoreInvocationScope } from "./harnesses/types.js";
 
 // Exec exits after its turn and preserves session rollouts by default. The parent
 // observes close only after the child and its report command have returned.
@@ -20,14 +21,17 @@ export async function superviseWorker(
   prompt: string,
   started: (pid: number) => void,
   evidence?: (update: (current: SupervisedSession) => void) => void,
+  store?: StoreInvocationScope,
 ): Promise<number | null> {
   const harness = getHarness(a.agent ?? "codex");
   const capabilities = await harness.capabilities(a.path, a.settings);
   if (!capabilities.supported)
     throw new Error(`${harness.displayName} is not ready: ${capabilities.reasons.join("; ")}`);
+  if (store && a.agent === "copilot" && !capabilities.features.storeReadPermissions)
+    throw new Error("Copilot Store workers require --deny-tool support for bundled skill read permissions");
   if (harness.lifecycle?.ownership === "hook") {
     if (!a.id || !evidence) throw new Error("Copilot supervision requires durable attempt evidence");
-    return superviseCopilot({ ...a, id: a.id }, common, prompt, started, evidence);
+    return superviseCopilot({ ...a, id: a.id }, common, prompt, started, evidence, store);
   }
   if (a.agent === "claude" && a.settings.effort && !capabilities.features.effort)
     throw new Error("Claude CLI does not advertise --effort; omit effort or install a compatible CLI");
@@ -42,15 +46,16 @@ export async function superviseWorker(
     common,
     prompt,
     session,
+    store,
   );
   if (harness.managedInvocation && a.gitDir && a.branch)
-    invocation = harness.managedInvocation(invocation, { common, gitDir: a.gitDir, branch: a.branch });
+    invocation = harness.managedInvocation(invocation, { common, gitDir: a.gitDir, branch: a.branch, ...(store ? { store } : {}) });
   if (a.id && capabilities.features.structuredActivity && harness.activityInvocation) {
     try { invocation = harness.activityInvocation(invocation, capabilities); } catch { /* Optional capture hook. */ }
   }
   for (const directory of invocation.prepareDirectories ?? []) mkdirSync(directory, { recursive: true });
   if (a.gitDir && a.branch)
-    harness.validateManagedInvocation?.(invocation, { common, gitDir: a.gitDir, branch: a.branch });
+    harness.validateManagedInvocation?.(invocation, { common, gitDir: a.gitDir, branch: a.branch, ...(store ? { store } : {}) });
   mkdirSync(dirname(a.worker!.log), { recursive: true });
   const fd = openSync(a.worker!.log, "ax", 0o600);
   let activity: ActivityWriter | undefined;

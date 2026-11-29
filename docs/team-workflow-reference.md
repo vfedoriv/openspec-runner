@@ -1,5 +1,7 @@
 # Team workflow: operator reference
 
+For new multi-code-repository features, start with the [version-2 Store-only workflow](store-only-workflow.md). This reference's existing v1 examples retain code-local component planning. V2 uses the same consent and handoff protocol with Store planning roots and explicit execution scope; do not copy OpenSpec artifacts into code repositories.
+
 See [delivery summary commands](delivery-summary-guide.md) for shared inspection, refresh, publication, export and requested presentation briefs.
 
 This reference is for agents and operators who run the CLI directly.
@@ -700,3 +702,60 @@ previews, immutable export retries, read-only record inspection, offline replay 
 archive inspection/recovery are exercised in `test/coordination-cli.test.mjs`.
 
 Copilot CLI (`copilot`) and VS Code Copilot (`copilot-vscode`) can execute runner-managed workers. See the [Copilot setup and verification guide](COPILOT_SUPPORT_VERIFICATION.md) for model selection, native hooks, completion evidence, and recovery.
+
+### Editing coordination configuration as a draft
+
+Store settings supports `--kind coordination --feature FEATURE` for existing
+`runner/features/FEATURE/manifest.yaml`. Patches contain typed path segments for
+component roles/tasks, repair limits, setup/check argv, dependencies, shared task
+mappings, verification ownership/argv and eligible delivery branches. Structural
+identity, membership, planning references and `completion.requireAllMerged` are
+read-only. Merge/archive history freezes referenced delivery branches.
+
+The editor validates committed component plans and replays existing immutable
+records against the candidate; it writes only the manifest working bytes. Retire
+or revoke active assignments and recover pending operations before saving.
+Changing defaults never modifies old approval/assignment/imported snapshots.
+
+For setup/check changes, edit and commit the selected runner project first, then
+align and commit the manifest, then obtain fresh approval and assignments. A
+runner draft mismatch is a warning during the first step; a candidate manifest
+mismatch against committed runner settings blocks its save. Each save changes one
+file. No partial multi-file synchronization occurs.
+
+```sh
+openspec-runner store-settings --store STORE --kind coordination --feature FEATURE --map MAP.json --file PATCH.json --dry-run --json
+openspec-runner store-settings --store STORE --kind coordination --feature FEATURE --map MAP.json --file PATCH.json --confirm SETTINGS_TOKEN --json
+git -C STORE add -- runner/features/FEATURE/manifest.yaml
+git -C STORE commit -m "Update coordination settings"
+openspec-runner coordination approve FEATURE --store STORE --map MAP.json --dry-run --json
+openspec-runner coordination approve FEATURE --store STORE --map MAP.json --id NEW_APPROVAL --operation NEW_OPERATION --expected-head PREVIEW_HEAD --confirm APPROVAL_TOKEN --approved-by APPROVER --json
+openspec-runner coordination assign FEATURE --store STORE --map MAP.json --component COMPONENT --owner OWNER --dry-run --json
+openspec-runner coordination assign FEATURE --store STORE --map MAP.json --component COMPONENT --owner OWNER --id NEW_ASSIGNMENT --operation NEW_OPERATION --expected-head ASSIGNMENT_HEAD --confirm ASSIGNMENT_TOKEN --json
+```
+
+The separate dashboard approval check runs the existing dry-run CLI after an
+explicit effects disclosure; it executes OpenSpec readiness/validation and may
+write tool files. It requires committed inputs and discards results after input
+changes. It records no approval. Inspect/import the newly approved assignment
+using the established component workflow before launching revised settings.
+Missing manifests use the existing `coordination init --file` workflow, including
+explicit Store/change, component identities/settings, map, head and operation ID.
+
+## Replacing an imported assignment after settings revision
+
+Revoke the old assignment through coordination, save and explicitly commit each
+reviewed planning/manifest file, then create a fresh approval and assignment with
+current previews and expected heads. The old imported assignment stays closed to
+launch after renewal. The new assignment ID also cannot be passed to launch against
+an old binding. Explicitly retire the old local import with its matching owner
+and a reason, then inspect the new assignment for a fresh token and import it.
+Only then should the new scope pass `launch CHANGE --tasks TASK --store STORE
+--feature FEATURE --component COMPONENT --assignment NEW_ASSIGNMENT --dry-run --json`.
+
+Approval/assignment records and sealed old contexts remain immutable evidence.
+Settings save creates none of those records and changes no existing record bytes.
+Public lifecycle operations append their own history; preview and launch dry-run
+create no attempts or jobs. Observations cover local authoritative refs, registered
+checkouts and explicitly mapped repositories; unavailable remote evidence cannot
+be inferred as safe or silently omitted from affected work.

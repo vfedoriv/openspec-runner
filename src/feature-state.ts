@@ -1,3 +1,4 @@
+import { validateLinuxWorker } from "./harnesses/lifecycle.js";
 import { existsSync, readdirSync, readFileSync, lstatSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -6,8 +7,9 @@ import type { HarnessSettings } from "./harnesses/types.js";
 import type { TaskAttempt } from "./runner.js";
 import { agentMayBeActive } from "./harnesses/lifecycle.js";
 import { loadPlan, type Plan } from "./plan.js";
+import { loadSourcePlan } from "./planning-source.js";
 import { decodeRecord, stableDigest, type AssignmentRecord } from "./coordination-state.js";
-import { componentBindingPath, readComponentBinding, type ComponentBinding, type ComponentResources } from "./component-state.js";
+import { assertDeclaredSnapshotEntries, assignmentContexts, componentBindingPath, readComponentBinding, type ComponentBinding, type ComponentResources } from "./component-state.js";
 import { verifyWindowsContext, windowsContextRequest } from "./windows-context.js";
 
 export type FeaturePhase = "planning" | "awaiting-plan-approval" | "implementing" |
@@ -98,7 +100,9 @@ export function pinnedPrompt(stateDir: string, change: string): string {
   const runtime = readComponentBinding({ stateDir, change }), delegated = readFeature(stateDir, change)?.delegated;
   if (runtime && (runtime.phase !== "ready" || !delegated)) throw new Error("Delegated component binding requires completed import and matching feature state");
   if (!delegated) return "";
-  validateDelegatedBinding(delegated);
+  const assignment = validateDelegatedBinding(delegated);
+  if (assignment.version === 2)
+    return `\nDelegated assignment: ${delegated.featureId}/${delegated.assignmentId}. Read the approved shared contract, references and component project from the protected Store snapshots:\n${delegated.contextPaths.join("\n")}\nUse the final snapshot's ${assignment.planningSource.openspecRoot} for component planning inputs. Keep planning files out of the implementation checkout. Do not re-fetch planning inputs, approve, archive, or complete this shared feature.`;
   return `\nDelegated assignment: ${delegated.featureId}/${delegated.assignmentId}. Read only the pinned Store context at:\n${delegated.contextPaths.join("\n")}\nThese pinned paths are the authoritative shared contracts and linked specifications. Never re-fetch or substitute a registered Store checkout, including through openspec instructions or context commands. OpenSpec commands may inspect repository-local component artifacts only. Do not approve, archive, or complete this shared feature.`;
 }
 export function validateDelegatedBinding(binding: DelegatedBinding) {
@@ -112,10 +116,11 @@ export function validateDelegatedBinding(binding: DelegatedBinding) {
     verifyWindowsContext(windowsContextRequest(stateDir, runtime));
     return assignment;
   }
-  const contexts = [assignment.contract, ...(assignment.contract.references ?? [])];
+  const contexts = assignmentContexts(assignment);
   if (contexts.length !== binding.contextPaths.length) throw new Error("Pinned context inventory mismatch");
   contexts.forEach((context, index) => {
     const root = binding.contextPaths[index];
+    if (assignment.version === 2) assertDeclaredSnapshotEntries(root, context.files);
     if (!lstatSync(root).isDirectory() || lstatSync(root).isSymbolicLink() || (lstatSync(root).mode & 0o222)) throw new Error("Pinned context directory is unsafe or writable");
     for (const file of context.files) {
       let path = root;
@@ -171,9 +176,11 @@ export function readFeature(stateDir: string, change: string): FeatureState | un
     throw new Error("Invalid or unsupported feature state");
   if ((runtime && (!s.delegated || stableDigest({ value: s.delegated }) !== stableDigest({ value: delegationForBinding({ stateDir, binding: runtime }) }))) || (!runtime && s.delegated))
     throw new Error("Feature delegation is missing or mismatched with independent component binding");
+  for (const job of s.jobs) validateLinuxWorker(job.worker);
   return s;
 }
 export function saveFeature(stateDir: string, s: FeatureState) {
+  for (const job of s.jobs) validateLinuxWorker(job.worker);
   atomic(featurePath(stateDir, s.change), s);
 }
 export function activeFeatureJobs(stateDir: string) {
@@ -193,7 +200,7 @@ export function approvedFeature(stateDir: string, plan: Plan) {
       throw new Error("Delegated approval settings differ from imported assignment binding");
   }
   if (!s.approval || s.invalidated || s.approval.fingerprint !== plan.fingerprint ||
-      loadPlan(s.planningRoot, plan.change).fingerprint !== s.approval.fingerprint)
+      (runtime?.assignment.version === 2 ? loadSourcePlan(runtime.assignment.planningSource) : loadPlan(s.planningRoot, plan.change)).fingerprint !== s.approval.fingerprint)
     throw new Error("Managed feature requires approval of the current plan; reconcile changed artifacts and run feature approve");
   return s;
 }

@@ -12,6 +12,7 @@ import type {
   Invocation,
   ModelDiscovery,
   PlanningRulesResult,
+  StoreInvocationScope,
 } from "./types.js";
 import { run } from "../system.js";
 
@@ -77,6 +78,7 @@ function commonArgs(
   commonGitDir: string,
   session: string,
   resume: boolean,
+  store?: StoreInvocationScope,
 ): string[] {
   const options = settings.options ?? {};
   const args = [
@@ -94,7 +96,7 @@ function commonArgs(
     "--add-dir",
     cwd,
     "--add-dir",
-    dirname(cwd),
+    store?.runtimeDir ?? dirname(cwd),
   ];
   if (settings.effort) args.splice(args.indexOf("--model"), 0, "--effort", settings.effort);
   const allowed = Array.isArray(options.allowedTools)
@@ -113,11 +115,12 @@ export function claudeArgs(
   commonGitDir: string,
   session: string,
   resume = false,
+  store?: StoreInvocationScope,
 ): string[] {
   // cwd is carried by the child process; retaining it in the signature keeps
   // invocation construction explicit and prevents shell interpolation.
   void cwd;
-  return commonArgs(settings, cwd, commonGitDir, session, resume);
+  return commonArgs(settings, cwd, commonGitDir, session, resume, store);
 }
 
 export function claudeInvocation(
@@ -126,10 +129,11 @@ export function claudeInvocation(
   commonGitDir: string,
   prompt: string,
   session: string = randomUUID(),
+  store?: StoreInvocationScope,
 ): Invocation {
   return {
     executable: "claude",
-    args: claudeArgs(settings, cwd, commonGitDir, session),
+    args: claudeArgs(settings, cwd, commonGitDir, session, false, store),
     cwd,
     stdin: prompt,
     env: { OPENSPEC_RUNNER_SESSION: session },
@@ -141,12 +145,13 @@ export function claudeResumeInvocation(
   cwd: string,
   commonGitDir: string,
   session: string,
+  store?: StoreInvocationScope,
 ): Invocation {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(session))
     throw new Error("Claude resume requires a confirmed session UUID");
   return {
     executable: "claude",
-    args: claudeArgs(settings, cwd, commonGitDir, session, true),
+    args: claudeArgs(settings, cwd, commonGitDir, session, true, store),
     cwd,
     env: { OPENSPEC_RUNNER_SESSION: session },
   };
@@ -203,11 +208,35 @@ export async function claudeCapabilities(cwd = process.cwd()): Promise<HarnessCa
   }
 }
 
-export async function claudeModels(): Promise<ModelDiscovery> {
+export async function claudeModels(options?: { discover?: boolean; cwd?: string }): Promise<ModelDiscovery> {
+  let reason = "Use an alias or selector from Claude Code's model picker";
+  if (options?.discover) {
+    try {
+      const { dashboardChild } = await import("../dashboard-action-runner.js");
+      const request = { type: "control_request", request_id: "catalog", request: { subtype: "initialize" } };
+      const { stdout } = await dashboardChild("claude", [
+        "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+      ], options.cwd ?? process.cwd(), AbortSignal.timeout(15_000), false, Buffer.from(JSON.stringify(request) + "\n"), true);
+      // Validate the complete JSONL stream before trusting any successful response.
+      const messages = stdout.split("\n").filter(Boolean).map(line => JSON.parse(line));
+      for (const message of messages) {
+        const response = message.type === "control_response" ? message.response : undefined;
+        if (response?.request_id !== request.request_id || response.subtype !== "success") continue;
+        const entries: unknown = response.response?.models;
+        if (!Array.isArray(entries) || !entries.length) break;
+        const models = entries.flatMap(row => row && typeof row.value === "string" && row.value.trim() && !/[\x00-\x1f\x7f]/.test(row.value) ? [{
+          model: row.value, displayName: row.displayName, ...(row.hidden === true ? { hidden: true } : {}),
+          supportedReasoningEfforts: row.supportsEffort === false ? [] : row.supportedEffortLevels,
+        }] : []);
+        if (models.length) return { harness: "claude", status: "available", exhaustive: false, models };
+      }
+    } catch { /* Older or unavailable CLIs retain the alias fallback. */ }
+    reason = "Claude catalog unavailable. " + reason;
+  }
   return {
     harness: "claude",
     status: "unavailable",
-    reason: "Claude Code does not expose a stable, non-inference model catalog through the CLI",
+    reason,
     examples: ["haiku", "sonnet", "opus"],
     exhaustive: false,
   };

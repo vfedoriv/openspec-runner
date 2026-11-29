@@ -163,6 +163,22 @@ test("unchanged Store reads avoid repeated Git work without sharing mutable snap
   assert.equal(store.readSnapshot({ revision: snapshot.head }).records.filter(record => record.kind === "approval").length, 1);
 });
 
+test("approval authority reads introductions in one Git traversal across unrelated history", t => {
+  const { root, write } = fixture(t); write(approval());
+  for (let index = 0; index < 8; index++) git(root, "commit", "--allow-empty", "-m", `Unrelated ${index}`);
+  const store = new CoordinationStore({ root, featureId: "feature" }), snapshot = store.readSnapshot();
+  const realGit = execFileSync(process.platform === "win32" ? "where.exe" : "which", ["git"], { encoding: "utf8" }).trim().split(/\r?\n/)[0];
+  const bin = mkdtempSync(join(tmpdir(), "runner-authority-git-")), log = join(bin, "calls");
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  writeGitWrapper(join(bin, "git"), realGit, `fs.appendFileSync(${JSON.stringify(log)}, args.join(' ') + '\\n');`);
+  const previousPath = process.env.PATH; process.env.PATH = `${bin}${process.platform === "win32" ? ";" : ":"}${previousPath}`;
+  try {
+    assert.equal(store.authoritativeApproval({ snapshot }).id, "approval");
+    const calls = readFileSync(log, "utf8").trim().split("\n");
+    assert.ok(calls.length <= 2, `Authority launched ${calls.length} Git processes`);
+  } finally { process.env.PATH = previousPath; }
+});
+
 test("lost index refresh after record commit recovers the exact commit without dirty index state", (t) => {
   const { root, write } = fixture(t), before = git(root, "rev-parse", "HEAD");
   const realGit = execFileSync(process.platform === "win32" ? "where.exe" : "which", ["git"], { encoding: "utf8" }).trim().split(/\r?\n/)[0];
@@ -212,4 +228,61 @@ test("replay rejects simultaneous active assignments and event references to unk
   assert.throws(() => write(assignment("duplicate")), /active assignment/i);
   assert.throws(() => write(event("bad", "accepted", 1, { assignmentId: "missing", submissionId: "missing", componentId: "api", commit: sha })), /unknown|missing/i);
   assert.equal(store.status().components.api.assignmentId, "assignment");
+});
+
+test("v2 manifest requires one portable project per component and retains v1 boundaries", () => {
+  const value = manifest();
+  value.version = 2;
+  value.components.api = { ...component, planning: { repository: "contracts", openspecRoot: "components/api/openspec" } };
+  assert.deepEqual(decodeManifest({ value }), value);
+  for (const planning of [{ repository: "contracts", openspecRoot: "../openspec" }, { repository: "C:/source", openspecRoot: "components/api/openspec" }, { ...value.components.api.planning, root: "/tmp" }]) {
+    assert.throws(() => decodeManifest({ value: { ...value, components: { api: { ...component, planning } } } }));
+  }
+  const aliased = { ...value.components.api, planning: { repository: "contracts", openspecRoot: "components/Api/openspec" } };
+  assert.throws(() => decodeManifest({ value: { ...value, components: { ...value.components, Api: aliased } } }), /portable|alias|duplicate/i);
+  assert.throws(() => decodeManifest({ value: { ...value, version: 1 } }), /field/i);
+});
+
+test("v2 completed receipts require explicit planning revision and typed per-task evidence", () => {
+  const base = { ...submission(), version: 2, planningRevision: sha };
+  const integrated = { id: "1.1", completed: true, evidence: { kind: "integrated", attemptId: "task-1", workerCommit: sha, integrationCommit: sha } };
+  const baseline = { id: "1.1", completed: true, evidence: { kind: "baseline", base: sha } };
+  for (const task of [integrated, baseline]) {
+    const value = { ...base, tasks: [task] };
+    assert.deepEqual(decodeRecord({ value }), value);
+    assert.throws(() => decodeRecord({ value: { ...value, version: 1 } }), /unknown field/i);
+  }
+  assert.throws(() => decodeRecord({ value: { ...base, planningRevision: undefined } }), /revision/i);
+  assert.throws(() => decodeRecord({ value: base }), /evidence/i);
+  assert.throws(() => decodeRecord({ value: { ...base, tasks: [{ ...integrated, evidence: { ...integrated.evidence, cwd: "/machine" } }] } }), /unknown field/i);
+});
+
+test("Store events require current consent and reject legacy code-repository archive evidence", () => {
+  const reviewed = { ...event("review", "reviewed", 1, { stage: "combined", tuple: { api: sha }, verification: [], findings: [] }), version: 2 };
+  assert.throws(() => decodeRecord({ value: reviewed }), /approval|review/i);
+  assert.equal(decodeRecord({ value: { ...reviewed, version: 1 } }).type, "reviewed");
+  const archive = { ...event("archive", "archive-prepared", 2, { componentId: "api", commit: sha, branch: "main",
+    paths: ["openspec/changes/api-change/tasks.md"] }), version: 2 };
+  assert.throws(() => decodeRecord({ value: archive }), /Store archive/i);
+});
+
+test("Store record and project path IDs reject portable reserved filenames while v1 retains its encoding", () => {
+  const e = { ...event("event", "invalidated", 1, { componentId: "api", reason: "Renew plan" }), version: 2 };
+  for (const key of ["featureId", "operationId", "id"]) {
+    for (const name of ["LPT1", "COM0"]) assert.throws(() => decodeRecord({ value: { ...e, [key]: name } }), /unsafe Store path ID/i);
+    assert.equal(decodeRecord({ value: { ...e, version: 1, [key]: "LPT1" } })[key], "LPT1");
+  }
+  const m = { ...manifest(), version: 2, components: { api: { ...component, planning: { repository: "contracts", openspecRoot: "components/api/openspec" } } } };
+  assert.throws(() => decodeManifest({ value: { ...m, sharedChange: "CON" } }), /unsafe Store path ID/i);
+});
+
+test("settings candidate replay keeps old approval and assignment snapshots immutable", async t => {
+  const { coordinationSettingsPatch } = await import("../dist/coordination-settings.js");
+  const { replayStatus } = await import("../dist/coordination-state.js");
+  const { root, store, write } = fixture(t); write(approval()); write(assignment());
+  const path = join(root, "runner/features/feature/assignments/assignment.json"), before = readFileSync(path), snapshot = store.readSnapshot();
+  const parsed = coordinationSettingsPatch(readFileSync(join(root, "runner/features/feature/manifest.yaml")), { changes: [{ path: ["components", "api", "settings", "maxFixRounds"], value: 7 }] }, snapshot.records);
+  assert.equal(replayStatus({ snapshot: { ...snapshot, manifest: parsed.manifest }, approvalId: "approval" }).components.api.assignmentId, "assignment");
+  assert.deepEqual(readFileSync(path), before);
+  assert.equal(snapshot.records.find(record => record.kind === "assignment").settings.maxFixRounds, 2);
 });

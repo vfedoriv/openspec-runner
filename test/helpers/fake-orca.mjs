@@ -23,16 +23,17 @@ case 'status': result={target:{kind:s.remote?'environment':'local'},runtime:{run
 case 'repo list': result={repos:[{id:'repo-1',path:root,executionHostId:'local'}]}; break;
 case 'worktree list': result={worktrees:s.worktrees,totalCount:s.worktrees.length,truncated:!!s.truncated,...scope}; break;
 case 'worktree show': {
+ if(s.lookupMissing>0) { s.lookupMissing--; save(); console.log(JSON.stringify({ok:false,error:{code:s.lookupErrorCode||'selector_not_found'},_meta:{runtimeId:s.lookupRuntimeId||s.runtimeId}})); process.exit(1); }
  const selector=flag('--worktree');
  let w=s.worktrees.find(w=>selector==='id:'+w.id||selector==='path:'+w.path);
  if (!w && selector.startsWith('path:')) {
   const p=selector.slice(5);
   if(fs.existsSync(p)) w={id:'repo-1::'+p,repoId:'repo-1',path:p,hostId:'local',isMainWorktree:false,branch:cp.execFileSync('git',['branch','--show-current'],{cwd:p,encoding:'utf8'}).trim()};
  }
- result={worktree:w}; break;
+ result={worktree:s.lookupWrongHost?{...w,hostId:'remote'}:s.lookupWrongPath?{...w,path:root+'/other'}:w}; break;
 }
 case 'worktree create': {
- const name=flag('--name'), branch='orca-prefix/'+name, p=path.join(${JSON.stringify(dir)},'orca workspaces',name);
+ const name=flag('--name'), branch=args.includes('--branch')?flag('--branch'):'orca-prefix/'+name, p=path.join(${JSON.stringify(dir)},'orca workspaces',name);
  fs.mkdirSync(path.dirname(p),{recursive:true});
  git('worktree','add','-b',branch,p,s.wrongBase?'main':flag('--base-branch'));
  const w={id:'repo-1::'+p,repoId:'repo-1',path:p,branch,head:git('rev-parse',branch),hostId:'local',isMainWorktree:false,comment:flag('--comment')};
