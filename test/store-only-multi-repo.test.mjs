@@ -18,9 +18,11 @@ const cli = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url))
 const trace = message => { if (process.env.OPENSPEC_TEST_TRACE) appendFileSync(process.env.OPENSPEC_TEST_TRACE, `${new Date().toISOString()} ${message}\n`); };
 if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
   test("four-repository Store CLI lifecycle in a standard Windows session", () => {
+    // Three protected code repositories took ~548s with lower contention; the
+    // concurrent suite exhausted 590s. Keep bounded native scheduling headroom.
     let output;
     try { output = execFileSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", fileURLToPath(new URL("./helpers/standard-windows-child.ps1", import.meta.url))], {
-      input: JSON.stringify({ node: process.execPath, args: ["--test", fileURLToPath(import.meta.url)] }), encoding: "utf8", windowsHide: true, timeout: 590000,
+      input: JSON.stringify({ node: process.execPath, args: ["--test", fileURLToPath(import.meta.url)] }), encoding: "utf8", windowsHide: true, timeout: 890000,
     }); } catch (error) { throw new Error(error.stdout || error.stderr || error.message); }
     assert.match(output, /Store CLI delivers three/);
   });

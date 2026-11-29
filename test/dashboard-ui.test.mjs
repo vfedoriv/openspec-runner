@@ -451,3 +451,75 @@ test("task details distinguish configured and approved model settings", async ()
   assert.ok(lines.includes("Configured effort: Inherit"));
   assert.ok(lines.includes("Approved model: approved-model · effort high"));
 });
+
+test("Store settings isolates parent shortcuts while editing literal text", async t => {
+  const React = await import("react"); const { render } = await import("ink");
+  const { DashboardUi } = await import("../dist/dashboard-ui.js");
+  const { PassThrough, Writable } = await import("node:stream");
+  const stdin = new PassThrough(); stdin.isTTY = true; stdin.setRawMode = () => stdin;
+  let output = "", quits = 0, refreshes = 0;
+  const stdout = new Writable({ write(chunk, _, done) { output += chunk; done(); } }); stdout.columns = 70; stdout.rows = 14; stdout.isTTY = true;
+  const fixture = structuredClone(snapshot); fixture.storeContext = { store: "/store" };
+  const target = { id: "runner", kind: "runner", path: "/store/openspec/runner.yaml", selection: { storeRoot: "/store" }, editable: true };
+  fixture.settings = { targets: [target], errors: [], stale: false };
+  const lifetime = new AbortController();
+  const runAction = async () => ({ text: "", settingsDocument: { target, explicit: { version: 1, defaultModel: "session" }, effective: { defaultModel: "session" }, errors: [] } });
+  const instance = render(React.createElement(DashboardUi, { snapshot: fixture, lifetime: lifetime.signal, runAction, quit() { quits++; }, collector: { refresh() { refreshes++; } } }), { stdin, stdout, stderr: stdout, interactive: true, exitOnCtrlC: false, patchConsole: false });
+  t.after(() => { lifetime.abort(); instance.unmount(); instance.cleanup(); stdin.destroy(); });
+  const key = async input => { stdin.write(input); await new Promise(resolve => setTimeout(resolve, 45)); await instance.waitUntilRenderFlush(); };
+  await key("g"); await key("\r"); await key("\r"); await key("\r"); await key("qrgpd");
+  assert.equal(quits, 0); assert.equal(refreshes, 0); assert.match(output, /Value: sessionqrgpd/);
+});
+
+
+test("Settings managed roles navigation uses the explicitly opened feature instead of prior selection", async t => {
+  const React = await import("react"), { render } = await import("ink"), { DashboardUi } = await import("../dist/dashboard-ui.js"), { PassThrough, Writable } = await import("node:stream");
+  const stdin = new PassThrough(); stdin.isTTY = true; stdin.setRawMode = () => stdin;
+  let output = ""; const stdout = new Writable({ write(chunk, _, done) { output += chunk; done(); } }); stdout.columns = 100; stdout.rows = 25; stdout.isTTY = true;
+  const fixture = structuredClone(snapshot); fixture.storeContext = { store: "/store" };
+  for (const feature of fixture.features) { feature.phase = "planning"; feature.state = { planningRoot: feature.change === "Beta" ? "/store" : "/unrelated", jobs: [], approval: { implementation: { harness: "codex", model: feature.change + "-approved", effort: "high" }, review: { harness: "codex", model: "review" }, repair: { harness: "codex", model: "repair" }, maxFixRounds: 2 } }; }
+  fixture.features[1].completed = 0;
+  fixture.features.unshift({ ...structuredClone(fixture.features[0]), id: "local:collision", change: "Beta", state: { ...structuredClone(fixture.features[0].state), planningRoot: "/unrelated", approval: { implementation: { harness: "codex", model: "collision-model" } } } });
+  const target = { id: "execution", kind: "execution", path: "/store/openspec/changes/Beta/execution.yaml", selection: { storeRoot: "/store", change: "Beta" }, editable: true };
+  fixture.settings = { targets: [target], errors: [], stale: false };
+  const lifetime = new AbortController();
+  const runAction = async () => ({ text: "", settingsDocument: { target, explicit: { version: 2, tasks: {} }, effective: { agent: "codex" }, errors: [] } });
+  const instance = render(React.createElement(DashboardUi, { snapshot: fixture, lifetime: lifetime.signal, runAction, readCatalog: async () => ({ entries: [], status: "unavailable" }), quit() {}, collector: { refresh() {} } }), { stdin, stdout, stderr: stdout, interactive: true, exitOnCtrlC: false, patchConsole: false });
+  t.after(() => { lifetime.abort(); instance.unmount(); instance.cleanup(); stdin.destroy(); });
+  const key = async input => { output = ""; stdin.write(input); await new Promise(resolve => setTimeout(resolve, 50)); await instance.waitUntilRenderFlush(); };
+  await key("g"); await key("\r"); await key("\r"); await key("a");
+  assert.match(output, /Beta-approved/); assert.doesNotMatch(output, /Alpha-approved|collision-model/);
+});
+
+test("Store is the sixth dashboard view without assignment rows", async () => {
+  const { dashboardViews, selectDashboardRows } = await import("../dist/dashboard-view.js");
+  assert.deepEqual(dashboardViews, ["Overview", "Attention", "Features", "Sessions", "Assignments", "Store"]);
+  assert.deepEqual(selectDashboardRows(snapshot, "Store", filters), []);
+});
+
+test("Store top tab cycles six views and owns idle shortcuts without a selected Store", async t => {
+  const React = await import("react"), { render } = await import("ink"), { DashboardUi } = await import("../dist/dashboard-ui.js"), { PassThrough, Writable } = await import("node:stream");
+  const stdin = new PassThrough(); stdin.isTTY = true; stdin.setRawMode = () => stdin;
+  let output = "", quits = 0, refreshes = 0;
+  const stdout = new Writable({ write(chunk, _, done) { output += chunk; done(); } }); stdout.columns = 40; stdout.rows = 10; stdout.isTTY = true;
+  const lifetime = new AbortController();
+  const instance = render(React.createElement(DashboardUi, { snapshot, lifetime: lifetime.signal, quit() { quits++; }, collector: { refresh() { refreshes++; } } }), { stdin, stdout, stderr: stdout, interactive: true, exitOnCtrlC: false, patchConsole: false });
+  t.after(() => { lifetime.abort(); instance.unmount(); instance.cleanup(); stdin.destroy(); });
+  const key = async input => { output = ""; stdin.write(input); await new Promise(resolve => setTimeout(resolve, 45)); await instance.waitUntilRenderFlush(); };
+  await key("\u001b[D"); assert.match(output, /Store/); assert.match(output, /No Store selected/);
+  await key("r"); assert.equal(refreshes, 1);
+  await key("\u001b[C"); assert.match(output, /Overview/);
+  await key("\u001b[D"); await key("q"); assert.equal(quits, 1);
+});
+
+
+test("Store reconnect loading keeps quit and view navigation active", async t => {
+  const React = await import("react"), { render } = await import("ink"), { DashboardUi } = await import("../dist/dashboard-ui.js"), { PassThrough, Writable } = await import("node:stream");
+  const stdin = new PassThrough(); stdin.isTTY = true; stdin.setRawMode = () => stdin;
+  let output = "", quits = 0; const stdout = new Writable({ write(chunk, _, done) { output += chunk; done(); } }); stdout.columns = 40; stdout.rows = 10; stdout.isTTY = true;
+  const lifetime = new AbortController();
+  const app = render(React.createElement(DashboardUi, { initialView: "Store", failure: "Connection failed", lifetime: lifetime.signal, quit() { quits++; }, collector: { refresh() {} } }), { stdin, stdout, stderr: stdout, exitOnCtrlC: false });
+  t.after(() => { lifetime.abort(); app.unmount(); app.cleanup(); stdin.destroy(); });
+  stdin.write("q"); await new Promise(resolve => setTimeout(resolve, 45)); await app.waitUntilRenderFlush(); assert.equal(quits, 1);
+  output = ""; stdin.write("\u001b[C"); await new Promise(resolve => setTimeout(resolve, 45)); await app.waitUntilRenderFlush(); assert.match(output, /Overview/);
+});

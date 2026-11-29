@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import type { DashboardSnapshot, SessionSummary } from "./dashboard-types.js";
 import { harnessIds, hasHarness } from "./harnesses/registry.js";
 import type { FeatureSettings } from "./feature.js";
+import type { SettingsPatch } from "./settings-types.js";
 
 export type DashboardAction = {
   id: string; label: string; kind: "inspect" | "diff" | "focus" | "command" | "preview" | "check" | "change" | "timeline" | "path";
@@ -12,7 +13,7 @@ export type DashboardAction = {
 export const taskInputLimit = 500;
 const validTaskIds = (ids: string[]) => ids.length > 0 && new Set(ids).size === ids.length && ids.every(id => /^\d+(?:\.\d+)+$/.test(id));
 export type DashboardField = "destination" | "audience" | "inputFile" | "providerFile" | "assetsFile" | "revision" | "recordKind" | "recordId" | "outcome" | "reason";
-export type PreviewInput = Partial<Record<DashboardField, string>> & { taskIds?: string[]; model?: string; effort?: string; settingsFile?: string; modelForSetup?: string; launchAgent?: string; launchBase?: string; roleSettings?: FeatureSettings };
+export type PreviewInput = Partial<Record<DashboardField, string>> & { taskIds?: string[]; model?: string; effort?: string; settingsFile?: string; modelForSetup?: string; launchAgent?: string; launchBase?: string; roleSettings?: FeatureSettings; settings?: { targetId: string; operation: "read" | "preview" | "apply" | "approval-check" | "connection-check"; patch?: SettingsPatch } };
 
 export function focusReason(session: SessionSummary): string | undefined {
   const a = session.attempt;
@@ -50,6 +51,7 @@ export function actionsFor(snapshot: DashboardSnapshot, targetId: string): Dashb
 
 function unscopedActionsFor(snapshot: DashboardSnapshot, targetId: string): DashboardAction[] {
   if (targetId === projectTarget) return [
+    ...(snapshot.storeContext?.store || snapshot.settings?.targets.length ? [{ id: "project:store-settings", label: "Store settings", kind: "change" as const, available: !snapshot.settings?.stale, reason: snapshot.settings?.stale ? "Refresh stale settings inventory first" : undefined }] : []),
     { id: "project:doctor", label: "Check project", kind: "check", available: true, argv: ["doctor"] },
     { id: "project:models", label: "Models", kind: "check", available: true, argv: ["models", "--agent", snapshot.repository.defaultHarness ?? "codex", "--catalog"] },
     ...harnessIds().flatMap(agent => [

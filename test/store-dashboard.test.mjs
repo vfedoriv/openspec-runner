@@ -63,3 +63,22 @@ if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
     assert.equal(JSON.parse(diagnostic).checks.find(check => check.id === "assignment")?.status, "blocked");
   });
 }
+
+test("Store-only settings action reads previews and applies through CLI without initializing code", async t => {
+  const { mkdtempSync, mkdirSync, rmSync, existsSync } = await import("node:fs"); const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "dashboard-settings-store-")); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = join(dir, "store"), code = join(dir, "code"); mkdirSync(store); mkdirSync(code);
+  for (const root of [store, code]) { git(root, "init", "-b", "main"); git(root, "config", "user.name", "Test"); git(root, "config", "user.email", "test@example.test"); }
+  mkdirSync(join(store, "openspec")); writeFileSync(join(store, "openspec/runner.yaml"), "version: 1\nmaxParallel: 4\n"); git(store, "add", "."); git(store, "commit", "-m", "Defaults");
+  writeFileSync(join(code, "README"), "Code"); git(code, "add", "."); git(code, "commit", "-m", "Code");
+  const snapshot = collectDashboard({ cwd: code, store }); assert.equal(snapshot.tasks.length, 0);
+  const action = actionsFor(snapshot, "project").find(item => item.id === "project:store-settings"); assert.equal(action.available, true);
+  const target = snapshot.settings.targets.find(item => item.kind === "runner");
+  const run = (operation, patch, confirmation) => runDashboardAction({ snapshot, action: { ...action, argv: ["init"] }, input: { settings: { targetId: target.id, operation, patch } }, confirmation, signal: new AbortController().signal });
+  const read = await run("read"); assert.equal(read.settingsDocument.effective.maxParallel, 4);
+  const patch = { changes: [{ path: ["setup"], value: [["node", "literal space", "$(echo unsafe); &"]] }] };
+  const preview = await run("preview", patch); assert.deepEqual(preview.settingsPreview.changes, patch.changes); assert.equal(preview.command[0], "store-settings");
+  const applied = await run("apply", patch, preview.settingsPreview.token); assert.equal(applied.settingsPreview.applied, true);
+  assert.deepEqual((await run("read")).settingsDocument.explicit.setup, patch.changes[0].value);
+  assert.equal(existsSync(join(code, "openspec")), false); assert.equal(existsSync(join(store, "runner/features")), false);
+});

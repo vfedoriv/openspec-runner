@@ -267,3 +267,61 @@ test("Windows sharing violation preserves execution.yaml and leaves a retryable 
   } finally { reader.stdin.end("\n"); await closed; }
   assert.equal(editExecutionSettings("demo", patch, preview.token, root).applied, true);
 });
+
+test("execution editor supports dependency graphs, explicit false and agent-only patches", async t => {
+  const { featureFixture } = await import("./helpers/feature-fixture.mjs");
+  const { root } = featureFixture(t, { unchecked: true });
+  const path = join(root, "openspec/changes/demo/execution.yaml");
+  writeFileSync(join(root, "openspec/changes/demo/tasks.md"), "- [ ] 1.1 First\n- [ ] 1.2 Second\n");
+  writeFileSync(path, 'version: 2\ntasks:\n  "1.1": {}\n  "1.2": {}\n');
+  const patch = { tasks: [{ id: "1.2", dependsOn: ["1.1"], parallel: false }] };
+  const preview = editExecutionSettings("demo", patch, undefined, root);
+  assert.deepEqual(preview.changes[0].after.dependsOn, ["1.1"]);
+  editExecutionSettings("demo", patch, preview.token, root);
+  assert.match(readFileSync(path, "utf8"), /parallel: false/);
+  const clear = editExecutionSettings("demo", { tasks: [{ id: "1.2", dependsOn: [] }] }, undefined, root);
+  assert.deepEqual(clear.changes[0].after.dependsOn, []);
+  for (const dependsOn of [null, ["missing"], ["1.2"], ["1.1", "1.1"]])
+    assert.throws(() => editExecutionSettings("demo", { tasks: [{ id: "1.2", dependsOn }] }, undefined, root), /dependencies|cycle/i);
+  assert.throws(() => editExecutionSettings("demo", { tasks: [{ id: "1.1", dependsOn: ["1.2"] }] }, undefined, root), /cycle/i);
+  const agent = editExecutionSettings("demo", { agent: "claude" }, undefined, root);
+  assert.match(agent.diff, /agent.*|claude/);
+  editExecutionSettings("demo", { agent: "claude" }, agent.token, root);
+  assert.match(readFileSync(path, "utf8"), /agent: claude/);
+  const reset = editExecutionSettings("demo", { agent: null }, undefined, root);
+  editExecutionSettings("demo", { agent: null }, reset.token, root);
+  assert.doesNotMatch(readFileSync(path, "utf8"), /agent:/);
+  assert.equal(editExecutionSettings("demo", {}, undefined, root).changes.length, 0);
+  assert.throws(() => editExecutionSettings("demo", { extra: true }, undefined, root), /patch/i);
+  writeFileSync(path, 'version: 1\ntasks:\n  "1.1": {}\n  "1.2": {}\n');
+  assert.throws(() => editExecutionSettings("demo", { agent: "claude" }, undefined, root), /migrat/i);
+});
+
+
+test("harness changes validate untouched overrides and never borrow another harness default", async t => {
+  const { featureFixture } = await import("./helpers/feature-fixture.mjs");
+  const { root } = featureFixture(t, { unchecked: true });
+  const execution = join(root, "openspec/changes/demo/execution.yaml");
+  writeFileSync(join(root, "openspec/runner.yaml"), 'version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: codex-project-only\n');
+  writeFileSync(execution, 'version: 2\ntasks:\n  "1.1": {}\n');
+  const changed = editExecutionSettings("demo", { agent: "claude" }, undefined, root);
+  assert.equal(changed.changes[0].effective, undefined);
+  assert.equal(changed.changes[0].modelSource, "Unresolved");
+  writeFileSync(execution, 'version: 2\ntasks:\n  "1.1": { model: test, effort: xhigh }\n');
+  assert.throws(() => editExecutionSettings("demo", { agent: "copilot" }, undefined, root), /task 1.1|effort/i);
+  writeFileSync(execution, 'version: 2\ntasks:\n  "1.1": {}\n');
+  const literal = editExecutionSettings("demo", { tasks: [{ id: "1.1", parallel: false }] }, undefined, root);
+  assert.equal(literal.changes.length, 1);
+  assert.match(literal.diff, /- parallel: inherit\n\+ parallel: false/);
+  editExecutionSettings("demo", { tasks: [{ id: "1.1", parallel: false }] }, literal.token, root);
+  assert.match(readFileSync(execution, "utf8"), /parallel: false/);
+});
+
+
+test("Store execution accepts alternate Windows path casing including recorded managed planning root", { skip: process.platform !== "win32" }, async t => {
+  const { featureFixture } = await import("./helpers/feature-fixture.mjs");
+  const { root, f } = featureFixture(t, { unchecked: true });
+  f.start("demo");
+  const preview = editExecutionSettings("demo", { tasks: [{ id: "1.1", model: "case-safe" }] }, undefined, root.toUpperCase(), root.toUpperCase());
+  assert.equal(preview.changes[0].after.model, "case-safe");
+});

@@ -1,3 +1,4 @@
+import { withOptionalStoreSettingsMutation } from "./store-settings-mutation.js";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -369,7 +370,7 @@ export class Feature {
       terminal: terminalAdapter(this.runner.execution ? this.repo.root : s.planningRoot, s.delegated?.resources.terminal ?? p.config.terminal), worktrees };
   }
   launch(change: string, role: "review" | "repair", retry = false) {
-    const reserved = this.runner.lock(() => {
+    const reserved = withOptionalStoreSettingsMutation(this.runner.execution?.store?.storeRoot, () => this.runner.lock(() => {
       this.runner.assertActionIdentity(change);
       const preview = this.jobPreview(change, role, retry), s = this.read(change), id = randomUUID();
       const job: FeatureJob = { id, role, findings: preview.findings, round: preview.round,
@@ -383,7 +384,7 @@ export class Feature {
       delete s.finalApproval; delete s.error;
       this.save(s);
       return { job, preview };
-    });
+    }));
     let job = reserved.job;
     try {
       const workspace = createWorktree(this.repo.root, job, reserved.preview.worktrees);

@@ -22,6 +22,9 @@ import { hookCommand } from "./harnesses/copilot-hook-cli.js";
 import { renderCommand } from "./platform-command.js";
 import { resolveBoundExecutionContext } from "./execution-context.js";
 import { initStore, storeProjectRoot } from "./store-setup.js";
+import { checkStoreSettingsConnection, discoverStoreSettings, editStoreSettings, readStoreSettings, editUpstreamStoreSettings, readUpstreamStoreSettings } from "./store-settings.js";
+import { readStoreConnections, editStoreConnections } from "./openspec-settings.js";
+import type { SettingsPatch } from "./settings-types.js";
 export const help = `openspec-runner — explicit OpenSpec task batches in isolated harness worktrees
 
 init [--agent ID|all]          Create runner.yaml and install selected project skills
@@ -29,6 +32,7 @@ init --store CHECKOUT --file MANIFEST   Create configuration only in declared v2
 init-execution <change> [--dry-run] [--json]   Generate starter execution.yaml
 models [--agent ID] [--catalog] [--json]   Query the selected harness model capabilities
 execution-settings <change> --file PATCH [--dry-run | --confirm TOKEN]
+store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH --dry-run | --confirm TOKEN] --json
 doctor [--agent ID] [--json]   Check project configuration and local execution tools
 planning-rules --agent ID      Show versioned model/effort planning guidance
 feature <action> <change>      Manage an opt-in feature lifecycle
@@ -167,12 +171,38 @@ function readSettingsInput(path: string): unknown {
     if (path !== "-") closeSync(fd);
   }
   if (length === bytes.length) throw new Error("Settings input exceeds 1 MiB");
-  return JSON.parse(bytes.toString("utf8", 0, length));
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length)));
 }
 
 export async function main(args = process.argv.slice(2)) {
   let jsonOutput = args.includes("--json");
   try {
+    if (args[0] === "store-connections") {
+      const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: { file: { type: "string" }, "dry-run": { type: "boolean" }, confirm: { type: "string" }, json: { type: "boolean" } } });
+      if (positionals.length || (values.file ? !!values["dry-run"] === !!values.confirm : !!values["dry-run"] || values.confirm !== undefined)) throw new Error("Use store-connections [--file INPUT (--dry-run | --confirm TOKEN)] --json");
+      console.log(JSON.stringify(values.file ? editStoreConnections(readSettingsInput(values.file), values.confirm) : readStoreConnections(), null, 2));
+      return;
+    }
+    if (args[0] === "store-settings") {
+      const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: {
+        change: { type: "string" }, feature: { type: "string" }, map: { type: "string" }, store: { type: "string" }, component: { type: "string" }, kind: { type: "string" }, agent: { type: "string" },
+        file: { type: "string" }, "connection-check": { type: "boolean" }, "dry-run": { type: "boolean" }, confirm: { type: "string" }, json: { type: "boolean" },
+      } });
+      if (positionals.length || !values.store || !["runner", "openspec", "planning-rules", "execution", "coordination", "metadata", "machine-map"].includes(values.kind ?? "") || (values.kind === "planning-rules" ? !values.agent : !!values.agent) ||
+          (values.file ? !!values["dry-run"] === !!values.confirm : !!values["dry-run"] || values.confirm !== undefined))
+        throw new Error("Use store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH (--dry-run | --confirm TOKEN)] --json");
+      if (values.kind === "execution" && !values.change || values.kind !== "execution" && values.change) throw new Error("Execution settings require --change ID");
+      if (values.kind === "coordination" ? !values.feature || !!values.component : values.kind === "machine-map" ? !values.map || !!values.feature || !!values.component : !!values.feature || !!values.map) throw new Error("Coordination settings require --feature ID and optional --map FILE");
+      const target = discoverStoreSettings({ storeRoot: values.store, ...(values.feature ? { featureId: values.feature } : {}), ...(values.map ? { mapPath: values.map } : {}), ...(values.change ? { change: values.change } : {}), ...(values.component ? { componentId: values.component } : {}), ...(values.agent ? { agent: values.agent } : {}) })
+        .find(target => target.kind === values.kind);
+      if (!target) throw new Error("Selected settings target is unavailable; planning-rules requires a configured supplement and --agent ID");
+      if (values["connection-check"] && (target.kind !== "machine-map" || values.file)) throw new Error("Connection check requires a saved map and no patch");
+      const result = values["connection-check"] ? checkStoreSettingsConnection(target) : ["runner", "execution", "coordination", "metadata", "machine-map"].includes(target.kind)
+          ? values.file ? editStoreSettings(target, readSettingsInput(values.file) as SettingsPatch, values.confirm) : readStoreSettings(target)
+          : values.file ? await editUpstreamStoreSettings(target, readSettingsInput(values.file) as SettingsPatch, values.confirm) : await readUpstreamStoreSettings(target);
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
     if (args[0] === "init-execution") {
       const { values, positionals } = parseArgs({
         args: args.slice(1),

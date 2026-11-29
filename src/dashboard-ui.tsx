@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Box, Text, render, useInput, useWindowSize, useFocus } from "ink";
-import { startDashboardCollector } from "./dashboard-client.js";
+import { createDashboardConnectionOwner, startDashboardCollector, type DashboardConnection } from "./dashboard-client.js";
 import { actionsFor, projectTarget, taskInputLimit, type DashboardAction, type DashboardField, type PreviewInput } from "./dashboard-actions.js";
 import { catalogEntries, loadPickerCatalog, searchCatalog, type CatalogCache } from "./dashboard-catalog.js";
 import { harnessIds } from "./harnesses/registry.js";
@@ -8,17 +8,20 @@ import { copyDashboardSettings, readDashboardCatalog, runDashboardAction } from 
 import { dashboardViews, dashboardFilterChoices, defaultDashboardFilters, selectDashboardRows, preserveSelection, featureTimeline, firstRunRows, detailLines, safeText, mergeActivity, activityLineCount, activityViewport, filterActivity, preserveActivityOffset, type DashboardFilters, type DashboardFilterKey, type DashboardView } from "./dashboard-view.js";
 import type { DashboardOptions, DashboardSnapshot } from "./dashboard-types.js";
 import type { ActivityEntry } from "./activity-types.js";
+import { DashboardSettingsPanel } from "./dashboard-settings.js";
 import { dashboardFrame, dashboardLayout, type DashboardLine } from "./dashboard-layout.js";
 type Collector = ReturnType<typeof startDashboardCollector>;
-export function DashboardUi({ snapshot, collector, failure, quit, lifetime, readCatalog = readDashboardCatalog, runAction = runDashboardAction, copySettings = copyDashboardSettings }: {
-  snapshot?: DashboardSnapshot; collector: Collector; failure?: string; quit(): void; lifetime: AbortSignal;
+export function DashboardUi({ snapshot, collector, failure, quit, lifetime, readCatalog = readDashboardCatalog, runAction = runDashboardAction, copySettings = copyDashboardSettings, onConnectionChange, initialView = "Overview" }: {
+  initialView?: DashboardView; snapshot?: DashboardSnapshot; collector: Collector; failure?: string; quit(): void; lifetime: AbortSignal;
   readCatalog?: typeof readDashboardCatalog;
   runAction?: typeof runDashboardAction;
   copySettings?: typeof copyDashboardSettings;
+  onConnectionChange?(connection: DashboardConnection): void;
 }) {
   const { columns, rows: height } = useWindowSize();
+  const [settingsOpen, setSettingsOpen] = useState(initialView === "Store");
   useFocus({ autoFocus: true });
-  const [tab, setTab] = useState(0), [pane, setPane] = useState<"list" | "details" | "activity">("list");
+  const [tab, setTab] = useState<number>(dashboardViews.indexOf(initialView)), [pane, setPane] = useState<"list" | "details" | "activity">("list");
   const view = dashboardViews[tab];
   const [viewFilters, setViewFilters] = useState<Partial<Record<DashboardView, DashboardFilters>>>({});
   const [selections, setSelections] = useState<Partial<Record<DashboardView, string>>>({});
@@ -167,7 +170,11 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
   };
   const beginEdit = (kind: typeof edit, initial = "") => { setEdit(kind); setText(initial); setCatalogIndex(undefined); setFieldError(""); };
   const overviewSelection = useRef<string | undefined>(undefined);
-  const openAction = (action: DashboardAction, tasks?: string, rowId?: string) => {
+  const openAction = (action: DashboardAction, tasks?: string, rowId?: string, explicitFeatureId?: string) => {
+    if (action.id === "project:store-settings") {
+      if (action.available) { setTab(dashboardViews.indexOf("Store")); setSettingsOpen(true); setMenu(undefined); }
+      return;
+    }
     setRoleIndex(undefined);
     if ((action.id === "project:models" || action.id.startsWith("project:catalog:")) && action.argv?.[2]) {
       setModels({ harness: action.argv[2], query: "", offset: 0 });
@@ -186,8 +193,9 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
     } else if (action.available && action.fields?.length) {
       setMenu(undefined); setPreview({ action, input: {} }); beginEdit(action.fields[0]);
     } else if (action.available && action.id.endsWith(":managed-plan-settings") && snapshot) {
-      const approval = snapshot.features.find(feature => feature.id === target)?.state?.approval;
-      const harness = taskHarness ?? "codex";
+      const managedFeature = snapshot.features.find(feature => feature.id === (explicitFeatureId ?? target));
+      const approval = managedFeature?.state?.approval;
+      const harness = snapshot.tasks.find(task => task.featureId === managedFeature?.id)?.harness ?? (explicitFeatureId ? snapshot.repository.defaultHarness : taskHarness) ?? "codex";
       const seed = (saved?: { harness?: string; model: string; effort?: string; reasoningEffort?: string }) => ({
         harness: saved?.harness ?? harness, model: saved?.model ?? "", effort: saved?.effort ?? saved?.reasoningEffort,
       });
@@ -204,6 +212,10 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
     } else if (action.kind === "change" && action.id.startsWith("project:init:copilot")) {
       setMenu(undefined); setPreview({ action, input: {} }); beginEdit("modelForSetup");
     } else void execute(action);
+  };
+  const changeView = (delta: number) => {
+    const next = (tab + delta + dashboardViews.length) % dashboardViews.length;
+    setTab(next); setSettingsOpen(dashboardViews[next] === "Store"); setPane("list");
   };
   const choices = picker && snapshot ? dashboardFilterChoices(snapshot, view, filters, picker.field)
     .filter(choice => choice.label.toLowerCase().includes(picker.query.toLowerCase()) || choice.value !== undefined && choice.value === filters[picker.field]) : [];
@@ -294,7 +306,7 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
     }
     if (confirmation && !key.upArrow && !key.downArrow) return;
     if (edit) {
-      if (key.escape) { setEdit(undefined); setPreview(undefined); setRoleIndex(undefined); return; }
+      if (key.escape) { setEdit(undefined); setPreview(undefined); setRoleIndex(undefined); if (view === "Store") setSettingsOpen(true); return; }
       if ((modelField || effortField) && key.ctrl && input === "r") {
         const cached = catalogCache.current.get(catalogKey);
         if (cached) cached.fetchedAt = 0;
@@ -382,7 +394,7 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
       return;
     }
     if (input === "q" || key.ctrl && input === "c") { quit(); return; }
-    if (key.escape) { actionController.current?.abort(); setMenu(undefined); setHelp(false); setOutput(""); setPane("list"); return; }
+    if (key.escape) { if (view === "Store") setSettingsOpen(true); actionController.current?.abort(); setMenu(undefined); setHelp(false); setOutput(""); setPane("list"); return; }
     if (input === "?") { setHelp(h => !h); return; }
     if (input === "r") { collector.refresh(); return; }
     if (input === "/") { beginEdit(pane === "activity" ? "activity" : "search", pane === "activity" ? activitySearch : filters.search); return; }
@@ -418,7 +430,7 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
       }
       return;
     }
-    if (key.leftArrow || key.rightArrow) { setTab(t => (t + (key.leftArrow ? 4 : 1)) % 5); setPane("list"); return; }
+    if (key.leftArrow || key.rightArrow) { changeView(key.leftArrow ? -1 : 1); return; }
     if (key.tab) { setPane(p => p === "list" ? "details" : p === "details" && session ? "activity" : "list"); return; }
     if (key.return && pane === "list" && view === "Overview" && snapshot && target) {
       const row = list.find(entry => entry.id === chosen);
@@ -440,7 +452,7 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
       else if (pane === "activity") { changeFollowing(false); setActivityOffset(o => Math.max(0, Math.min(activityLineCount(visibleEntries, expanded) - 1, o - delta))); }
       else setOffset(o => Math.max(0, o + delta));
     }
-  });
+  }, { isActive: !settingsOpen || !snapshot });
   const { capacity, compact } = layout;
   let lines: DashboardLine[];
   if (models) {
@@ -522,23 +534,28 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
     lines,
     footer: [models ? "←→ harness · ↑↓ scroll · type to search · Ctrl+R refresh · Esc back" : picker ? "↑↓ choose · Enter apply · Esc cancel" : timeline ? "↑↓ browse · Enter evidence · Esc back · r refresh" : confirmation ? [copyNotice, confirmation.settingsJson && "y Copy settings JSON", "Enter confirm · Esc cancel"].filter(Boolean).join(" · ") : launchFollowup && pane === "details" && output && !edit ? "l review launch/retry · Esc back" : edit ? `${fieldError ? fieldError + " · " : ""}${role ? role + " " : ""}${edit}: ${text}${selectionHint} · Enter apply/Esc cancel` : pane === "activity" ? `${mode} · ${following ? "following" : "PAUSED — f resume"} · w raw p pause b older x expand` : "↑↓ Tab Enter / r ? q · a actions · g project", "s status h harness o owner c completed v older z sort · 0 reset · ←→ views"],
   });
+  if (settingsOpen && snapshot) return <DashboardSettingsPanel snapshot={snapshot} framed onNavigate={changeView} onQuit={quit} onRefresh={() => collector.refresh()} onConnectionChange={onConnectionChange} onClose={() => { setSettingsOpen(false); setTab(0); }} onSaved={() => collector.refresh()} onRoles={featureId => {
+    const action = actionsFor(snapshot, featureId).find(action => action.id.endsWith(":managed-plan-settings"));
+    if (action) { setSettingsOpen(false); openAction(action, undefined, undefined, featureId); }
+  }} signal={lifetime} runAction={runAction} readCatalog={readCatalog} />;
   return <Box flexDirection="column" height={height} width={columns}>
     {frame.map((line, index) => <Text key={index} wrap="truncate" color={index === 1 ? "cyan" : error && index === (compact ? 3 : 4) ? "yellow" : index === frame.length - (compact ? 2 : 3) ? "green" : undefined} dimColor={!compact && index === frame.length - 2}>{line}</Text>)}
   </Box>;
 }
 export async function runDashboardUi(options: DashboardOptions): Promise<void> {
-  const lifetime = new AbortController(); let snapshot: DashboardSnapshot | undefined, failure: string | undefined;
+  const lifetime = new AbortController();
   let instance: ReturnType<typeof render> | undefined, resolveExit!: () => void;
   const finished = new Promise<void>(resolve => { resolveExit = resolve; });
   const quit = () => { lifetime.abort(); resolveExit(); };
-  const collector = startDashboardCollector(options, next => { snapshot = next; failure = undefined; update(); }, message => { failure = message; update(); });
-  const update = () => { if (!lifetime.signal.aborted) instance?.rerender(<DashboardUi snapshot={snapshot} collector={collector} failure={failure} quit={quit} lifetime={lifetime.signal} />); };
-  // Keep this listener registered until asynchronous terminal cleanup finishes.
+  const owner = createDashboardConnectionOwner(options, () => update());
+  const frame = () => { const state = owner.state(); return <DashboardUi initialView={state.generation ? "Store" : "Overview"} key={state.generation} snapshot={state.snapshot} collector={owner.collector} failure={state.failure} quit={quit} lifetime={state.signal} onConnectionChange={connection => { void owner.change(connection); }} />; };
+  const update = () => { if (!lifetime.signal.aborted) instance?.rerender(frame()); };
   const interrupt = () => quit(); process.on("SIGINT", interrupt);
   try {
-    instance = render(<DashboardUi snapshot={snapshot} collector={collector} failure={failure} quit={quit} lifetime={lifetime.signal} />, { stdin: process.stdin, stdout: process.stdout, stderr: process.stderr, interactive: true, exitOnCtrlC: false, patchConsole: false, alternateScreen: true });
+    instance = render(frame(), { stdin: process.stdin, stdout: process.stdout, stderr: process.stderr, interactive: true, exitOnCtrlC: false, patchConsole: false, alternateScreen: true });
     await Promise.race([finished, instance.waitUntilExit()]);
   } finally {
-    lifetime.abort(); await collector.close(); instance?.unmount(); instance?.cleanup(); process.removeListener("SIGINT", interrupt);
+    lifetime.abort();
+    try { await owner.close(); } finally { instance?.unmount(); instance?.cleanup(); process.removeListener("SIGINT", interrupt); }
   }
 }

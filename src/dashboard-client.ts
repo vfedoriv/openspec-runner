@@ -5,6 +5,14 @@ import type { CollectorResponse, DashboardOptions, DashboardSnapshot } from "./d
 
 function retainSources(previous: DashboardSnapshot | undefined, next: DashboardSnapshot): DashboardSnapshot {
   if (!previous) return next;
+  const settingsFailure = next.errors.find(error => error.source === "settings");
+  if (settingsFailure && previous.settings) {
+    next.settings = {
+      targets: previous.settings.targets.map(target => ({ ...target, editable: false, reason: "Settings observation is stale; refresh successfully before editing" })),
+      errors: next.settings?.errors.length ? [...next.settings.errors] : [settingsFailure.message],
+      stale: true,
+    };
+  }
   const coordinationFailure = next.errors.find(error => error.source === "coordination");
   if (coordinationFailure) {
     for (const feature of previous.features.filter(feature => feature.origin === "shared")) {
@@ -37,6 +45,8 @@ export function startDashboardCollector(options: DashboardOptions, receive: (sna
   let pending: { id: string; activity?: ActivityRequest } | undefined, queued = false, closed = false, latest: DashboardSnapshot | undefined;
   const activities: ActivityRequest[] = [];
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let stopping = false, terminationError: Error | undefined, stopped = Promise.resolve();
+  const exited = new WeakSet<ChildProcess>();
   const settle = (request: ActivityRequest, page?: ActivityPage, error?: Error) => {
     if (request.abort) request.signal?.removeEventListener("abort", request.abort);
     if (error) request.reject(error); else if (page) request.resolve(page);
@@ -44,7 +54,35 @@ export function startDashboardCollector(options: DashboardOptions, receive: (sna
   const clearRequest = () => { if (timeout) clearTimeout(timeout); timeout = undefined; pending = undefined; };
   const stop = () => {
     const old = child; child = undefined; generation++;
-    if (old) { old.removeAllListeners(); old.on("error", () => {}); old.kill(); }
+    if (!old) return stopped;
+    old.removeAllListeners(); old.on("error", () => {});
+    if (exited.has(old) || old.exitCode !== null && old.exitCode !== undefined || old.signalCode) return stopped;
+    stopping = true;
+    stopped = new Promise<void>((resolve, reject) => {
+      let requestingKill = true;
+      const finish = () => {
+        clearTimeout(timer); old.removeListener("exit", finish); old.removeListener("close", finish);
+        stopping = false; resolve(); if (!requestingKill) pump();
+      };
+      const detach = () => {
+        try { if (old.connected && typeof old.disconnect === "function") old.disconnect(); } catch { /* Failure is reported; never use a recycled PID to force termination. */ }
+        if (typeof old.unref === "function") old.unref();
+      };
+      const timer = setTimeout(() => {
+        detach();
+        old.removeListener("exit", finish); old.removeListener("close", finish);
+        terminationError = new Error("Dashboard collector termination timed out waiting for child exit");
+        reject(terminationError);
+      }, 5000);
+      old.once("exit", finish); old.once("close", finish);
+      try { old.kill(); } catch (error) {
+        clearTimeout(timer); old.removeListener("exit", finish); old.removeListener("close", finish);
+        detach(); terminationError = new Error(`Dashboard collector termination failed: ${String(error)}`); reject(terminationError);
+      }
+      requestingKill = false;
+    });
+    void stopped.catch(error => { if (!closed) reportFailure(String(error)); });
+    return stopped;
   };
   const reportFailure = (message: string) => {
     if (latest) {
@@ -75,10 +113,10 @@ export function startDashboardCollector(options: DashboardOptions, receive: (sna
       pump();
     });
     current.on("error", error => restart(`Dashboard collector: ${error.message}`));
-    current.on("exit", () => restart("Dashboard collector exited"));
+    current.on("exit", () => { exited.add(current); restart("Dashboard collector exited"); });
   };
   function pump() {
-    if (closed || pending) return;
+    if (closed || pending || stopping || terminationError) return;
     const activity = activities.shift();
     if (!activity && !queued) return;
     if (!activity) queued = false;
@@ -112,7 +150,48 @@ export function startDashboardCollector(options: DashboardOptions, receive: (sna
       closed = true; clearInterval(interval); queued = false;
       if (pending?.activity) settle(pending.activity, undefined, new Error("Dashboard collector closed"));
       for (const request of activities.splice(0)) settle(request, undefined, new Error("Dashboard collector closed"));
-      clearRequest(); stop();
+      clearRequest(); await stop();
     },
   };
+}
+
+export type DashboardConnection = { store: string; map?: string };
+export type DashboardConnectionState = { generation: number; signal: AbortSignal; snapshot?: DashboardSnapshot; failure?: string };
+/** Owns collector replacement and the lifetime of all UI work authorized by its observations. */
+export function createDashboardConnectionOwner(options: DashboardOptions, changed: (state: DashboardConnectionState) => void, start = startDashboardCollector) {
+  let generation = 0, closed = false, controller = new AbortController();
+  let snapshot: DashboardSnapshot | undefined, failure: string | undefined;
+  let active: ReturnType<typeof startDashboardCollector> | undefined;
+  let closing: Promise<void> = Promise.resolve();
+  const state = (): DashboardConnectionState => ({ generation, signal: controller.signal, snapshot, failure });
+  const notify = () => { if (!closed) changed(state()); };
+  const begin = (next: DashboardOptions, own: number) => {
+    if (closed || own !== generation) return;
+    active = start(next, value => { if (!closed && own === generation) { snapshot = value; failure = undefined; notify(); } }, message => { if (!closed && own === generation) { failure = message; notify(); } });
+  };
+  const collector: ReturnType<typeof startDashboardCollector> = {
+    refresh: () => active?.refresh(),
+    readActivity: (request, signal) => active ? active.readActivity(request, signal) : Promise.reject(new Error("Connection collection pending")),
+    close: () => close(),
+  };
+  const change = async (connection: DashboardConnection) => {
+    if (closed) return;
+    const own = ++generation;
+    controller.abort(); controller = new AbortController(); snapshot = undefined; failure = undefined;
+    const prior = active; active = undefined;
+    if (prior) closing = Promise.all([closing, prior.close()]).then(() => undefined);
+    notify();
+    try { await closing; begin({ ...options, store: connection.store, map: connection.map, execution: undefined }, own); }
+    catch (error) { if (!closed && own === generation) { failure = `Connection failed: ${String(error)}`; notify(); } }
+  };
+  const close = async () => {
+    if (!closed) {
+      closed = true; generation++; controller.abort(); snapshot = undefined; failure = undefined;
+      const prior = active; active = undefined;
+      if (prior) closing = Promise.all([closing, prior.close()]).then(() => undefined);
+    }
+    await closing;
+  };
+  begin(options, generation);
+  return { collector, state, change, close };
 }

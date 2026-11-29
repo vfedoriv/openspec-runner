@@ -1,3 +1,4 @@
+import { assertStorePlanningClean } from "./store-settings-guards.js";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import {
@@ -88,6 +89,7 @@ export function assertStoreBindingAuthority(execution: ExecutionContext, change:
       dependencyBlockers({ manifest: snapshot.manifest, componentId: binding.assignment.componentId, components: status.components, assignment: binding.assignment }).length)
     throw new Error("Store assignment is revoked, stale, or blocked by changed dependencies");
   const source = binding.assignment.planningSource;
+  assertStorePlanningClean(store.root, source.openspecRoot);
   if (readStorePlanRevision({ storeRoot: store.root, source, revision }).fingerprint !== source.fingerprint)
     throw new Error("Store planning inputs drifted; renew approval before execution");
   const primary = repinContext({ root: store.root, revision, context: binding.assignment.contract });

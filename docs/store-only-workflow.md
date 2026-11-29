@@ -111,3 +111,94 @@ Version-2 coordinator journals and private checkouts live beneath the Store runt
 A preexisting unscoped version-2 journal, such as `<Store runtime>/archive/<operationId>.json`, blocks a new scoped operation with a legacy-journal reconciliation diagnostic. This conservatively blocks even a different feature reusing that operation ID: an unscoped filename cannot prove ownership or whether an external command already ran. An existing scoped journal remains authoritative for its feature. Nothing is automatically adopted, moved, deleted or rerun.
 
 To reconcile legacy state, stop the relevant coordinator operations and retain a backup of the journal and its recorded checkouts. Inspect the journal input, pinned preview, pending events, receipts and recorded checkout paths against the intended feature's committed Store records and Git objects. Establish ownership before explicitly relocating a journal into that feature's scoped area. Retain its recorded checkout paths and evidence consistently; archive receipts use those paths during inspection and recovery, while acceptance and review evidence must agree with the checkout paths selected by the coordinator. If checkout relocation is necessary, reconcile Git worktree registrations and all recorded paths explicitly before resuming. Preserve ambiguous command markers and use the existing inspection/attestation recovery procedure; relocating state does not authorize repeating an interrupted command. If ownership or command outcome cannot be established, retain the evidence and reconcile manually. Do not delete journals or rerun operations to clear the diagnostic.
+
+## Edit Store runner defaults from the dashboard
+
+Run `openspec-runner dashboard --store /absolute/Store`, press `g`, and choose
+**Store settings**. Choose shared or a named component explicitly, edit typed
+runner fields, then press `p` to preview and Enter to confirm. Each save changes
+one Store runner file. No code-local initialization, Git commit, lifecycle
+approval, map mutation, or setup-command execution occurs during settings save.
+
+The preview lists affected features and commit/reapproval steps. Runner defaults
+control future planning/execution settings; imported approvals and assignments
+remain pinned read-only evidence. Edit mismatched runner/manifest checks in the
+ordered steps shown by the service, commit both, then reapprove separately.
+Active assignments and uncertain runtime evidence can block a save. Explicit scopes
+also provide OpenSpec guidance, supplements, task execution, coordination drafts,
+canonical remote and machine maps; `m` opens THIS MACHINE Store operations.
+Structural identity and migration-only settings remain inspect-only.
+See the [dashboard operator flow and terminal checklist](dashboard-guide.md#store-settings-phase-1).
+
+## Canonical remote and machine-local checkout maps
+
+In Store settings, **metadata** edits only the canonical `remote` in
+`.openspec-store/store.yaml`; `version` and `id` are read-only. `d` removes the
+remote. Preview and confirm one file at a time. Registry backend remote/branch,
+Git remotes, machine defaults, approvals and assignment pins remain separate.
+Saving performs no Git remote change, registration, fetch or pull.
+
+Select a map explicitly when opening the dashboard:
+
+```powershell
+openspec-runner dashboard --store 'E:\planning\Team Store' --map 'E:\machine inputs\repositories.json'
+```
+
+The **machine-map** scope provides repository identity / checkout path rows.
+Enter opens the rows; `n` adds a row, arrows choose identity/path cells, Enter
+edits a cell, `x` removes a row, and `s` stages the rows. `p` previews both the
+existing and candidate collector associations; Enter confirms the exact preview.
+A missing explicitly selected `.json` file can be created in an existing parent.
+Relative checkout paths resolve from the map directory. Untouched path spellings
+survive saving. The entire candidate must resolve to repositories with matching
+explicit repository identities or exact origins; unresolved rows are never guessed
+from folder names. Maps stay local and are never copied into portable manifests.
+Duplicate keys, prototype keys, invalid UTF-8, oversized files and symlinks block
+reads/saves. Portable Store planning/runtime locations cannot be selected as map
+write targets.
+
+Saving refreshes observations. To restart collection using the selected saved
+map, press `u` (**Use connection**) from its fields screen after clearing/saving
+the draft. The service requires an existing saved map, rereads and validates every association, and requires an association for the current checkout before switching. Missing, empty or unrelated maps remain editable but cannot be used as connections. The owner
+then waits for the old collector process to exit, discards pending actions, confirmations, model
+catalogs and activity, and starts collection with no previous authority. A failed
+new observation shows its failure and does not restore the old connection.
+If the old collector does not exit within five seconds, replacement is blocked with a termination failure; no unsafe PID-based kill or overlapping replacement is attempted. Changing the machine default Store never automatically switches this dashboard.
+To select a different Store or map file, reopen the dashboard with explicit options.
+
+The corresponding CLI supports `store-settings --store STORE --kind metadata`
+and `store-settings --store STORE --kind machine-map --map FILE --json`, with
+`--file PATCH --dry-run` followed by `--file PATCH --confirm TOKEN` for edits.
+Metadata patches allow only `["remote"]`; map patches address one repository
+identity per path. Each target is re-resolved and sources, Store Git identity,
+metadata/registration evidence and candidate repository identities are rechecked
+under the Store mutation guard before publication. External editors do not share
+that lock; refresh after external changes.
+
+These observational edits do not change reviewed planning content or block map
+repair merely because workers are active. Existing active-work restrictions still
+apply to planning settings. Store ID renaming, moving a Store, changing Git
+identity, destructive deletion and replacing an existing registry backend's branch
+or remote remain explicit migration/administration operations outside these forms.
+
+## Verify a settings change without launching workers
+
+Keep the code checkout free of `openspec/` and `.openspec-runner/`. Start with
+`store-settings --store STORE --kind runner --component COMPONENT --json`, write a
+typed patch outside portable manifests, and review it with `--file PATCH --dry-run
+--json`. Cancel by discarding the token. To save, repeat the same selection and
+patch with `--confirm TOKEN`; only the selected file changes and Git HEAD stays
+unchanged. Commit that file explicitly before running the separate approval check.
+
+A component planning project reused by multiple features has one canonical settings
+file and lists every locally discovered current feature reference. Review all
+impacts before changing it. Current active assignments or pending operations block
+portable planning publication. A manually edited dirty file also blocks import and
+launch; commit/reapprove it through the normal lifecycle instead of bypassing the
+check. Maps and canonical remotes are observational connections and have separate
+eligibility rules.
+
+A saved machine map does not select itself: choose **Use connection**, or reopen
+with explicit `--store` and `--map`. The machine default is an upstream preference,
+not authorization to reinterpret an existing dashboard selection. Keep maps and
+registry configuration machine-local; manifests contain repository identities.

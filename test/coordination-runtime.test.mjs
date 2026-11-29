@@ -1,3 +1,6 @@
+import { discoverStoreSettings, editStoreSettings } from "../dist/store-settings.js";
+import * as mutation from "../dist/store-settings-mutation.js";
+import * as system from "../dist/system.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, readFileSync, cpSync, readdirSync } from "node:fs";
@@ -83,4 +86,43 @@ test("tuple coordinator executes identical review IDs in each feature checkout a
   const journal = JSON.parse(readFileSync(journalPath, "utf8")); journal.running = 0; writeFileSync(journalPath, JSON.stringify(journal));
   assert.throws(() => run(second, input), /ambiguous side effects/);
   assert.equal(readFileSync(counter, "utf8").trim().split("\n").length, 2);
+});
+
+test("long coordinator execution releases settings guard while its durable intent blocks settings", t => {
+  const f = deliveredStoreFixture(t, ["api"]), store = f.c.store;
+  const input = { id: "phase-check", operationId: "phase-check", expectedHead: f.head() };
+  const { withStoreSettingsMutation } = mutation;
+  const path = coordinationJournalPath({ store, area: "archive", operationId: input.operationId });
+  coordinationOperation({ store, input, action: "archive", initialize: () => ({}), execute: () => {
+    assert.equal(withStoreSettingsMutation(store.root, () => "released"), "released");
+    assert.equal(system.locked(system.repository(store.root).stateDir, () => "released"), "released");
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).completed, undefined);
+    assert.throws(() => coordinationOperation({ store, input: { id: "other", operationId: "other", expectedHead: f.head() }, action: "archive", initialize: () => ({}), execute: () => assert.fail("different operation must not execute") }), /pending|operation|locked/i);
+    return "done";
+  } });
+  assert.equal(JSON.parse(readFileSync(path, "utf8")).completed, true);
+  const target = discoverStoreSettings({ storeRoot: store.root, componentId: "api" }).find(target => target.kind === "runner");
+  const patch = { changes: [{ path: ["maxParallel"], value: 2 }] };
+  const preview = editStoreSettings(target, patch), records = store.readSnapshot().records;
+  assert.ok(preview.impacts.every(impact => !impact.blockers.some(reason => /Active assignment/.test(reason))), "merged assignments are historical and quiescent");
+  assert.equal(editStoreSettings(target, patch, preview.token).applied, true);
+  assert.deepEqual(store.readSnapshot().records, records);
+
+});
+
+
+test("quiescent runner checks/setup draft can be saved before ordered manifest consistency is restored", t => {
+  const f = deliveredStoreFixture(t, ["api"]), target = discoverStoreSettings({ storeRoot: f.storeRoot, componentId: "api" }).find(target => target.kind === "runner");
+  const setup = [["node", "-e", "console.log('draft setup')"]], patch = { changes: [{ path: ["setup"], value: setup }] };
+  const preview = editStoreSettings(target, patch);
+  assert.ok(preview.nextSteps.some(step => /setup.*disagrees/.test(step)));
+  assert.equal(editStoreSettings(target, patch, preview.token).applied, true);
+  git(f.storeRoot, "add", "components/api/openspec/runner.yaml"); git(f.storeRoot, "commit", "-m", "Draft runner setup");
+  const contract = { repository: "contracts", context: { implementationRoot: f.code, planningRoot: f.storeRoot,
+    changeRoot: join(f.storeRoot, "openspec/changes/shared"), change: "shared", source: "store", storeId: "team", artifactPaths: [], references: [] } };
+  assert.throws(() => f.c.approvalPreview({ contract }), /Manifest checks\/setup differ/);
+  const manifest = f.c.store.readManifest(); manifest.components.api.settings.setup = setup;
+  writeFileSync(join(f.storeRoot, "runner/features/product/manifest.yaml"), JSON.stringify(manifest));
+  git(f.storeRoot, "add", "runner/features/product/manifest.yaml"); git(f.storeRoot, "commit", "-m", "Align manifest setup");
+  assert.doesNotThrow(() => f.c.approvalPreview({ contract }));
 });

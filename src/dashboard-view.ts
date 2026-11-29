@@ -3,7 +3,7 @@ import { actionsFor, projectTarget } from "./dashboard-actions.js";
 import type { DashboardSnapshot } from "./dashboard-types.js";
 import type { NextAction, RecoveryEntry } from "./runner.js";
 import { renderArgument } from "./platform-command.js";
-export const dashboardViews = ["Overview", "Attention", "Features", "Sessions", "Assignments"] as const;
+export const dashboardViews = ["Overview", "Attention", "Features", "Sessions", "Assignments", "Store"] as const;
 export type DashboardView = typeof dashboardViews[number];
 export type DashboardFilters = { search: string; status?: string; harness?: string; owner?: string; includeCompleted: boolean; includeOlderAttempts: boolean; sort: "name" | "attention" };
 export type DashboardFilterKey = "status" | "harness" | "owner";

@@ -1,6 +1,11 @@
 import type { readDashboardCatalog } from "./dashboard-action-runner.js";
 import type { DashboardSnapshot } from "./dashboard-types.js";
 import type { CatalogEntry } from "./model-catalog.js";
+import type { SettingsSelection } from "./settings-types.js";
+
+export function settingsCatalogKey(root: string, harness: string, selection: SettingsSelection): string {
+  return JSON.stringify([root, harness, selection.storeRoot, selection.componentId ?? null]);
+}
 
 export function searchCatalog(entries: CatalogEntry[], query: string): CatalogEntry[] {
   const filter = query.toLowerCase();

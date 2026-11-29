@@ -66,6 +66,8 @@ use the `$skill-name` mention syntax.
 
 ## Documentation
 
+See [Store dashboard screen examples](docs/dashboard-guide.md#store-settings-screen-examples) for the six-view tab strip, framed Store scope/editor/preview and THIS MACHINE connection form.
+
 The [documentation index](docs/README.md) links the user guides, references, and
 workflow diagrams. Start with the [user guide](docs/user-guide.md) for the current
 single-repository CLI. The [dashboard guide](docs/dashboard-guide.md) explains how
@@ -1729,11 +1731,12 @@ change and associated imported assignments. Supply `--store` and `--map` togethe
 paths resolve from the current directory and retain existing identity/map checks.
 
 The interactive dashboard refreshes every two seconds through one asynchronous
-collector, keeping keyboard input available while it reads. Its five views are
+collector, keeping keyboard input available while it reads. Its six views are
 Overview (counts and current work), Attention (blockers and data errors), Features
 (tasks, dependencies, settings and lifecycle evidence), Sessions (attempts,
-reports, identities, saved terminals and activity), and Assignments (component
-owners, coordination revisions and assignment/submission/acceptance/delivery).
+reports, identities, saved terminals and activity), Assignments (component
+owners, coordination revisions and assignment/submission/acceptance/delivery),
+and Store (explicit scopes, typed editors, exact previews and THIS MACHINE connections).
 Completed, integrated, accepted and delivered states remain distinct.
 
 | Key | Action |
@@ -1807,3 +1810,27 @@ matching caller context; fake-backend coverage does not establish live backend
 availability or authentication.
 
 Copilot CLI (`copilot`) and VS Code Copilot (`copilot-vscode`) can execute runner-managed workers. See the [Copilot setup and verification guide](docs/COPILOT_SUPPORT_VERIFICATION.md) for model selection, native hooks, completion evidence, and recovery.
+
+## Store settings from the dashboard
+
+Open `openspec-runner dashboard --store STORE --map MACHINE_MAP.json` and select
+the **Store** tab (or `g` → **Store settings**). A fresh Store can be inspected without a manifest, map, or
+runner files in the code checkout. Missing runner configuration remains
+inspect-only until the separate `init --store STORE --file MANIFEST --json` setup.
+
+Settings cover five phases: shared/component runner defaults; OpenSpec project
+context, rules and configured planning supplements; per-task execution overrides
+and dependencies; coordination manifest drafts; and machine Store connections,
+canonical metadata remote and explicit machine maps. See the
+[dashboard guide](docs/dashboard-guide.md) and
+[Store-only workflow](docs/store-only-workflow.md) for field and command details.
+
+Each save needs a fresh preview and changes one selected file or disclosed machine
+operation. Saving planning files does not commit, approve, assign, update imported
+pins, generate skills, or launch workers. Commit each reviewed draft, renew affected
+approvals and assignments, then explicitly retire/reimport any replaced local
+assignment before launching. Active assignments and pending operations block
+planning saves. Machine default selection does not switch an open dashboard.
+
+The [verification record](docs/verification/2026-11-28-store-dashboard-settings.md)
+separates automated disposable-fixture evidence from physical terminal checks.

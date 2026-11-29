@@ -275,3 +275,14 @@ test("Store record and project path IDs reject portable reserved filenames while
   const m = { ...manifest(), version: 2, components: { api: { ...component, planning: { repository: "contracts", openspecRoot: "components/api/openspec" } } } };
   assert.throws(() => decodeManifest({ value: { ...m, sharedChange: "CON" } }), /unsafe Store path ID/i);
 });
+
+test("settings candidate replay keeps old approval and assignment snapshots immutable", async t => {
+  const { coordinationSettingsPatch } = await import("../dist/coordination-settings.js");
+  const { replayStatus } = await import("../dist/coordination-state.js");
+  const { root, store, write } = fixture(t); write(approval()); write(assignment());
+  const path = join(root, "runner/features/feature/assignments/assignment.json"), before = readFileSync(path), snapshot = store.readSnapshot();
+  const parsed = coordinationSettingsPatch(readFileSync(join(root, "runner/features/feature/manifest.yaml")), { changes: [{ path: ["components", "api", "settings", "maxFixRounds"], value: 7 }] }, snapshot.records);
+  assert.equal(replayStatus({ snapshot: { ...snapshot, manifest: parsed.manifest }, approvalId: "approval" }).components.api.assignmentId, "assignment");
+  assert.deepEqual(readFileSync(path), before);
+  assert.equal(snapshot.records.find(record => record.kind === "assignment").settings.maxFixRounds, 2);
+});

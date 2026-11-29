@@ -15,12 +15,15 @@ local task and managed feature operations.
 
 ## Contents
 
+- [Store settings screen examples](#store-settings-screen-examples)
+
 - [Open the dashboard](#open-the-dashboard)
 - [Choose a view](#choose-a-view)
 - [View gallery](#view-gallery)
 - [Navigate and filter](#navigate-and-filter)
 - [Follow a worker session](#follow-a-worker-session)
 - [Inspect actions and previews](#inspect-actions-and-previews)
+- [Edit Store runner settings](#store-settings-phase-1)
 - [Monitor shared assignments](#monitor-shared-assignments)
 - [Read progress correctly](#read-progress-correctly)
 - [Troubleshooting](#troubleshooting)
@@ -79,7 +82,7 @@ approvals, and ready integrations. Press Enter to inspect the evidence or open
 the indicated review flow. Writes still require confirmation. Accepted reports
 that are waiting for worker exit evidence appear under **In progress**.
 
-Use the left and right arrow keys to move between five views.
+Use the left and right arrow keys to move between six views.
 
 | View | Use it to |
 |---|---|
@@ -88,6 +91,7 @@ Use the left and right arrow keys to move between five views.
 | Features | Inspect local task dependencies, readiness, execution settings, and managed lifecycle evidence, alongside shared feature summaries when available. |
 | Sessions | Inspect implementation, review, and repair attempts, process observations, reports, session identities, saved terminals, and activity. |
 | Assignments | Inspect component owners, coordination revisions, and assignment, submission, acceptance, and delivery evidence. |
+| Store | Edit explicit Store scopes, review exact previews, and manage independent THIS MACHINE connections. |
 
 A useful routine is to start in Overview, inspect Attention, then open the
 relevant task in Features or attempt in Sessions. Use Assignments when the work
@@ -96,8 +100,8 @@ belongs to a shared Store workflow.
 ## View gallery
 
 These are illustrative terminal screens with fictional data, based on the
-dashboard's Unicode borders and column layout. All examples use a 96-column,
-18-row terminal. IDs and timestamps are shortened; long cells end with `…`.
+dashboard's Unicode borders and column layout. Examples use a 96-column,
+18-row terminal, except the Store examples below, which use 22 rows. IDs and timestamps are shortened; long cells end with `…`.
 Borders and padding are produced by the same layout function used by the UI.
 The dashboard shows one pane at a time; details and activity replace the list
 when opened.
@@ -112,7 +116,7 @@ example shows a new retry of the blocked task.
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ [Overview] │ Attention │ Features │ Sessions │ Assignments                                   │
+│ [Overview] │ Attention │ Features │ Sessions │ Assignments │ Store                           │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
 │ Tasks 1/4 · slots 0/2 · attention 1 · list                                                   │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
@@ -139,7 +143,7 @@ to inspect Attention, or select a row with `↑`/`↓` and press Enter for evide
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Overview │ [Attention] │ Features │ Sessions │ Assignments                                   │
+│ Overview │ [Attention] │ Features │ Sessions │ Assignments │ Store                           │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
 │ Tasks 1/4 · slots 0/2 · attention 1 · list                                                   │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
@@ -166,7 +170,7 @@ count does not count every task waiting on a dependency.
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Overview │ Attention │ [Features] │ Sessions │ Assignments                                   │
+│ Overview │ Attention │ [Features] │ Sessions │ Assignments │ Store                           │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
 │ Tasks 1/4 · slots 0/2 · attention 1 · list                                                   │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
@@ -196,7 +200,7 @@ dividers stay aligned.
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Overview │ Attention │ Features │ [Sessions] │ Assignments                                   │
+│ Overview │ Attention │ Features │ [Sessions] │ Assignments │ Store                           │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
 │ Tasks 1/4 · slots 0/2 · attention 1 · list                                                   │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
@@ -229,7 +233,7 @@ shared authority, as described in [Monitor shared assignments](#monitor-shared-a
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Overview │ Attention │ Features │ Sessions │ [Assignments]                                   │
+│ Overview │ Attention │ Features │ Sessions │ [Assignments] │ Store                           │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
 │ Tasks 1/4 · slots 0/2 · attention 1 · list                                                   │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
@@ -252,9 +256,149 @@ Use `o`, `alex`, Enter to select this owner's work, then Enter on the assignment
 to inspect its pinned revision and available status evidence. Clear the owner
 filter with `o`, Enter before returning to other work.
 
+### Store
+
+<a id="store-settings-screen-examples"></a>
+
+These **illustrative terminal frames** use the shared dashboard renderer at 96 columns.
+They are fixture examples, not screenshots or evidence of a physical terminal run.
+Paths, values, feature names and registry observations are disposable examples.
+Select **Store** with ←/→; `g` → **Store settings** opens the same view.
+The Store tab stays selected through scope, editor, preview and THIS MACHINE.
+
+Without an explicit Store selection, this view shows **No Store selected** and
+`--store PATH` onboarding (`--map PATH` is optional). It does not initialize or infer a Store.
+Press `m` to open the independent machine connection form.
+
+#### Scope picker
+
+Choose a shared or component scope; missing files carry an inspect-only reason.
+An explicit machine map appears only when selected.
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Overview │ Attention │ Features │ Sessions │ Assignments │ [Store]                           │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Store settings · scope                                                                       │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ E:\demo\store                                                                                │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ > shared · runner · E:\demo\store\openspec\runner.yaml                                       │
+│   api · runner · E:\demo\store\components\api\openspec\runner.yaml                           │
+│   api · Change demo · execution · E:\demo\store\components\api\openspec\changes\demo\execut… │
+│   shared · openspec · E:\demo\store\openspec\config.yaml                                     │
+│   shared · metadata · E:\demo\store\.openspec-store\store.yaml                               │
+│   shared · machine-map · E:\demo\machine-map.json                                            │
+│   Feature product · coordination · E:\demo\store\runner\features\product\manifest.yaml       │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ ↑↓ Enter open · m machine · ←→ · q                                                           │
+│ ←→ views · r refresh · q exit · m THIS MACHINE · i pinned evidence                           │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+#### Runner editor
+
+Select the component runner and Parallel workers, then Enter. Type `2` and Enter
+to stage a draft; source and current effective values remain separate in the field list.
+Literal text, including `q`, belongs to the editor; arrows select choices or move
+the multiline cursor. Escape returns through fields to scopes.
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Overview │ Attention │ Features │ Sessions │ Assignments │ [Store]                           │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Store settings · edit                                                                        │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ E:\demo\store\components\api\openspec\runner.yaml                                            │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Parallel workers                                                                             │
+│ Value: 2                                                                                     │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Type · ↑↓ choose · Enter · Esc back                                                          │
+│ Type value · ↑↓ choose · Enter stage · Esc cancel                                            │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+#### Exact preview
+
+Press `p` from fields. Scroll to inspect every wrapped diff and impact line.
+Blockers remove confirmation. Enter saves only the reviewed file after revalidation;
+commit, reapproval, retirement and replacement import remain separate lifecycle steps.
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Overview │ Attention │ Features │ Sessions │ Assignments │ [Store]                           │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Store settings · preview                                                                     │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ E:\demo\store\components\api\openspec\runner.yaml                                            │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ E:\demo\store\components\api\openspec\runner.yaml                                            │
+│ - maxParallel: 4                                                                             │
+│ + maxParallel: 2                                                                             │
+│ Feature product · api · demo                                                                 │
+│ Commit required                                                                              │
+│ Reapproval required                                                                          │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ ↑↓ scroll · Enter save · Esc cancel                                                          │
+│ ↑↓ scroll · Enter confirm exact preview · Esc cancel                                         │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+#### THIS MACHINE
+
+From scopes, `m` opens the independent registry form. Enter on kind cycles
+register → setup → unregister → default-store. Other fields edit literal values;
+`p` previews the command and effects, then Enter confirms that exact fresh preview.
+Blank default Store ID clears the default. Setup adds remote and explicit Git
+initialization consent. Registry/default changes affect this machine.
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Overview │ Attention │ Features │ Sessions │ Assignments │ [Store]                           │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ THIS MACHINE · Store connections                                                             │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Independent machine registry · explicit preview before apply                                 │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Registered: team → E:\demo\store                                                             │
+│ Default Store: team                                                                          │
+│ Doctor: {}                                                                                   │
+│ Other global preferences: inspect only via openspec config list --json                       │
+│ > kind: register                                                                             │
+│   id: team                                                                                   │
+│   path: E:\demo\store                                                                        │
+│   Create identity metadata if missing: false                                                 │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ ↑↓ fields · Enter · p preview · Esc                                                          │
+│ Esc returns to Store scope · r refresh (form)                                                │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
 ## Navigate and filter
 
-Each view has a list and a details pane. Session rows also have an activity pane.
+The first five views have a list and a details pane. Store owns its scope, editor and preview navigation. Session rows also have an activity pane.
 The header identifies the current pane. Unicode borders separate navigation,
 progress, filters, content, and keyboard hints. Features uses a task table when
 there is enough room. Terminals narrower than 70 columns or shorter than 18 rows
@@ -299,7 +443,7 @@ the dashboard, its new attempt `a03` might show activity like this:
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Overview │ Attention │ Features │ [Sessions] │ Assignments                                   │
+│ Overview │ Attention │ Features │ [Sessions] │ Assignments │ Store                           │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
 │ Tasks 1/4 · slots 1/2 · attention 1 · activity                                               │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
@@ -388,7 +532,7 @@ For the ready task `1.3` in the Features example, the menu begins like this:
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Overview │ Attention │ [Features] │ Sessions │ Assignments                                   │
+│ Overview │ Attention │ [Features] │ Sessions │ Assignments │ Store                           │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
 │ Tasks 1/4 · slots 0/2 · attention 1 · list                                                   │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
@@ -591,3 +735,198 @@ For execution problems after leaving the dashboard, use the
 index, see [all guides](README.md).
 
 Copilot CLI (`copilot`) and VS Code Copilot (`copilot-vscode`) can execute runner-managed workers. See the [Copilot setup and verification guide](COPILOT_SUPPORT_VERIFICATION.md) for model selection, native hooks, completion evidence, and recovery.
+
+## Store settings (phase 1)
+
+Open `openspec-runner dashboard --store /absolute/Store` from a code repository,
+then select the **Store** tab (or press `g` and choose **Store settings**). A manifest, machine map, task, or
+code-local `openspec/` directory is not required. Opening this panel never
+initializes a project. Missing runner files show a separate initialization
+command.
+
+Choose the shared project or an explicit component scope. The panel shows the
+absolute target path and referencing features. Runner fields show saved values
+separately from their current effective defaults. Arrow keys select a field;
+Enter edits it. Integer fields validate bounds; enum fields use arrows. Model
+fields support typed selectors and lazy, scope-specific catalogs, including saved
+selectors absent from partial catalogs. `session` remains available only where
+the runner adapter supports it. Unconfigured harnesses and unsupported adapter
+policies remain disabled with a reason. Effort has no runner-default setting;
+change execution and coordination forms provide harness/model-aware effort
+controls, with typed opaque fallback when discovery imposes no restriction.
+Unsupported effort can be cleared with `d`.
+
+For tool lists and command arrays, Enter opens an item/argument editor. `n` adds
+a row, `a` adds a command argument, `x` removes a row, `z` removes an argument,
+and `s` stages the collection. Enter edits the selected cell; Escape cancels.
+Arguments retain spaces and shell metacharacters literally. Editing never runs
+a setup or verification command. `d` stages removal of a field to restore its
+default. `p` previews the draft; Escape cancels the preview without losing it.
+
+The preview shows before/after values, affected features, blockers, and ordered
+commit/reapproval instructions. Enter applies exactly that preview using the
+service token. Empty previews cannot be confirmed. Active assignments and other
+service blockers prevent confirmation. Checks/setup disagreement is a warning
+that permits saving a draft; approval still requires matching committed plans.
+A stale confirmation requires a new preview, retaining the draft. Saving runs to
+completion before close/repeated confirmation is enabled. Collector refreshes
+retain drafts; closing the panel discards them.
+
+Press `i` at the scope picker to inspect pinned imported approval/assignment
+evidence. These values are read-only and remain distinct from future defaults.
+Execution, coordination, OpenSpec guidance, supplements, canonical remote and
+machine-map forms are available in their explicit scopes. Identity/membership
+changes remain inspect-only; use their separate migration workflows.
+Stale settings inventory disables editing until fresh observations arrive.
+
+### Manual terminal checklist
+
+Automated Ink tests use synthetic streams. Before relying on a new terminal or
+host configuration, verify these steps in a real interactive terminal:
+
+- Open a Store-only dashboard with no manifest/map and choose shared/component scopes.
+- Use only the keyboard to edit an enum, integer, model, tool item, and command argument.
+- Type spaces, `q/r/g/p/d`, and shell metacharacters in a value; check that dashboard shortcuts do not fire.
+- Restore a default, preview before/after and affected features, then cancel and reopen the preview.
+- Resize to a small terminal, scroll fields/preview, then restore the original size.
+- Save, wait for completion, refresh the collector, and check the new explicit value.
+- Keep an unsaved draft through a collector refresh and scope round trip; verify that component drafts and catalogs stay separate.
+- Change the file in a second editor after preview; confirm stale rejection retains the draft and requires a fresh preview.
+
+### OpenSpec project configuration and planning supplements
+
+Choose the shared or component OpenSpec scope to edit its installed schema,
+context, artifact rule lists, apply/archive guidance, references or integration
+preferences. Schema choices come from public OpenSpec CLI discovery in that
+selected project. Missing or unsupported OpenSpec disables these controls with
+an actionable reason; runner defaults remain independently usable. `n` on the
+OpenSpec field screen adds a custom artifact rule ID. Unknown existing upstream
+fields and comments are retained; unknown patch paths are rejected. The fallback
+`store` pointer is inspect-only: a registered Store ID is separate from the
+selected checkout path.
+
+Multiline context, guidance list items and supplement text support bracketed
+paste, arrow-key cursor movement and a scrolling viewport. Enter inserts a
+newline; Ctrl+S stages text and Escape cancels. Terminal control sequences are
+sanitized for display only; saved UTF-8 content is preserved. Context permits
+51,200 UTF-8 bytes; documents and supplements permit at most 1 MiB. Reference
+rows contain an ID and optional remote cell (`a` adds that cell). Empty text,
+empty lists and restoring an omitted setting remain distinct.
+
+A planning-rules scope edits only the selected harness's configured supplement.
+Change its project-relative path separately in runner defaults. Missing,
+redirected and protected sources have diagnostic reasons; bundled harness rules,
+configuration and runtime evidence cannot be selected as supplement files.
+Config `.yml` is inspect-only: normalize it separately to `.yaml` so the current
+runner fingerprint selects it. Simultaneous `.yaml`/`.yml` blocks edits. Creating
+`config.yaml` requires an explicitly chosen valid schema and exclusive file
+publication. Preview confirmation rechecks both file names, supplement pointer
+bytes, source bytes and Store authority. Commit/reapproval remain separate.
+
+Saving skills/cloud-agent preferences performs no generation and runs no
+init/update command. Reference health is a local OpenSpec context observation;
+no clone/fetch or remote worker inspection is performed. Public CLI examples:
+
+```text
+openspec-runner store-settings --store CHECKOUT --kind openspec --json
+openspec-runner store-settings --store CHECKOUT --component api --kind planning-rules --agent codex --json
+```
+
+For either kind, use `--file PATCH --dry-run` to preview and the same patch with
+`--confirm TOKEN` to save. Supplements accept only one `content` field edit.
+
+
+### Change execution settings
+
+Open Project actions → Store settings → shared or component **Change NAME · execution**.
+Ordinary `openspec/changes/<id>` directories are discovered even when no change was selected on the dashboard; `archive` is excluded. Scope selection never initializes a project.
+Choose **Change harness** and use the arrow keys to select a harness, or `d` to restore the project default. Version 1 retains Codex and requires an explicit separate migration for another harness.
+Each task has model, effort, dependencies and parallel permission fields. Dependencies use the existing list editor: `n` adds a task ID cell, Enter edits it, `x` removes a row, and `s` stages the list; an empty list clears dependencies. Parallel uses the true/false picker, including an explicit false. `d` clears model/effort overrides. Preview validates the entire dependency graph and every task against a changed harness; incompatible untouched overrides name the task requiring correction.
+
+`p` previews the draft and Enter confirms the exact fresh server token. Saving edits only canonical execution.yaml. Commit it, reconcile existing execution, then obtain a fresh separate managed approval. Existing imported approvals and worker assignments retain their frozen settings. Delegated workers receive “Obtain revised settings from the coordinator”; canonical coordinator drafts become editable after assignments and pending work are quiescent.
+
+In an execution scope, `a` opens the matching managed feature's existing implementation/review/repair/maxFixRounds forms. Those forms retain their own preview, disclosed validation effects and approval token. Saving Settings never approves a plan. Pinned evidence remains available with `i` from the scope picker.
+
+The existing CLI accepts `{agent?: string|null, tasks?: [{id, model?: string|null, effort?: string|null, dependsOn?: string[], parallel?: boolean}]}` through `execution-settings CHANGE --file PATCH --dry-run|--confirm TOKEN --json`; prior model/effort patches remain supported. Empty patches report no change. The Settings transport is `store-settings --store PATH [--component ID] --kind execution --change CHANGE --file PATCH --dry-run|--confirm TOKEN --json`, with typed `{changes:[{path:["tasks","1.2","dependsOn"],value:["1.1"]}]}` paths. Task IDs are complete array segments, never split on dots. Its translator delegates publication to the existing execution editor.
+
+
+Canonical Store checkouts require an explicit `--store PATH` for `execution-settings`, including when the command runs from the Store directory. Store metadata or committed coordination manifests identify that boundary; project names do not. This prevents the ordinary code-local editor from bypassing Store assignment/runtime checks. Ordinary code repositories keep the existing unscoped command.
+
+### Coordination manifest drafts in Store settings
+
+Open Project actions → Store settings → Feature coordination. Existing committed
+features are discovered without selecting a dashboard execution row. The form has
+component role/task harness, model and effort controls, repair limits, literal
+setup/check argv rows, dependency component/milestone rows, shared task milestones,
+verification owner/argv rows, and eligible delivery branches. Press `n` to add a
+shared task mapping ID. Identity, membership, planning selections and completion
+policy remain inspect-only. History-referenced delivery branches are frozen.
+
+`p` previews one manifest draft; Enter saves that exact preview. Saving does not
+commit, approve or assign. It requires the current coordination branch and fresh
+HEAD, quiescent authoritative assignments/operations, replayable history and
+settings matching committed component plans. A changed source, head, map or
+assignment invalidates confirmation. Existing imported assignments retain their
+old pinned settings.
+
+After saving and committing the draft, `a` opens a separate approval-check screen.
+It discloses OpenSpec validation/readiness command effects before Enter runs
+`coordination approve --dry-run --json`. Open the dashboard with an explicit
+`--store PATH --map FILE`; missing maps show the CLI alternative. Dirty drafts
+block this check. A changed head or input bytes discard the check result. Actual
+approval and fresh assignments use the exact existing CLI commands shown in the
+save preview, with separate IDs, operation IDs, expected heads, tokens and approver.
+
+CLI inspection and preview:
+
+```sh
+openspec-runner store-settings --store STORE --kind coordination --feature FEATURE --json
+openspec-runner store-settings --store STORE --kind coordination --feature FEATURE --map MAP.json --file PATCH.json --dry-run --json
+```
+
+Use `--confirm PREVIEW_TOKEN` instead of `--dry-run` to save the reviewed draft.
+V1 manifests require an explicit map for component plan validation. Missing
+manifests stay inspect-only and show the existing `coordination init --file`
+workflow; settings never creates history.
+# Machine Store connections
+
+Open **Store settings**, then press `m` for **THIS MACHINE**, including on a fresh Store without feature history. The form selects register, setup, unregister or default Store, with typed ID/path/remote fields. Enter cycles the operation or edits a field; `p` previews; Enter confirms the exact fresh preview. A blank default Store ID clears the selection.
+
+Register's metadata toggle explicitly permits creating identity metadata. Setup requires a new ID and absent destination; its Git toggle discloses initialization and initial commit. Remote records metadata only. Unregister keeps checkout files and does not repair default selection or local references. Other machine preferences remain inspect only (`openspec config list --json`).
+
+The corresponding public boundary is `openspec-runner store-connections --json`. Supply one typed operation in `--file INPUT --dry-run --json`, then repeat with `--confirm TOKEN`. Operations are `register` (`path`, optional `id`, `createMetadata`), `setup` (`id`, `path`, optional `remote`, `initGit`), `unregister` (`id`) and `default-store` (`id`, or null to clear). Paths must be absolute. This boundary works outside Git and requires supported OpenSpec 2.1.1 public command capabilities.
+
+Previews bind machine registry/config bytes, selected operation, capabilities, target identity and metadata/Git observations. Runner operations serialize and recheck immediately before invoking OpenSpec; unrelated external processes do not share that lock. Upstream operations are not atomic: results reread actual observations after success or failure and report possible partial effects, without automatic retries or rollback. No Store remove, fetch, pull or reconnect occurs.
+
+# Settings precedence and compatibility
+
+The shared planning project and each component planning project have independent
+runner defaults; editing shared defaults does not rewrite component defaults.
+Within the selected project, execution task overrides resolve over project defaults.
+An imported assignment retains its approved planning snapshot and resolved role
+settings. A new default never silently changes an existing import or attempt.
+The form labels explicit and current effective values separately; removing an
+override restores inheritance after the next read.
+
+OpenSpec project edits require recognized 2.1 public schema/context capabilities
+and a root matching the selected planning project. Machine connection operations
+require the supported 2.1.1 public CLI command/help contract. Missing or incompatible
+OpenSpec leaves runner settings independently available and reports the blocked
+upstream operation. Existing unknown upstream keys are retained; unsupported
+harness options cannot be edited. Legacy runner/manifest formats are not silently
+migrated. An existing `config.yml` requires explicit normalization to `config.yaml`
+outside the editor; conflicting spellings and unsafe files remain blocked.
+
+Preview is cancellable without changing source bytes. External edits, changed
+Git heads/branches or authoritative records invalidate confirmation. The Store
+common-Git mutation guard serializes participating runner publication/reservation
+boundaries across linked worktrees. External editors and independent upstream
+processes do not acquire it; publication rechecks their observable inputs.
+Reference and cross-feature authority discovery is local to available repositories
+and refs: it neither fetches remote evidence nor proves globally complete health.
+
+After a revoked import, a renewed approval or assignment alone does not reopen
+launch. Explicitly retire the old local assignment, then inspect the replacement
+for a fresh token, import it, and review `launch ... --dry-run --json`. Retirement retains
+old binding/context evidence and resource history; do not remove sealed snapshots
+or worktrees by hand to force a replacement through.

@@ -16,6 +16,7 @@ import { readStorePlanRevision } from "./planning-source.js";
 import { CoordinationStore } from "./coordination-state.js";
 import { git } from "./system.js";
 import { resolveBoundExecutionContext } from "./execution-context.js";
+import { discoverStoreSettings } from "./store-settings.js";
 
 function session(featureId: string, attempt: TaskAttempt | FeatureJob): SessionSummary {
   let observation: SessionSummary["process"] = "unknown";
@@ -47,6 +48,18 @@ export function collectDashboard(options: DashboardOptions): DashboardSnapshot {
     ...(options.store && options.map ? { storeContext: { store: resolve(options.store), map: resolve(options.map) } } : {}),
     features: [], tasks: [], sessions: [], assignments: [], attention: [], errors: [], sources: {},
   };
+  const settingsRoot = options.store ?? options.execution?.store?.storeRoot;
+  if (settingsRoot) {
+    snapshot.sources.settings = { collectedAt, stale: false };
+    try {
+      const targets = discoverStoreSettings({ storeRoot: settingsRoot, ...(options.map ? { mapPath: options.map } : {}) });
+      snapshot.settings = { targets, errors: targets.filter(target => target.kind === "runner" && !target.editable).map(target => `${target.path}: ${target.reason}`), stale: false };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      snapshot.settings = { targets: [], errors: [message], stale: false };
+      snapshot.errors.push({ source: "settings", message, stale: false });
+    }
+  }
   const configPath = resolve(repo.root, "openspec/runner.yaml");
   snapshot.setup = { configuration: options.execution || existsSync(configPath) ? "ready" : "missing", scopedChange: options.change };
   if (snapshot.setup.configuration === "ready") {
@@ -148,7 +161,8 @@ export function collectDashboard(options: DashboardOptions): DashboardSnapshot {
       snapshot.errors.push({ source, message, stale: false }); attention("error", message, 1);
     }
   }
-  const result = { ...snapshot, ...collectCoordination(options, snapshot) };
+  // Store-only settings browsing supplies no authority for coordination monitoring.
+  const result = options.store && !options.map ? snapshot : { ...snapshot, ...collectCoordination(options, snapshot) };
   for (const feature of result.features) {
     if (feature.origin === "local" && feature.change) {
       const scope = feature.executionScope;

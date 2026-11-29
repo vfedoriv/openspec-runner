@@ -1,3 +1,4 @@
+import { withOptionalStoreSettingsMutation } from "./store-settings-mutation.js";
 import {
   existsSync,
   readFileSync,
@@ -624,7 +625,7 @@ export class Runner {
     agent?: string,
     expectedLaunch?: string,
   ) {
-    const prepared = this.lock(() => {
+    const prepared = withOptionalStoreSettingsMutation(this.execution?.store?.storeRoot, () => this.lock(() => {
       this.assertActionIdentity(change);
       const preview = this.preview(change, ids, settings, base, retry, agent),
         p = this.plan(change);
@@ -692,7 +693,7 @@ export class Runner {
         batch,
         integration: { ...state.integration, base: state.head },
       };
-    });
+    }));
 
     // Worktree and terminal commands can start processes that immediately acquire
     // the repository lock, so all external preparation happens outside it.

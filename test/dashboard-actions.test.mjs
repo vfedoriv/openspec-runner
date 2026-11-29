@@ -392,3 +392,47 @@ test("successful helper retains its intentional background owner", { skip: proce
   assert.ok(identity,"successful helper's clipboard-style background owner must remain alive");
   assert.equal(processIsGone(identity.pid),false);
 });
+
+test("Store settings action exists without tasks or map and rejects unobserved scopes", async () => {
+  const s = snapshot(); s.tasks = []; s.features = [];
+  s.storeContext = { store: "/store" };
+  s.settings = { targets: [{ id: "runner", kind: "runner", path: "/store/openspec/runner.yaml", selection: { storeRoot: "/store" }, editable: true }], errors: [], stale: false };
+  const action = actionsFor(s, "project").find(a => a.id === "project:store-settings");
+  assert.equal(action?.available, true);
+  await assert.rejects(runnerModule.runDashboardAction({ snapshot: s, action, signal: new AbortController().signal, input: { settings: { targetId: "forged", operation: "read" } } }), /scope|target/i);
+  s.settings.stale = true;
+  assert.equal(actionsFor(s, "project").find(a => a.id === action.id).available, false);
+});
+
+test("Store settings child boundary preserves argv/stdin literals without shell interpretation", async t => {
+  const root = mkdtempSync(join(tmpdir(), "dashboard-settings-child-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+  const executable = join(root, "fake-cli.mjs"), marker = join(root, "executed");
+  writeFileSync(executable, `let input='';for await(const chunk of process.stdin)input+=chunk;console.log(JSON.stringify({argv:process.argv.slice(2),input}));`);
+  const command = ["store-settings", "--store", "Store path & literal", "--kind", "runner", "--file", "-", "--confirm", "server-token", "--json"];
+  const patch = { changes: [{ path: ["setup"], value: [["node", "a b", `$(touch ${marker}); & echo literal`]] }] };
+  const result = JSON.parse((await runnerModule.dashboardChild(process.execPath, [executable, ...command], root, new AbortController().signal, false, Buffer.from(JSON.stringify(patch)), true)).stdout);
+  assert.deepEqual(result.argv, command); assert.deepEqual(JSON.parse(result.input), patch); assert.equal(existsSync(marker), false);
+});
+test("Store settings trusted action routes both upstream kinds and configured agent", async t => {
+  const childProcess = await import("node:child_process"), { syncBuiltinESMExports } = await import("node:module");
+  const root = mkdtempSync(join(tmpdir(), "dashboard-upstream-routing-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fake = join(root, "fake.mjs");
+  writeFileSync(fake, `let input='';for await(const chunk of process.stdin)input+=chunk;console.log(JSON.stringify({target:{kind:process.argv[process.argv.indexOf('--kind')+1]},token:'exact-token',changes:input?JSON.parse(input).changes:[],diff:'paired diff',impacts:[],nextSteps:[],applied:process.argv.includes('--confirm')}));`);
+  const spawn = childProcess.default.spawn;
+  childProcess.default.spawn = (command, args, options) => spawn(process.execPath, [fake, ...args.slice(1)], options); syncBuiltinESMExports();
+  t.after(() => { childProcess.default.spawn = spawn; syncBuiltinESMExports(); });
+  for (const kind of ["openspec", "planning-rules", "execution"]) {
+    const s = snapshot(); s.repository.root = root; s.storeContext = { store: "checkout path" };
+    s.settings = { targets: [{ id: kind, kind, path: "observed", editable: true, selection: { storeRoot: "checkout path", componentId: "api", ...(kind === "planning-rules" ? { agent: "codex" } : kind === "execution" ? { change: "demo" } : {}) } }], errors: [], stale: false };
+    const action = actionsFor(s, "project").find(a => a.id === "project:store-settings");
+    const patch = { changes: [{ path: [kind === "openspec" ? "context" : "content"], value: "line\nnext" }] };
+    for (const operation of ["read", "preview", "apply"]) {
+      const result = await runnerModule.runDashboardAction({ snapshot: s, action: { ...action, argv: ["forged"] }, signal: new AbortController().signal, input: { settings: { targetId: kind, operation, ...(operation === "read" ? {} : { patch }) } }, ...(operation === "apply" ? { confirmation: "exact-token" } : {}) });
+      assert.deepEqual(result.command.slice(0, 7), ["store-settings", "--store", "checkout path", "--component", "api", "--kind", kind]);
+      assert.equal(result.command.includes("--change"), kind === "execution");
+      if (kind === "execution") assert.equal(result.command[result.command.indexOf("--change") + 1], "demo");
+      assert.equal(result.command.includes("--agent"), kind === "planning-rules"); assert.equal(result.command.includes("forged"), false);
+      if (operation === "read") assert.equal(result.settingsDocument.target.kind, kind); else assert.deepEqual(result.settingsPreview.changes, patch.changes);
+    }
+  }
+});

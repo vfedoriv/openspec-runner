@@ -7,6 +7,12 @@ import { storeCheckout, storeId, unredirectedStorePath } from "./planning-source
 import type { HarnessSettings } from "./harnesses/types.js";
 import { repository } from "./system.js";
 import { samePath } from "./platform-paths.js";
+import { renderArgument } from "./platform-command.js";
+
+/** Missing settings are initialized through the explicit manifest-driven workflow. */
+export function storeSetupCommand(storeRoot: string): string {
+  return `init --store ${renderArgument(storeRoot, process.platform === "win32" ? "powershell" : "posix")} --file MANIFEST --json`;
+}
 
 /** Bootstrap planning projects only; code repositories require no runner installation. */
 export function initStore(options: { storeRoot: string; manifest: unknown }) {

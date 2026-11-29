@@ -1,3 +1,5 @@
+import { withStoreSettingsMutation } from "./store-settings-mutation.js";
+import { assertStorePlanningClean } from "./store-settings-guards.js";
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { safeComponentSummary } from "./summary-service.js";
@@ -171,7 +173,8 @@ export class Component {
       const store = repository(inspection.storeRoot);
       const exclude = unredirectedStorePath(store.common, "info", "exclude");
       if (git(store.root, "ls-files", "--", ".openspec-runner")) throw new Error("Store runtime must be untracked");
-      const binding = locked(stateDir, () => {
+      const binding = withStoreSettingsMutation(store.root, () => locked(stateDir, () => {
+        assertStorePlanningClean(store.root, assignment.planningSource.openspecRoot);
         const authority = new CoordinationStore({ root: store.root, featureId: assignment.featureId });
         const branch = authority.readManifest({ revision: historyRevision }).coordinationBranch;
         const currentRef = `refs/heads/${branch}^{commit}`;
@@ -194,6 +197,13 @@ export class Component {
         const excludes = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
         if (!excludes.split(/\r?\n/).includes("/.openspec-runner/")) appendFileSync(exclude, "\n/.openspec-runner/\n");
         withStoreOwnership(execution, assignment.base, () => { if (!old) atomic(path, binding); });
+        return old ?? binding;
+      }));
+      // The durable reservation excludes settings while context protection runs.
+      locked(stateDir, () => {
+        assertStorePlanningClean(store.root, assignment.planningSource.openspecRoot);
+        const current = this.assignmentContext({ ...inspection, historyRevision: undefined });
+        if (digest(current.assignment) !== digest(assignment)) throw new Error("Store assignment changed before context materialization");
         if (process.platform === "win32") sealWindowsContext(windowsContextRequest(stateDir, binding));
         else {
           mkdirSync(unredirectedStorePath(stateDir, dirname(binding.contextPaths[0])), { recursive: true });
@@ -204,7 +214,6 @@ export class Component {
           });
         }
         validateDelegatedBinding(delegationForBinding({ stateDir, binding }));
-        return old ?? binding;
       });
       const feature = new Feature(this.repo.root, undefined, execution);
       const delegated = delegationForBinding({ stateDir, binding });

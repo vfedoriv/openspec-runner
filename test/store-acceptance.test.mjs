@@ -58,6 +58,15 @@ test("Store acceptance independently checks code and recovers atomic progress be
   try { assert.throws(() => c.accept({ id: "failed", operationId: "failed", submissionId: "receipt", token: preview.token, expectedHead: head() }), /command failed/i); }
   finally { delete process.env.STORE_ACCEPT_FAIL; }
   assert.doesNotMatch(git(f.storeRoot, "show", "HEAD:components/api/openspec/changes/demo/tasks.md"), /\[x\]/);
+  const failedPath = join(f.storeRoot, ".git/openspec-runner/coordination/features/product/acceptance/failed.json");
+  const failedBytes = readFileSync(failedPath, "utf8"), failed = JSON.parse(failedBytes);
+  const retryInput = { id: "retry-probe", operationId: "retry-probe", submissionId: "receipt", token: preview.token, expectedHead: head() };
+  for (const alteration of [{ running: 0 }, { input: { ...failed.input, token: "different-reviewed-token" } }]) {
+    writeFileSync(failedPath, JSON.stringify({ ...failed, ...alteration }));
+    assert.throws(() => c.accept(retryInput), /pending|reconcil/i);
+    assert.equal(existsSync(join(f.storeRoot, ".git/openspec-runner/coordination/features/product/acceptance/retry-probe.json")), false);
+  }
+  writeFileSync(failedPath, failedBytes);
   const accept = { id: "accepted", operationId: "accepted", submissionId: "receipt", token: preview.token, expectedHead: head() };
   const writeRecord = c.store.writeRecord.bind(c.store);
   c.store.writeRecord = input => { const result = writeRecord(input); if (input.record.type === "accepted") throw new Error("Interrupted after atomic acceptance commit"); return result; };
@@ -68,6 +77,10 @@ test("Store acceptance independently checks code and recovers atomic progress be
     ["components/api/openspec/changes/demo/tasks.md", "runner/features/product/events/accepted.json"]);
   assert.equal(c.status().components.api.acceptedCommit, commit);
   c.accept(accept); const acceptedHead = head(); c.accept(accept); assert.equal(head(), acceptedHead);
+  const successorPath = join(f.storeRoot, ".git/openspec-runner/coordination/features/product/acceptance/accepted.json");
+  assert.equal(JSON.parse(readFileSync(failedPath, "utf8")).supersededBy, successorPath);
+  assert.deepEqual(JSON.parse(readFileSync(successorPath, "utf8")).supersedes, [failedPath]);
+  assert.equal(JSON.parse(readFileSync(successorPath, "utf8")).completed, true);
   const combined = c.reviewPreview({ stage: "combined" });
   c.recordReview({ stage: "combined", id: "combined", operationId: "combined", expectedHead: head(), token: combined.token,
     review: { tuple: combined.tuple, token: combined.token, reviewedBy: "user", summary: "Combined code verified", findings: [] } });

@@ -1,12 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, lstatSync, chmodSync, writeFileSync } from "node:fs";
-import { join, delimiter } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, lstatSync, chmodSync, writeFileSync, rmSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve, join, delimiter } from "node:path";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { storePlanningFixture, git } from "./store-planning-fixture.mjs";
 import { executable } from "./feature-fixture.mjs";
 import { Coordination } from "../../dist/coordination.js";
 import { Component } from "../../dist/component.js";
 import { readComponentBinding } from "../../dist/component-state.js";
-import { restoreWindowsContext, windowsContextRequest } from "../../dist/windows-context.js";
+import { restoreWindowsContext, verifyWindowsContext, windowsContextRequest } from "../../dist/windows-context.js";
 
 export async function storeFeatureFixture(t, harness = "codex") {
   let cleanup;
@@ -17,11 +18,33 @@ export async function storeFeatureFixture(t, harness = "codex") {
   process.env.PATH = `${bin}${delimiter}${previousPath}`;
   let execution;
   const executions = [];
+  const savedBindings = [];
   t.after(() => {
     process.env.PATH = previousPath;
-    for (const scope of executions) {
-      const binding = readComponentBinding({ stateDir: scope.runtimeDir, change: "demo" });
-      if (binding && process.platform === "win32") restoreWindowsContext(windowsContextRequest(scope.runtimeDir, binding));
+    const bindings = new Map();
+    for (const [scope, binding] of [...savedBindings, ...executions.map(scope => [scope, readComponentBinding({ stateDir: scope.runtimeDir, change: "demo" })])]) {
+      if (binding) bindings.set(windowsContextRequest(scope.runtimeDir, binding).journalPath, [scope, binding]);
+    }
+    // Restore newest first: replacement imports intentionally retain their older
+    // sibling. This mirrors windows-delegated-context.test.mjs shared teardown,
+    // after all lifecycle assertions, only in this fixture's owned temporary tree.
+    for (const [scope, binding] of [...bindings.values()].reverse()) {
+      if (binding && process.platform === "win32") {
+        const request = windowsContextRequest(scope.runtimeDir, binding);
+        const owned = path => { const part = relative(resolve(f.dir), resolve(path)); if (!part || isAbsolute(part) || part === ".." || part.startsWith("..\\")) throw Error("Fixture cleanup path escaped temporary ownership"); };
+        owned(request.journalPath); owned(scope.runtimeDir);
+        if (existsSync(request.journalPath)) {
+          const journal = JSON.parse(readFileSync(request.journalPath, "utf8"));
+          for (const target of journal.targets) owned(target.path);
+          const assignmentDir = dirname(binding.contextPaths[0]); owned(assignmentDir);
+          const shared = readdirSync(dirname(assignmentDir)).length > 1 || readdirSync(dirname(dirname(assignmentDir))).length > 1;
+          if (shared) {
+            verifyWindowsContext(request);
+            execFileSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", fileURLToPath(new URL("../../bin/windows-context.ps1", import.meta.url))], { input: JSON.stringify({ operation: "restore", sid: journal.sid, targets: [...journal.targets].reverse() }), windowsHide: true });
+            rmSync(assignmentDir, { recursive: true, force: true });
+          } else restoreWindowsContext(request);
+        }
+      }
       if (binding && process.platform !== "win32") {
         const unlock = path => { const s = lstatSync(path); if (s.isSymbolicLink()) return; chmodSync(path, s.isDirectory() ? 0o755 : 0o644); if (s.isDirectory()) for (const name of readdirSync(path)) unlock(join(path, name)); };
         for (const path of binding.contextPaths) if (existsSync(path)) unlock(path);
@@ -78,7 +101,8 @@ if(args[0]==='app-server') {
       settings: { implementation: role, tasks: {}, review: role, repair: role, maxFixRounds: 2, setup: [], verifyIntegration: [] } } },
     taskMapping: { "1.1": [{ type: "merged", componentId: "api" }] }, verification: [], completion: { requireAllMerged: true } };
   const head = () => git(f.storeRoot, "rev-parse", "HEAD");
-  coordinator.init({ contract, manifest, expectedHead: head(), operationId: "init" });
+  // Keep fixture YAML alias-free so it is also eligible for the settings editor.
+  coordinator.init({ contract, manifest: JSON.parse(JSON.stringify(manifest)), expectedHead: head(), operationId: "init" });
   coordinator.approve({ contract, id: "approval", operationId: "approve", expectedHead: head(),
     token: coordinator.approvalPreview({ contract }).token, approvedBy: "user" });
   const request = { contract, componentId: "api", owner: "owner" };
@@ -89,5 +113,5 @@ if(args[0]==='app-server') {
   executions.push(execution);
   const preview = await component.inspect(selection);
   return { ...f, coordinator, contract, component, selection, preview, execution, bin, head,
-    control(value) { writeFileSync(controlPath, JSON.stringify(value)); }, trackExecution(scope) { executions.push(scope); } };
+    control(value) { writeFileSync(controlPath, JSON.stringify(value)); }, trackExecution(scope) { executions.push(scope); }, trackBinding(scope, binding) { savedBindings.push([scope, binding]); } };
 }

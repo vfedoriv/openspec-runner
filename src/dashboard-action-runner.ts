@@ -9,6 +9,18 @@ import { shellCommand } from "./system.js";
 import { resolveCommand } from "./platform-command.js";
 import { observeProcess, stopOwnedProcess } from "./platform-process.js";
 import { desktopClipboardCommand, desktopPathCommand, savedDashboardPath, validateDashboardPath, type DashboardPathKind } from "./dashboard-paths.js";
+import type { SettingsDocument, SettingsPreview, SettingsSelection } from "./settings-types.js";
+import type { StoreConnectionOperation } from "./settings-types.js";
+import type { StoreConnections } from "./store-connections.js";
+import type { editStoreConnections } from "./store-connections.js";
+
+export async function runDashboardConnections(root: string, signal: AbortSignal, operation?: StoreConnectionOperation, confirmation?: string): Promise<StoreConnections | ReturnType<typeof editStoreConnections>> {
+  if (confirmation !== undefined && !operation) throw new Error("Connection confirmation requires its exact operation");
+  const entry = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
+  const args = [entry, "store-connections", "--json", ...(operation ? ["--file", "-", ...(confirmation ? ["--confirm", confirmation] : ["--dry-run"])] : [])];
+  const result = await dashboardChild(process.execPath, args, root, signal, confirmation !== undefined, operation ? Buffer.from(JSON.stringify(operation)) : undefined, true);
+  return JSON.parse(result.stdout);
+}
 
 const sanitize = (text: string) => text.replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
 const bounded = (value: unknown) => sanitize(JSON.stringify(value, null, 2).slice(0, 1024 * 1024));
@@ -20,9 +32,9 @@ function runnerPrelude(scope: FeatureSummary["executionScope"], change: string) 
   return `${imported} import { resolveBoundExecutionContext } from ${JSON.stringify(new URL("./execution-context.js", import.meta.url).href)}; const runner = new Runner(process.cwd(), undefined, resolveBoundExecutionContext({implementationRoot: process.cwd(), ...${JSON.stringify(selection)}}));`;
 }
 
-export async function readDashboardCatalog(root: string, harness: string, signal: AbortSignal) {
+export async function readDashboardCatalog(root: string, harness: string, signal: AbortSignal, selection?: SettingsSelection) {
   const entry = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
-  const output = await dashboardChild(process.execPath, [entry, "models", "--agent", harness, "--catalog", "--json"], root, signal);
+  const output = await dashboardChild(process.execPath, [entry, "models", "--agent", harness, "--catalog", "--json", ...(selection ? ["--store", selection.storeRoot, ...(selection.componentId ? ["--component", selection.componentId] : [])] : [])], root, signal);
   return JSON.parse(output.stdout) as Awaited<ReturnType<typeof import("./model-catalog.js").modelCatalog>>;
 }
 
@@ -114,7 +126,7 @@ async function currentSnapshot(snapshot: DashboardSnapshot, signal: AbortSignal)
 
 export async function runDashboardAction(options: {
   snapshot: DashboardSnapshot; action: DashboardAction; input?: PreviewInput; signal: AbortSignal; confirmation?: string;
-}): Promise<{ text: string; command?: string[]; confirmation?: string; settingsJson?: string }> {
+}): Promise<{ text: string; command?: string[]; confirmation?: string; settingsJson?: string; settingsDocument?: SettingsDocument; settingsPreview?: SettingsPreview; settingsCheck?: { head: string; preview: unknown } }> {
   const { snapshot, action, input, signal } = options;
   if (signal.aborted) throw new Error("Action cancelled");
   const targets = [{ id: projectTarget }, ...snapshot.features, ...snapshot.tasks, ...snapshot.sessions, ...snapshot.assignments];
@@ -123,6 +135,44 @@ export async function runDashboardAction(options: {
   const trusted = actionsFor(snapshot, target.id).find(a => a.id === action.id)!;
   if (trusted.kind !== action.kind) throw new Error("Action kind differs from allowlist");
   const suffix = trusted.id.slice(target.id.length + 1);
+  if (trusted.id === "project:store-settings") {
+    if (!trusted.available) throw new Error(trusted.reason ?? "Settings unavailable");
+    const request = input?.settings;
+    const selected = snapshot.settings?.targets.find(candidate => candidate.id === request?.targetId);
+    if (!request || !selected || !["runner", "openspec", "planning-rules", "execution", "coordination", "metadata", "machine-map"].includes(selected.kind)) throw new Error("Choose an observed supported settings scope");
+    if (request.operation !== "read" && !selected.editable) throw new Error(selected.reason ?? "Settings target is read-only");
+    if (request.operation === "approval-check") {
+      const { coordinationApprovalCheckObservation } = await import("./coordination-settings.js");
+      if (selected.kind !== "coordination" || options.confirmation || request.patch) throw new Error("Approval check is a separate coordination operation with no settings patch or confirmation token");
+      const observation = coordinationApprovalCheckObservation(selected.selection);
+      const command = ["coordination", "approve", selected.selection.featureId!, "--store", selected.selection.storeRoot, "--map", selected.selection.mapPath!, "--dry-run", "--json"];
+      const entry = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
+      const output = await dashboardChild(process.execPath, [entry, ...command], snapshot.repository.root, signal, false, undefined, true);
+      const result = JSON.parse(output.stdout);
+      let fresh: ReturnType<typeof coordinationApprovalCheckObservation>;
+      try { fresh = coordinationApprovalCheckObservation(selected.selection); }
+      catch { throw new Error("Approval check became stale or uncommitted; discarded result. Review committed inputs again"); }
+      if (fresh.token !== observation.token || result.head !== observation.head) throw new Error("Approval check became stale; committed HEAD or input bytes changed. Discarded result; review again");
+      return { text: "Separate committed approval check completed; no approval was recorded", command, settingsCheck: { head: result.head, preview: result } };
+    }
+    if (request.operation === "connection-check") {
+      if (selected.kind !== "machine-map" || request.patch || options.confirmation) throw new Error("Connection check requires the selected saved map and no patch");
+      const command = ["store-settings", "--store", selected.selection.storeRoot, "--kind", "machine-map", "--map", selected.selection.mapPath!, "--connection-check", "--json"];
+      const entry = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
+      const output = await dashboardChild(process.execPath, [entry, ...command], snapshot.repository.root, signal, false, undefined, true);
+      return { text: "Saved connection validated", command, settingsDocument: JSON.parse(output.stdout) };
+    }
+    if (!["read", "preview", "apply"].includes(request.operation)) throw new Error("Unknown settings operation");
+    if (request.operation === "apply" && !options.confirmation || request.operation !== "apply" && options.confirmation) throw new Error("Settings apply requires the preview token");
+    if (request.operation !== "read" && !request.patch) throw new Error("Settings patch required");
+    const selection = selected.selection;
+    const command = ["store-settings", "--store", selection.storeRoot, ...(selection.componentId ? ["--component", selection.componentId] : []), "--kind", selected.kind, ...(selected.kind === "machine-map" && selection.mapPath ? ["--map", selection.mapPath] : []), ...(selected.kind === "coordination" ? ["--feature", selection.featureId!, ...(selection.mapPath ? ["--map", selection.mapPath] : [])] : []), ...(selected.kind === "execution" && selection.change ? ["--change", selection.change] : []), ...(selected.kind === "planning-rules" && selection.agent ? ["--agent", selection.agent] : []), "--json",
+      ...(request.operation === "read" ? [] : ["--file", "-", ...(request.operation === "apply" ? ["--confirm", options.confirmation!] : ["--dry-run"])])];
+    const entry = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
+    const output = await dashboardChild(process.execPath, [entry, ...command], snapshot.repository.root, signal, request.operation === "apply", request.operation === "read" ? undefined : Buffer.from(JSON.stringify(request.patch)), true);
+    const result = JSON.parse(output.stdout);
+    return request.operation === "read" ? { text: "Settings loaded", command, settingsDocument: result } : { text: result.diff, command, settingsPreview: result };
+  }
   if (suffix === "edit-models") {
     if (!trusted.available || !trusted.argv) throw new Error(trusted.reason ?? "Assignment editing is unavailable");
     const ids = input?.taskIds ?? [];
