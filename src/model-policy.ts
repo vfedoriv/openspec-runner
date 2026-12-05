@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { parseDocument, visit } from "yaml";
-import type { HarnessModelPolicy, ModelPolicy, ModelPolicySnapshot, ModelPolicyRole, ModelPolicyRule } from "./model-policy-types.js";
+import type { HarnessModelPolicy, ModelPolicy, ModelPolicySnapshot, ModelPolicyRole, ModelPolicyRule, ModelChoice, PolicyFieldSources, PolicyEvaluationInput, PolicyDecision, PolicyDiagnostic, PolicyVerification } from "./model-policy-types.js";
 export type * from "./model-policy-types.js";
 const roles = ["implementation", "review", "repair", "planning"];
 function object(value: unknown, keys: string[], at: string): Record<string, any> {
@@ -77,4 +77,93 @@ export function decodeModelPolicySnapshot(value: unknown): ModelPolicySnapshot {
   const snapshot = createModelPolicySnapshot(row.policy);
   if (row.digest !== snapshot.digest) throw new Error("Invalid model policy snapshot digest; regenerate and reapprove");
   return snapshot;
+}
+
+/** Materializes a complete tuple, never inheriting omitted profile fields. */
+export function materializeProfile(policy: ModelPolicy, harness: "codex" | "claude", profileId: string): ModelChoice {
+  const profile = policy.harnesses[harness]?.profiles.find(p => p.id === profileId);
+  if (!profile) throw new Error(`Unknown profile: ${harness}/${profileId}`);
+  return { model: profile.model, ...(profile.effort === undefined ? {} : { effort: profile.effort }), ...(profile.contextWindowTokens === undefined ? {} : { contextWindowTokens: profile.contextWindowTokens }) };
+}
+function choiceSources(choice: ModelChoice | undefined, source: string): PolicyFieldSources {
+  return { model: choice ? source : "unresolved", effort: choice?.effort === undefined ? "harness-default" : source, contextWindowTokens: choice?.contextWindowTokens === undefined ? "harness-default" : source };
+}
+function sameChoice(a: ModelChoice, b: ModelChoice): boolean {
+  return a.model === b.model && a.effort === b.effort && a.contextWindowTokens === b.contextWindowTokens;
+}
+/** Pure policy evaluation. Discovery is supplied by adapters; no discovery or mutation occurs here. */
+export function evaluateModelPolicy(input: PolicyEvaluationInput): PolicyDecision {
+  const diagnostics: PolicyDiagnostic[] = [];
+  const result: PolicyDecision = {
+    allowed: true, readyForLaunch: false, resolution: input.choice ? "resolved" : "unresolved",
+    ...(input.choice ? { requested: { ...input.choice }, effective: { ...input.choice } } : {}),
+    fieldSources: choiceSources(input.choice, "explicit-choice"), matchingRuleIds: [], admissibleProfiles: [],
+    verification: "unverified", diagnostics, controlsCurrentSession: false,
+  };
+  let normalized: ModelPolicy | undefined;
+  try { normalized = input.policy === undefined ? undefined : validateModelPolicy(input.policy); }
+  catch (error) {
+    diagnostics.push({ code: "invalid-policy", message: error instanceof Error ? error.message : String(error) });
+    result.allowed = false;
+    return result;
+  }
+  const policy = normalized?.harnesses[input.harness];
+  const roleRules = policy?.rules.filter(r => r.role === input.role) ?? [];
+  const typed = input.subject === "task" && input.role === "implementation";
+  if (typed && roleRules.some(r => r.taskType !== undefined) && !input.taskType) diagnostics.push({ code: "missing-task-type", message: "Choose an explicit task type before approval or launch." });
+  if (typed && input.taskType && policy && !policy.taskTypes.some(t => t.id === input.taskType)) diagnostics.push({ code: "unknown-task-type", message: `Unknown task type: ${input.taskType}` });
+  const rules = roleRules.filter(r => r.taskType === undefined || (typed && r.taskType === input.taskType));
+  result.matchingRuleIds = rules.map(r => r.id);
+  const eligible = (id: string) => rules.every(r => r.allowedProfiles.includes(id));
+  const snapshot = input.capabilities;
+  const usable = snapshot?.status === "available" && snapshot.fresh !== false;
+  const check = (choice: ModelChoice): { diagnostics: PolicyDiagnostic[]; verification: PolicyVerification } => {
+    const issues: PolicyDiagnostic[] = [];
+    const issue = (code: PolicyDiagnostic["code"], message: string, field: keyof ModelChoice) => issues.push({ code, message, field });
+    if (typeof choice.model !== "string" || !choice.model.trim() || (choice.effort !== undefined && (typeof choice.effort !== "string" || !choice.effort.trim())) || (choice.contextWindowTokens !== undefined && (!Number.isSafeInteger(choice.contextWindowTokens) || choice.contextWindowTokens <= 0))) issue("invalid-choice", "Model, effort and context must form a valid complete tuple.", "model");
+    if (policy?.access.deny.includes(choice.model)) issue("model-denied", `Selector is denied: ${choice.model}`, "model");
+    if (policy?.access.mode === "allowlist" && !policy.access.allow.includes(choice.model)) issue("model-not-allowed", `Selector is absent from the allowlist: ${choice.model}`, "model");
+    const configured = policy?.models.find(m => m.selector === choice.model);
+    if (choice.effort === undefined && configured?.allowDefaultEffort === false) issue("default-effort-not-allowed", "Policy requires explicit effort.", "effort");
+    if (choice.effort !== undefined && configured?.allowedEfforts !== undefined && !configured.allowedEfforts.includes(choice.effort)) issue("effort-not-allowed", `Policy does not allow effort: ${choice.effort}`, "effort");
+    const discovered = usable ? snapshot.models.find(m => m.selector === choice.model) : undefined;
+    if (usable && snapshot.exhaustive && !discovered) issue("unsupported-model", `Discovery does not support selector: ${choice.model}`, "model");
+    if (choice.effort !== undefined && discovered?.allowedEfforts !== undefined && !discovered.allowedEfforts.includes(choice.effort)) issue("unsupported-effort", `Provider does not support effort: ${choice.effort}`, "effort");
+    if (choice.effort === undefined && discovered?.allowDefaultEffort === false) issue("unsupported-default-effort", "Provider requires explicit effort.", "effort");
+    if (choice.contextWindowTokens !== undefined) {
+      if (usable && snapshot.contextOverrideSupported === false) issue("unsupported-context-override", "This adapter/deployment does not support numeric context overrides.", "contextWindowTokens");
+      const caps = [configured?.declaredContextWindowTokens, discovered?.maxContextWindowTokens].filter((n): n is number => n !== undefined);
+      if (caps.some(cap => choice.contextWindowTokens! > cap)) issue("context-exceeds-capacity", "Requested context exceeds declared or discovered capacity.", "contextWindowTokens");
+    }
+    const unsupported = issues.some(d => d.code.startsWith("unsupported-"));
+    const verified = discovered !== undefined
+      && (choice.effort === undefined ? discovered.allowDefaultEffort === true : discovered.allowedEfforts?.includes(choice.effort) === true)
+      && (choice.contextWindowTokens === undefined || (snapshot?.contextOverrideSupported === true && discovered.maxContextWindowTokens !== undefined));
+    return { diagnostics: issues, verification: unsupported ? "unsupported" : verified ? "verified" : "unverified" };
+  };
+  for (const profile of policy?.profiles ?? []) {
+    const choice = materializeProfile(normalized!, input.harness, profile.id);
+    const checked = check(choice);
+    if (eligible(profile.id) && !checked.diagnostics.length) result.admissibleProfiles.push({ id: profile.id, choice, verification: checked.verification, fieldSources: choiceSources(choice, `profile:${profile.id}`) });
+  }
+  const typedRecommendation = rules.find(r => r.taskType !== undefined && r.recommendedProfile !== undefined);
+  const roleRecommendation = rules.find(r => r.taskType === undefined && r.recommendedProfile !== undefined);
+  const recommendedRule = typedRecommendation ?? roleRecommendation;
+  const recommendedId = recommendedRule?.recommendedProfile ?? policy?.defaults[input.role];
+  if (recommendedId && normalized) {
+    const choice = materializeProfile(normalized, input.harness, recommendedId);
+    const checked = check(choice);
+    if (!eligible(recommendedId)) checked.diagnostics.push({ code: "profile-mismatch", message: "Recommendation does not satisfy all matching rules.", profileId: recommendedId });
+    result.recommendation = { profileId: recommendedId, choice, allowed: !checked.diagnostics.length, source: recommendedRule ? `rule:${recommendedRule.id}` : `default:${input.role}`, verification: checked.verification, diagnostics: checked.diagnostics, fieldSources: choiceSources(choice, `profile:${recommendedId}`) };
+    if (checked.diagnostics.length) diagnostics.push({ code: "blocked-recommendation", severity: input.choice ? "warning" : "error", message: `Recommended profile is blocked: ${recommendedId}`, profileId: recommendedId });
+  }
+  if (input.choice) {
+    const checked = check(input.choice);
+    diagnostics.push(...checked.diagnostics);
+    result.verification = checked.verification;
+    if (rules.length && !result.admissibleProfiles.some(p => sameChoice(p.choice, input.choice!))) diagnostics.push({ code: "profile-mismatch", message: "Choice must equal a complete admissible profile tuple." });
+  }
+  result.allowed = !diagnostics.some(d => d.severity !== "warning");
+  result.readyForLaunch = input.choice !== undefined && result.allowed;
+  return result;
 }
