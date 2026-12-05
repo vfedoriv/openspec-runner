@@ -109,8 +109,8 @@ test("Claude effort can be set and cleared before the inherited model resolves",
 test("committed assignment changes require reconcile and approval before a retry", async t => {
   const { featureFixture, featureSettings, git } = await import("./helpers/feature-fixture.mjs");
   const { root, r, f, approve } = featureFixture(t, { unchecked: true });
-  approve();
-  const [attempt] = r.launch("demo", ["1.1"]);
+  await approve();
+  const [attempt] = await r.launch("demo", ["1.1"]);
   const patch = taskPatch([{ id: "1.1", model: "replacement", effort: "medium" }]);
   assert.throws(() => editExecutionSettings("demo", patch, undefined, root), /active work/);
   const state = r.read("demo");
@@ -141,8 +141,8 @@ test("committed assignment changes require reconcile and approval before a retry
   r.reconcile("demo");
   assert.equal(r.read("demo").attempts[0].phase, "stale");
   assert.throws(() => r.preview("demo", ["1.1"]), /approval/i);
-  f.approve("demo", featureSettings, f.planPreview("demo", featureSettings).token);
-  const [retry] = r.launch("demo", ["1.1"], undefined, undefined, true);
+  await f.approve("demo", featureSettings, f.planPreview("demo", featureSettings).token);
+  const [retry] = await r.launch("demo", ["1.1"], undefined, undefined, true);
   assert.notEqual(retry.id, attempt.id);
   assert.equal(retry.settings.model, "replacement");
   assert.equal(retry.settings.effort, "medium");

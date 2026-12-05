@@ -1,4 +1,5 @@
 import { withOptionalStoreSettingsMutation } from "./store-settings-mutation.js";
+import { assertSettingsPolicy, assertObservedModelPolicy, preflightSettings, createPolicyPreflight } from "./model-policy-enforcement.js";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -34,7 +35,7 @@ const nonempty = (v: unknown): v is string => typeof v === "string" && !!v.trim(
 const taskActive = (s: ReturnType<Runner["read"]>) => s?.attempts.some(a =>
   ["preparing", "manual", "launching", "running"].includes(a.phase) || agentMayBeActive(a));
 
-export function resolveFeatureApprovalSettings(options: { plan: Plan; input: { implementation: HarnessSettings; review: HarnessSettings; repair: HarnessSettings; tasks?: Record<string, HarnessSettings> } }) {
+export function resolveFeatureApprovalSettings(options: { plan: Plan; input: { implementation: HarnessSettings; review: HarnessSettings; repair: HarnessSettings; tasks?: Record<string, HarnessSettings> }; satisfied?: (task: string) => boolean; historical?: Record<string, HarnessSettings> }) {
   const p = options.plan, input = options.input;
   const resolveRole = (role: "implementation" | "review" | "repair") => {
     const spec = input?.[role];
@@ -47,18 +48,22 @@ export function resolveFeatureApprovalSettings(options: { plan: Plan; input: { i
       spec.harness.startsWith("copilot") ? spec : undefined, p.config.agents[spec.harness]);
     if (spec.harness === "codex" && !settings.effort)
       throw new Error("Resolve an explicit Codex effort before plan approval");
+    assertSettingsPolicy({ settings: { ...settings, ...spec }, modelPolicy: p.modelPolicy, role, subject: "role" });
     return { ...settings, ...spec, harness: spec.harness };
   };
   const implementation = resolveRole("implementation"), review = resolveRole("review"), repair = resolveRole("repair");
   if (implementation.harness !== p.agent) throw new Error("Implementation harness must match execution.yaml/config");
   const tasks = Object.fromEntries(p.tasks.map(t => {
+    const historical = t.completed || options.satisfied?.(t.id);
+    if (historical && options.historical?.[t.id]) return [t.id, structuredClone(options.historical[t.id])];
     const resolved = getHarness(p.agent).resolveSettings(p.assignments[t.id], implementation, p.config.agents[p.agent]);
     const supplied = input.tasks?.[t.id];
     const settings = { ...resolved, ...(implementation.options ? { options: implementation.options } : {}), ...(supplied ?? {}) };
-    if (settings.model !== resolved.model || settings.harness !== resolved.harness || settings.effort !== resolved.effort || settings.contextWindowTokens !== resolved.contextWindowTokens)
+    if (settingsIdentity(settings, p.modelPolicy) !== settingsIdentity({ ...resolved, ...(implementation.options ? { options: implementation.options } : {}) }, p.modelPolicy))
       throw new Error(`Task ${t.id} settings differ from committed plan resolution`);
-    if (p.agent === "codex" && !settings.effort)
+    if (!historical && p.agent === "codex" && !settings.effort)
       throw new Error(`Resolve explicit effort for task ${t.id} before approval`);
+    if (!historical) assertSettingsPolicy({ settings, modelPolicy: p.modelPolicy, subject: "task", role: "implementation", taskType: p.assignments[t.id].taskType });
     return [t.id, settings];
   }));
   if (Object.keys(input.tasks ?? {}).some(task => !tasks[task])) throw new Error("Task settings contain unapproved task scope");
@@ -83,6 +88,8 @@ export class Feature {
       if (old) return old;
       if (this.runner.read(options.change)) throw new Error("Existing local execution cannot be replaced by assignment import");
       const plan = this.runner.plan(options.change);
+      resolveFeatureApprovalSettings({ plan: { ...plan, modelPolicy: options.approval.modelPolicy }, input: options.approval,
+        historical: options.approval.tasks, satisfied: task => options.approval.satisfiedTasks.some(done => done.task === task) });
       if (!this.runner.execution) assertCommitted(this.repo.root, plan, options.approval.base);
       if (git(this.repo.root, "rev-parse", "HEAD") !== options.approval.base || plan.fingerprint !== options.approval.fingerprint)
         throw new Error("Component plan/base differs from delegated assignment");
@@ -101,7 +108,7 @@ export class Feature {
       this.runner.save({ version: 2, change: options.change, fingerprint: saved.approval!.fingerprint, head: saved.approval!.base,
         integration: { branch: `openspec-runner/${options.change}/delegated-${id}/integration`,
           path: resolve(options.delegated.resources.worktreeRoot, `${options.change}-delegated-${id}-integration`), base: saved.approval!.base },
-        baseline: p.tasks.filter(t => t.completed).map(t => t.id), planTasks: p.tasks.map(t => t.id), attempts: [], batches: [] });
+        baseline: [...new Set([...p.tasks.filter(t => t.completed).map(t => t.id), ...saved.approval!.satisfiedTasks.map(task => task.task)])], planTasks: p.tasks.map(t => t.id), attempts: [], batches: [] });
       return this.execution(current);
     });
     const exclude = resolve(this.repo.common, "info/exclude"), text = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
@@ -157,6 +164,8 @@ export class Feature {
       throw new Error("Integrate the completed repair before proceeding");
   }
   private current(s: FeatureState) {
+    for (const job of s.jobs) assertObservedModelPolicy(job);
+    for (const attempt of this.runner.read(s.change)?.attempts ?? []) assertObservedModelPolicy(attempt);
     this.runner.assertExecutionAuthority(s.change);
     const p = this.runner.plan(s.change, undefined, s.planningRoot);
     approvedFeature(this.repo.stateDir, p);
@@ -304,15 +313,34 @@ export class Feature {
     const maxFixRounds = input?.maxFixRounds ?? 2;
     if (!Number.isSafeInteger(maxFixRounds) || maxFixRounds < s.fixRounds || maxFixRounds < 0)
       throw new Error("maxFixRounds must be an integer no smaller than rounds already used");
-    const { implementation, tasks, review, repair } = resolveFeatureApprovalSettings({ plan: p, input });
+    const { implementation, tasks, review, repair } = resolveFeatureApprovalSettings({ plan: p, input,
+      satisfied: task => !!r && this.runner.satisfied(r, task), historical: {
+        ...Object.fromEntries(p.tasks.flatMap(task => {
+          const attempt = r && this.runner.latest(r, task.id);
+          return attempt ? [[task.id, attempt.settings]] : [];
+        })), ...s.approval?.tasks,
+      } });
     const snapshot = { fingerprint: p.fingerprint, base: r?.integration.base ?? git(s.planningRoot, "rev-parse", "HEAD"),
-      modelPolicy: p.modelPolicy, implementation, tasks, review, repair, maxFixRounds, verifyIntegration: p.config.verifyIntegration, setup: p.config.setup };
+      modelPolicy: p.modelPolicy, satisfiedTasks: [], implementation, tasks, review, repair, maxFixRounds, verifyIntegration: p.config.verifyIntegration, setup: p.config.setup };
     return { ...snapshot, token: digest(snapshot) };
   }
-  approve(change: string, input: FeatureSettings, token: string) {
+  async verifiedPlanPreview(change: string, input: FeatureSettings) {
+    const preflight = createPolicyPreflight();
+    const preview = this.planPreview(change, input), p = this.runner.plan(change, undefined, this.read(change).planningRoot);
+    const state = this.runner.read(change);
+    for (const role of ["implementation", "review", "repair"] as const)
+      await preflight({ settings: preview[role], modelPolicy: preview.modelPolicy, subject: "role", role }, this.repo.root);
+    for (const task of p.tasks.filter(task => !task.completed && !(state && this.runner.satisfied(state, task.id))))
+      await preflight({ settings: preview.tasks[task.id], modelPolicy: preview.modelPolicy, subject: "task", role: "implementation", taskType: p.assignments[task.id].taskType }, this.repo.root);
+    if (this.planPreview(change, input).token !== preview.token) throw new Error("Approval inputs changed during provider preflight; preview again");
+    return preview;
+  }
+  async approve(change: string, input: FeatureSettings, token: string) {
+    const checked = await this.verifiedPlanPreview(change, input);
     const approved = this.runner.lock(() => {
       this.runner.assertActionIdentity(change);
       const snapshot = this.planPreview(change, input);
+      if (snapshot.token !== checked.token) throw new Error("Approval inputs changed during provider preflight; preview again");
       if (!token || token !== snapshot.token) throw new Error("Plan approval token is stale; preview and review again");
       const s = this.read(change);
       const approval: FeatureApproval = { ...snapshot, at: now() };
@@ -365,14 +393,25 @@ export class Feature {
         throw new Error("Successful job cannot be retried at the same commit");
     }
     const worktrees = s.delegated?.resources.worktrees ?? p.config.worktrees;
+    assertSettingsPolicy({ settings: s.approval![role], modelPolicy: s.approval!.modelPolicy, subject: "role", role });
     return { role, head: r.head, base: s.approval!.base, fingerprint: p.fingerprint,
       settings: s.approval![role], findings, round: role === "repair" ? s.fixRounds + 1 : s.fixRounds,
       terminal: terminalAdapter(this.runner.execution ? this.repo.root : s.planningRoot, s.delegated?.resources.terminal ?? p.config.terminal), worktrees };
   }
-  launch(change: string, role: "review" | "repair", retry = false) {
+  async verifiedJobPreview(change: string, role: "review" | "repair", retry = false) {
+    const checked = this.jobPreview(change, role, retry), approval = this.read(change).approval!;
+    await preflightSettings({ settings: checked.settings, modelPolicy: approval.modelPolicy, subject: "role", role }, this.repo.root);
+    if (digest(this.jobPreview(change, role, retry)) !== digest(checked) || this.read(change).approval!.token !== approval.token)
+      throw new Error("Feature launch inputs changed during provider preflight; preview again");
+    return checked;
+  }
+  async launch(change: string, role: "review" | "repair", retry = false) {
+    const checked = await this.verifiedJobPreview(change, role, retry), approval = this.read(change).approval!;
     const reserved = withOptionalStoreSettingsMutation(this.runner.execution?.store?.storeRoot, () => this.runner.lock(() => {
       this.runner.assertActionIdentity(change);
       const preview = this.jobPreview(change, role, retry), s = this.read(change), id = randomUUID();
+      if (digest(preview) !== digest(checked) || s.approval!.token !== approval.token)
+        throw new Error("Feature launch inputs changed during provider preflight; preview again");
       const job: FeatureJob = { id, role, findings: preview.findings, round: preview.round,
         modelPolicy: structuredClone(s.approval!.modelPolicy),
         approvalToken: s.approval!.token,

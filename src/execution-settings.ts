@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { assertSettingsPolicy, evaluatePlanPolicy } from "./model-policy-enforcement.js";
 import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isAlias, isMap, isScalar, parseDocument, visit } from "yaml";
@@ -118,12 +119,16 @@ export function editExecutionSettings(change: string, input: unknown, confirm?: 
     const inherited = (!agentChanged ? feature?.approval?.implementation : undefined) ??
       (configuredModel && configuredModel !== "session" ? { model: configuredModel } : undefined);
     const resolved = new Map<string, ReturnType<typeof adapter.resolveSettings> | undefined>();
+    evaluatePlanPolicy(candidate, { inherited, satisfied: task => !!state && runner.satisfied(state, task) });
     for (const task of candidate.tasks) {
       const after = assignments[task.id];
       const canResolve = inherited || after.model && after.model !== "session";
       try {
         resolved.set(task.id, canResolve || candidate.agent.startsWith("copilot") ? adapter.resolveSettings(after, inherited, config) : undefined);
       } catch (error) { throw new Error(`Incompatible execution settings for task ${task.id}: ${error instanceof Error ? error.message : String(error)}`); }
+      const settings = resolved.get(task.id);
+      if (settings && !task.completed && !(state && runner.satisfied(state, task.id)))
+        assertSettingsPolicy({ settings, modelPolicy: candidate.modelPolicy, subject: "task", role: "implementation", taskType: after.taskType });
     }
     const changes = [...new Set([...seen, ...(agentChanged ? plan.tasks.map(task => task.id) : [])])].filter(task => agentChanged || JSON.stringify(document.toJS().tasks[task]) !== JSON.stringify(beforeRaw.tasks[task])).map(task => {
       const after = assignments[task];

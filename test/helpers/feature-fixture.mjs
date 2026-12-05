@@ -57,6 +57,12 @@ if (args[0] === 'archive') {
 const fs = require('node:fs'), cp = require('node:child_process');
 if (process.argv.includes('--help')) { console.log('-p --output-format stream-json --verbose --model --session-id --resume --permission-mode --add-dir --allowedTools --effort (low, medium, high) --cd'); process.exit(0); }
 if (process.argv.includes('--version')) { console.log('test-cli'); process.exit(0); }
+if (process.argv[2] === 'app-server') {
+  require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+    const message = JSON.parse(line);
+    if (message.id) console.log(JSON.stringify({ id: message.id, error: { message: 'Fixture catalog unavailable' } }));
+  });
+} else
 (async () => {
   const { Feature } = await import(${JSON.stringify(new URL("../../dist/feature.js", import.meta.url).href)});
   const f = new Feature();
@@ -93,9 +99,9 @@ if (process.argv.includes('--version')) { console.log('test-cli'); process.exit(
   const f = new Feature(root), r = new Runner(root);
   const getControl = () => JSON.parse(readFileSync(controlPath, "utf8"));
   const control = patch => writeFileSync(controlPath, JSON.stringify({ ...getControl(), ...patch }));
-  const approve = (settings = featureSettings) => {
-    f.start("demo"); const preview = f.planPreview("demo", settings); f.approve("demo", settings, preview.token); return preview;
+  const approve = async (settings = featureSettings) => {
+    f.start("demo"); const preview = f.planPreview("demo", settings); await f.approve("demo", settings, preview.token); return preview;
   };
-  const review = async () => { const job = f.launch("demo", "review"); await f.worker("demo", job.id); return job; };
+  const review = async () => { const job = await f.launch("demo", "review"); await f.worker("demo", job.id); return job; };
   return { dir, root, bin, controlPath, f, r, control, getControl, approve, review };
 }

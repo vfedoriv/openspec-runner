@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { createPolicyPreflight, evaluatePlanPolicy } from "./model-policy-enforcement.js";
 import { modelCatalog } from "./model-catalog.js";
 import { editExecutionSettings } from "./execution-settings.js";
 import { mkdirSync, existsSync, writeFileSync, readFileSync, openSync, closeSync, readSync } from "node:fs";
@@ -11,7 +12,7 @@ import { initExecution, loadPlan, readiness, configFrom } from "./plan.js";
 import { json, repository } from "./system.js";
 import { sessionSettings } from "./codex.js";
 import { getHarness, harnessIds, hasHarness, planningRules } from "./harnesses/registry.js";
-import type { HarnessSettings } from "./harnesses/types.js";
+import type { HarnessSettings, HarnessCapabilities } from "./harnesses/types.js";
 import { createInterface } from "node:readline/promises";
 import { parse, stringify } from "yaml";
 import { dashboardCommand } from "./dashboard-cli.js";
@@ -331,12 +332,12 @@ export async function main(args = process.argv.slice(2)) {
           else {
             if (!v.file) throw new Error("Plan approval requires --file SETTINGS containing implementation, review, and repair settings");
             const input = readSettingsInput(v.file) as FeatureSettings;
-            result = v["dry-run"] ? feature.planPreview(name, input) : feature.approve(name, input, v.confirm ?? "");
+            result = v["dry-run"] ? await feature.verifiedPlanPreview(name, input) : await feature.approve(name, input, v.confirm ?? "");
           }
           break;
         case "review": case "fix": {
           const role = action === "review" ? "review" : "repair";
-          result = v["dry-run"] ? feature.jobPreview(name, role, v.retry) : feature.launch(name, role, v.retry);
+          result = v["dry-run"] ? await feature.verifiedJobPreview(name, role, v.retry) : await feature.launch(name, role, v.retry);
           break;
         }
         case "integrate": result = feature.integrate(name, v.attempt, v.continue ? "continue" : v.abort ? "abort" : undefined); break;
@@ -432,12 +433,15 @@ export async function main(args = process.argv.slice(2)) {
       switch (command) {
         case "validate": {
           const plan = planningProject ? loadPlan(planningProject, change) : r.plan(change);
+          const state = r.read(change), approval = readFeature(r.repo.stateDir, change)?.approval;
+          const modelPolicy = evaluatePlanPolicy(plan, { inherited: approval?.implementation, satisfied: task => !!state && r.satisfied(state, task) });
           result = {
             valid: true,
             agent: plan.agent,
             harness: plan.agent,
             tasks: plan.tasks,
             assignments: plan.assignments,
+            modelPolicy,
             fingerprint: plan.fingerprint,
             openspec: readiness(planningProject ?? r.repo.root, change),
             ...(planningProject ? { planningRoot: planningProject, implementationRoot: r.repo.root } : {}),
@@ -515,7 +519,13 @@ export async function main(args = process.argv.slice(2)) {
                   `No default effort advertised for ${t.settings.model}; set effort in execution.yaml or --default-effort for inherited tasks`,
                 );
           }
-          const capabilities = await adapter.capabilities(r.repo.root, preview.tasks[0]?.settings);
+          let capabilities: HarnessCapabilities | undefined;
+          const preflight = createPolicyPreflight();
+          const modelPolicy = managed ? readFeature(r.repo.stateDir, change)!.approval!.modelPolicy : plan.modelPolicy;
+          for (const item of preview.tasks) capabilities = await preflight({ settings: { ...item.settings, harness: selectedAgent,
+            effort: item.settings.effort ?? defaults.get(item.settings.model) }, modelPolicy,
+            subject: "task", role: "implementation", taskType: plan.assignments[item.task].taskType }, r.repo.root) ?? capabilities;
+          capabilities ??= await adapter.capabilities(r.repo.root, preview.tasks[0]?.settings);
           if (selectedAgent === "claude" && capabilities.supported) {
             const unsupported = preview.tasks.find(({ settings }) => settings.effort &&
               (!capabilities.features.effort || capabilities.supportedEfforts?.length && !capabilities.supportedEfforts.includes(settings.effort)));
@@ -546,7 +556,7 @@ export async function main(args = process.argv.slice(2)) {
           } else {
             if (!capabilities.supported)
               throw new Error(`${adapter.displayName} is not ready: ${capabilities.reasons.join("; ")}`);
-            result = r.launch(
+            result = await r.launch(
               change,
               selected,
               inherited,

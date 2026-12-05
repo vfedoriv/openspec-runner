@@ -1,4 +1,5 @@
 import { validateResolvedSettings } from "./harnesses/types.js";
+import { assertSettingsPolicy, assertObservedModelPolicy, createPolicyPreflight } from "./model-policy-enforcement.js";
 import { decodeModelPolicySnapshot } from "./model-policy.js";
 import type { ModelPolicySnapshot } from "./model-policy-types.js";
 import { withOptionalStoreSettingsMutation } from "./store-settings-mutation.js";
@@ -539,6 +540,8 @@ export class Runner {
     this.assertExecutionAuthority(change);
     const p = this.plan(change);
     const feature = implementationGate(this.repo.stateDir, p);
+    if (agent && agent !== p.agent) throw new Error("Harness differs from committed execution.yaml/config harness");
+    for (const job of feature?.jobs ?? []) assertObservedModelPolicy(job);
     if (feature?.delegated && settings) throw new Error("Delegated execution forbids settings overlays");
     if (feature && agent && agent !== feature.approval!.implementation.harness)
       throw new Error("Harness differs from approved feature settings");
@@ -546,6 +549,7 @@ export class Runner {
     this.selection(p, ids);
     const s = this.read(change);
     if (s) {
+      for (const attempt of s.attempts) assertObservedModelPolicy(attempt);
       this.drift(p, s);
       if (s.transaction)
         throw new Error("Finish or abort pending integration first");
@@ -599,6 +603,9 @@ export class Runner {
         if (!item.settings || settingsIdentity(item.settings, feature.approval!.modelPolicy) !== settingsIdentity(feature.approval!.tasks[item.task], feature.approval!.modelPolicy))
           throw new Error("Execution settings differ from approved feature settings");
     }
+    for (const item of selected) assertSettingsPolicy({ settings: { ...item.settings, harness: selectedAgent },
+      modelPolicy: feature ? feature.approval!.modelPolicy : p.modelPolicy,
+      subject: "task", role: "implementation", taskType: p.assignments[item.task].taskType });
     if (running.length + ids.length > p.config.maxParallel)
       throw new Error("Repository concurrency limit exceeded");
     if (
@@ -618,7 +625,7 @@ export class Runner {
       tasks: selected,
     };
   }
-  launch(
+  async launch(
     change: string,
     ids: string[],
     settings?: HarnessSettings,
@@ -628,10 +635,26 @@ export class Runner {
     agent?: string,
     expectedLaunch?: string,
   ) {
+    defaults = new Map(defaults);
+    const checked = this.preview(change, ids, settings, base, retry, agent);
+    const checkedPlan = this.plan(change), checkedFeature = readFeature(this.repo.stateDir, change);
+    const policy = checkedFeature?.approval ? checkedFeature.approval.modelPolicy : checkedPlan.modelPolicy;
+    const preflight = createPolicyPreflight();
+    for (const item of checked.tasks) await preflight({
+      settings: { ...item.settings, harness: checked.agent, effort: item.settings.effort ?? defaults.get(item.settings.model) },
+      modelPolicy: policy, subject: "task", role: "implementation", taskType: checkedPlan.assignments[item.task].taskType,
+    }, this.repo.root);
+    const checkedIdentity = launchIdentity(checked, defaults), checkedFingerprint = checkedPlan.fingerprint;
     const prepared = withOptionalStoreSettingsMutation(this.execution?.store?.storeRoot, () => this.lock(() => {
       this.assertActionIdentity(change);
       const preview = this.preview(change, ids, settings, base, retry, agent),
         p = this.plan(change);
+      if (checkedFingerprint !== p.fingerprint || checkedIdentity !== launchIdentity(preview, defaults))
+        throw new Error("Launch inputs changed during provider preflight; preview again");
+      const currentApproval = readFeature(this.repo.stateDir, change)?.approval;
+      const currentPolicy = currentApproval ? currentApproval.modelPolicy : p.modelPolicy;
+      if ((currentPolicy?.digest ?? null) !== (policy?.digest ?? null))
+        throw new Error("Launch policy changed during provider preflight; preview again");
       if (expectedLaunch && launchIdentity(preview, defaults) !== expectedLaunch)
         throw new Error("Launch settings changed; preview and review again");
       this.ensureRuntimeExcluded();
@@ -885,6 +908,9 @@ export class Runner {
     return `${skillInvocation} Implement ONLY task ${a.task}: ${a.description}\nChange: ${change}\nAttempt: ${a.id}\nHarness: ${a.agent ?? "codex"}\nFirst run: ${begin}\nRead the change artifacts. Do not modify planning artifacts, checkboxes, execution.yaml, or runner.yaml. Verify and commit task changes. Then run ${reportCommand}. The report JSON must contain attempt, task, session (${identity}), outcome (completed/failed/blocked), commit (full HEAD SHA for completed), summary, and verification (nonempty evidence strings). Write the report input exactly at ${reportPath}, outside the task worktree and inside the runner-owned runtime directory. The reserved session is intent only; the runner must observe matching session evidence before a completed ${a.agent ?? "Codex"} result can be integrated. Stop after reporting.` + pinnedPrompt(this.repo.stateDir, change);
   }
   command(change: string, a: TaskAttempt) {
+    assertSettingsPolicy({ settings: { ...a.settings, harness: a.agent ?? a.settings.harness ?? "codex" }, modelPolicy: a.modelPolicy,
+      subject: "task", role: "implementation", taskType: a.taskType });
+    assertObservedModelPolicy(a);
     if (a.agent === "copilot-vscode" && (a.worker || a.session)) return undefined;
     if (!a.session) return this.workerCommand(change, a);
     if (a.agent === "claude" && !a.identityConfirmed) return undefined;
@@ -1165,6 +1191,7 @@ export class Runner {
     return { ...result, summaries, ...(summary ? { summary } : {}) };
   }
   private integrationReport(s: State, task: string, managed: boolean) {
+    for (const attempt of s.attempts) assertObservedModelPolicy(attempt);
     const a = this.latest(s, task);
     if (!a || a.phase !== "completed" || !a.report)
       throw new Error(`Task ${task} needs a completed report`);
@@ -1190,6 +1217,7 @@ export class Runner {
       this.assertActionIdentity(change);
       const s = this.requireState(change),
         path = s.integration.path;
+      if (mode !== "abort") for (const attempt of s.attempts) assertObservedModelPolicy(attempt);
       if (mode === "abort") {
         if (!s.transaction) throw new Error("No integration to abort");
         if (git(path, "rev-parse", "HEAD") !== s.transaction.before)

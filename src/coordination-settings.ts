@@ -9,6 +9,8 @@ import { withStoreSettingsMutation } from "./store-settings-mutation.js";
 import { loadSourcePlan, pinStorePlan, unredirectedStorePath } from "./planning-source.js";
 import { pinContext, resolveContext } from "./openspec-context.js";
 import { resolveFeatureApprovalSettings } from "./feature.js";
+import { historicalTaskSettingsForEdit } from "./satisfied-tasks.js";
+import type { StorePlanningSource } from "./planning-source.js";
 import { loadPlan, assertCommitted, tasksFrom, type Plan } from "./plan.js";
 import { assertRepositoryIdentity, git, gitRaw, shellCommand } from "./system.js";
 import { replaceBytes } from "./platform-files.js";
@@ -131,13 +133,13 @@ export function editCoordinationSettings(selection: SettingsSelection, patch: Se
   const sharedTaskFiles = contract.files.filter(file => file.path === relative(root, `${context.changeRoot}/tasks.md`).replaceAll("\\", "/") || context.artifactPaths.some(path => relative(root, path).replaceAll("\\", "/") === file.path && file.path.endsWith("/tasks.md")));
   const tasks = sharedTaskFiles.flatMap(file => tasksFrom(file.content));
   if (!sharedTaskFiles.length || new Set(tasks.map(t => t.id)).size !== tasks.length) throw new Error("Missing or ambiguous committed shared tasks");
-  const plans: Record<string, Plan> = {}, pins: unknown[] = [], mappedIdentities: Array<{ root: string; head: string; status: string; files: Array<[string, string]> }> = [];
+  const plans: Record<string, Plan> = {}, sources: Record<string, StorePlanningSource> = {}, pins: unknown[] = [], mappedIdentities: Array<{ root: string; head: string; status: string; files: Array<[string, string]> }> = [];
   if (snapshot.manifest.version === 1 && !selection.mapPath) throw new Error("Version 1 manifest requires explicit --map for committed component validation");
   const map = snapshot.manifest.version === 1 ? readMachineMap(selection.mapPath!) : undefined;
   for (const [id, definition] of Object.entries(snapshot.manifest.components)) {
     if (snapshot.manifest.version === 2) {
       const source = pinStorePlan({ ...snapshot.manifest.components[id].planning, storeRoot: root, change: definition.change, revision: head });
-      pins.push(source); plans[id] = loadSourcePlan(source);
+      pins.push(source); sources[id] = source; plans[id] = loadSourcePlan(source);
     } else {
       const code = map?.[definition.repository];
       if (!code) throw new Error(`Version 1 manifest requires explicit --map for ${definition.repository}`);
@@ -148,7 +150,10 @@ export function editCoordinationSettings(selection: SettingsSelection, patch: Se
   }
   const prepared = coordinationSettingsPatch(bytes, patch, snapshot.records, tasks);
   for (const [id, definition] of Object.entries(prepared.manifest.components)) {
-    const plan = plans[id]; resolveFeatureApprovalSettings({ plan, input: definition.settings });
+    const plan = plans[id], historical = historicalTaskSettingsForEdit({ snapshot, componentId: id, plan, source: sources[id], contract });
+    if (patch.changes.some(edit => edit.path[0] === "components" && edit.path[1] === id && edit.path[3] === "tasks" && historical[edit.path[4]]))
+      throw new Error("Completed historical task settings are inspect-only; reopen the task through a planning change");
+    resolveFeatureApprovalSettings({ plan, input: definition.settings, historical, satisfied: task => !!historical[task] });
     if (!equal(definition.settings.verifyIntegration, plan.config.verifyIntegration) || definition.settings.setup !== undefined && !equal(definition.settings.setup, plan.config.setup)) throw new Error(`Manifest checks/setup differ from committed component plan ${id}; first edit and commit runner.yaml, then align and commit manifest, then renew approval`);
   }
   replayStatus({ snapshot: { ...snapshot, manifest: prepared.manifest }, approvalId });

@@ -11,7 +11,7 @@ import type { TaskAttempt } from "./runner.js";
 import { agentMayBeActive } from "./harnesses/lifecycle.js";
 import { loadPlan, type Plan } from "./plan.js";
 import { loadSourcePlan } from "./planning-source.js";
-import { decodeRecord, stableDigest, type AssignmentRecord } from "./coordination-state.js";
+import { decodeRecord, decodeSatisfiedTasks, stableDigest, type AssignmentRecord, type SatisfiedTaskBaseline } from "./coordination-state.js";
 import { assertDeclaredSnapshotEntries, assignmentContexts, componentBindingPath, readComponentBinding, type ComponentBinding, type ComponentResources } from "./component-state.js";
 import { verifyWindowsContext, windowsContextRequest } from "./windows-context.js";
 
@@ -46,6 +46,7 @@ export interface FeatureJob extends Omit<TaskAttempt, "task" | "description" | "
 }
 export interface FeatureApproval {
   modelPolicy: ModelPolicySnapshot | null;
+  satisfiedTasks: SatisfiedTaskBaseline[];
   token: string;
   fingerprint: string;
   base: string;
@@ -177,7 +178,10 @@ export function readFeature(stateDir: string, change: string): FeatureState | un
     if (!Object.hasOwn(entry, "modelPolicy")) throw new Error("Unsupported feature snapshot; regenerate and obtain fresh approval");
     if (entry.modelPolicy !== null) decodeModelPolicySnapshot(entry.modelPolicy);
     if ("settings" in entry) validateResolvedSettings(entry.settings);
-    else for (const settings of [entry.implementation, entry.review, entry.repair, ...Object.values(entry.tasks ?? {})]) validateResolvedSettings(settings);
+    else {
+      decodeSatisfiedTasks(entry.satisfiedTasks);
+      for (const settings of [entry.implementation, entry.review, entry.repair, ...Object.values(entry.tasks ?? {})]) validateResolvedSettings(settings);
+    }
   }
   if (s.version !== 1 || s.change !== change || !Array.isArray(s.jobs) ||
       !Array.isArray(s.approvalHistory) || !Number.isInteger(s.fixRounds) || s.fixRounds < 0 ||
@@ -205,7 +209,7 @@ export function approvedFeature(stateDir: string, plan: Plan) {
   if (!s) return undefined;
   if (s.delegated) {
     const assignment = validateDelegatedBinding(s.delegated);
-    const expected = { modelPolicy: structuredClone(assignment.modelPolicy), token: stableDigest({ value: assignment }), fingerprint: assignment.planFingerprint, base: assignment.base, ...assignment.settings, at: assignment.createdAt };
+    const expected: FeatureApproval = { modelPolicy: structuredClone(assignment.modelPolicy), satisfiedTasks: structuredClone(assignment.satisfiedTasks), token: stableDigest({ value: assignment }), fingerprint: assignment.planFingerprint, base: assignment.base, ...assignment.settings, at: assignment.createdAt };
     if (!s.approval || stableDigest({ value: s.approval }) !== stableDigest({ value: expected }))
       throw new Error("Delegated approval settings differ from imported assignment binding");
   }

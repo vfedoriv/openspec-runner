@@ -167,3 +167,11 @@ export function evaluateModelPolicy(input: PolicyEvaluationInput): PolicyDecisio
   result.readyForLaunch = input.choice !== undefined && result.allowed;
   return result;
 }
+
+/** Shared guard used by approvals, allocation and the final worker process. */
+export function assertPolicyDecision(decision: PolicyDecision): void {
+  const errors = decision.diagnostics.filter(d => d.severity !== "warning");
+  if (!decision.allowed || errors.length)
+    throw new Error(`Model policy rejected settings: ${errors.map(d => `${d.code}: ${d.message}`).join("; ") || "policy-denied"}`);
+  if (decision.resolution !== "resolved") throw new Error("Model policy rejected settings: unresolved-choice: resolve concrete settings before execution");
+}

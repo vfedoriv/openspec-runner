@@ -68,7 +68,7 @@ test("Store import activates a recoverable code-only integration worktree", asyn
   f.coordinator.importSubmission({ bytes: JSON.stringify(blocked), expectedHead: f.head() });
   assert.doesNotThrow(() => assertStoreBindingAuthority(bound, "demo"));
 
-  const launch = feature.runner.launch("demo", ["1.1"]);
+  const launch = await feature.runner.launch("demo", ["1.1"]);
   const task = feature.runner.read("demo").attempts.at(-1);
   assert.ok(feature.runner.workerCommand("demo", task).includes("--store"));
   assert.match(feature.runner.prompt("demo", task), /Read .*SKILL\.md/);
@@ -94,9 +94,9 @@ test("Store import activates a recoverable code-only integration worktree", asyn
   assert.equal(git(state.integration.path, "ls-tree", "-r", "--name-only", "HEAD").includes("openspec"), false);
   const blocker = { id: "F1", category: "correctness", location: "result.txt:1", impact: "Repair required", correction: "Write repaired output" };
   f.control({ findings: [blocker] });
-  const review = feature.launch("demo", "review");
+  const review = await feature.launch("demo", "review");
   assert.equal((await feature.worker("demo", review.id)).exitCode, 0);
-  const repair = feature.launch("demo", "repair");
+  const repair = await feature.launch("demo", "repair");
   assert.equal((await feature.worker("demo", repair.id)).exitCode, 0);
   feature.integrate("demo", repair.id);
   const repaired = feature.runner.read("demo"), repairedHead = repaired.head;
@@ -108,7 +108,7 @@ test("Store import activates a recoverable code-only integration worktree", asyn
   feature.integrate("demo", undefined, "continue");
   assert.equal(feature.runner.read("demo").head, repairedHead);
   f.control({});
-  const finalReview = feature.launch("demo", "review");
+  const finalReview = await feature.launch("demo", "review");
   assert.equal((await feature.worker("demo", finalReview.id)).exitCode, 0);
   assert.equal(feature.submissionEvidence({ change: "demo" }).tasks[0].completed, true);
   const exporter = new Component({ root: f.code, repository: "api", execution: f.execution });

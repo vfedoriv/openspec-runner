@@ -5,7 +5,7 @@ import { stableDigest } from "../../dist/coordination-state.js";
 import { storePlanningFixture, git } from "./store-planning-fixture.mjs";
 
 /** Coordinator-only fixture; portable receipts still carry real code merge evidence. */
-export function deliveredStoreFixture(t, ids = ["api", "web", "worker"]) {
+export async function deliveredStoreFixture(t, ids = ["api", "web", "worker"], options = {}) {
   const f = storePlanningFixture(t), roots = {}, components = {};
   const head = () => git(f.storeRoot, "rev-parse", "HEAD");
   for (const [index, id] of ids.entries()) {
@@ -29,7 +29,7 @@ export function deliveredStoreFixture(t, ids = ["api", "web", "worker"]) {
   const manifest = { version: 2, featureId: "product", storeId: "team", sharedChange: "shared", coordinationBranch: "main", components,
     taskMapping: { "1.1": ids.map(componentId => ({ type: "merged", componentId })) }, verification: [], completion: { requireAllMerged: true } };
   c.init({ contract, manifest, expectedHead: head(), operationId: "init" });
-  c.approve({ contract, id: "approval", operationId: "approval", expectedHead: head(), token: c.approvalPreview({ contract }).token, approvedBy: "user" });
+  await c.approve({ contract, id: "approval", operationId: "approval", expectedHead: head(), token: c.approvalPreview({ contract }).token, approvedBy: "user" });
   const approved = c.snapshot().records.find(record => record.kind === "approval");
   const write = record => c.store.writeRecord({ record: { version: 2, featureId: "product", createdAt: new Date().toISOString(), ...record }, expectedHead: head() });
   const event = record => write({ kind: "event", sequence: Math.max(0, ...c.snapshot().records.filter(record => record.kind === "event").map(record => record.sequence)) + 1, ...record });
@@ -55,10 +55,11 @@ export function deliveredStoreFixture(t, ids = ["api", "web", "worker"]) {
     event({ id: `merge-${id}`, operationId: `merge-${id}`, type: "merged", componentId: id, submissionId: receipt.id, commit,
       deliveryCommit: commit, deliveryBranch: "main", mergeStyle: "merge", prUrl: `https://example.test/pr/${id}`, attestedBy: "user" });
   }
+  if (options.finalize === false) return { ...f, c, roots, commits, head, contract, event };
   const final = c.reviewPreview({ stage: "final" });
   event({ id: "final", operationId: "final", type: "reviewed", stage: "final", tuple: final.tuple, approvalId: final.approvalId,
     snapshotToken: final.token, reviewedBy: "user", summary: "Exact fixture tuple verified", findings: [], verification: [] });
   const token = stableDigest({ value: { tuple: final.tuple, reviewEventId: "final", approvalId: final.approvalId, reviewToken: final.token } });
   event({ id: "completed", operationId: "completed", type: "completed", tuple: final.tuple, reviewEventId: "final", consent: { token, approvedBy: "user" } });
-  return { ...f, c, roots, commits, head };
+  return { ...f, c, roots, commits, head, contract, event };
 }

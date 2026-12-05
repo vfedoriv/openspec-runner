@@ -1,4 +1,6 @@
 import { withStoreSettingsMutation } from "./store-settings-mutation.js";
+import { createPolicyPreflight } from "./model-policy-enforcement.js";
+import type { HarnessCapabilities } from "./harnesses/types.js";
 import { assertStorePlanningClean } from "./store-settings-guards.js";
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
@@ -8,7 +10,7 @@ import { assertRepositoryIdentity, coordinationRevision, currentApproval } from 
 import { atomic, git, json, locked, repository } from "./system.js";
 import { assertCommitted } from "./plan.js";
 import { portableVerificationEvidence, verificationCommand } from "./submission.js";
-import { Feature } from "./feature.js";
+import { Feature, resolveFeatureApprovalSettings } from "./feature.js";
 import { readFeature, featurePath, validateDelegatedBinding, delegationForBinding, type FeatureApproval } from "./feature-state.js";
 import { retirementPath, retirementPreview, retireComponent, type RetirementInput } from "./component-retirement.js";
 import { withStoreOwnership } from "./store-ownership.js";
@@ -99,20 +101,32 @@ export class Component {
     }
     if (git(this.repo.root, "rev-parse", "HEAD") !== assignment.base) throw new Error("Local component base differs from assignment");
     if (plan.fingerprint !== assignment.planFingerprint) throw new Error("Committed component plan differs from assignment fingerprint");
+    resolveFeatureApprovalSettings({ plan: { ...plan, modelPolicy: assignment.modelPolicy }, input: assignment.settings, historical: assignment.settings.tasks, satisfied: task => assignment.satisfiedTasks.some(done => done.task === task) });
     if (digest(plan.config.setup) !== digest(assignment.settings.setup ?? []) || digest(plan.config.verifyIntegration) !== digest(assignment.settings.verifyIntegration) ||
         digest(plan.tasks.map(task => task.id).sort()) !== digest(Object.keys(assignment.settings.tasks).sort())) throw new Error("Assignment task scope/setup/checks differ from committed component plan");
     return { assignment, historyRevision, coordinationBranch: snapshot.manifest.coordinationBranch, execution, plan };
   }
   async inspect(options: ComponentInspection) {
     const { assignment, historyRevision, execution, plan } = this.assignmentContext(options);
+    const runner = new Runner(this.repo.root, undefined, execution), state = runner.read(assignment.change);
+    const unfinished = plan.tasks.filter(task => !task.completed && !assignment.satisfiedTasks.some(done => done.task === task.id) && !(state && runner.satisfied(state, task.id)));
+    const preflight = createPolicyPreflight();
+    const checkedCapabilities = new Map<string, HarnessCapabilities>();
+    for (const role of ["implementation", "review", "repair"] as const) {
+      const checked = await preflight({ settings: assignment.settings[role], modelPolicy: assignment.modelPolicy, subject: "role", role }, this.repo.root);
+      if (checked) checkedCapabilities.set(checked.harness, checked);
+    }
+    for (const task of unfinished)
+      await preflight({ settings: assignment.settings.tasks[task.id], modelPolicy: assignment.modelPolicy,
+        subject: "task", role: "implementation", taskType: plan.assignments[task.id].taskType }, this.repo.root);
     const stateDir = execution.runtimeDir;
     if (process.platform === "win32") {
       assertWindowsContextHost(stateDir);
       validateWindowsContextInventory(windowsContextRequest(stateDir, { assignment, contextPaths: expectedContextPaths({ stateDir, assignment }) }));
     }
-    const settings = [assignment.settings.implementation, ...Object.values(assignment.settings.tasks), assignment.settings.review, assignment.settings.repair];
+    const settings = [assignment.settings.implementation, ...unfinished.map(task => assignment.settings.tasks[task.id]), assignment.settings.review, assignment.settings.repair];
     for (const harnessId of new Set(settings.map(setting => setting.harness ?? "codex"))) {
-      const capability = await getHarness(harnessId).capabilities(this.repo.root, settings.find(setting => (setting.harness ?? "codex") === harnessId));
+      const capability = checkedCapabilities.get(harnessId) ?? await getHarness(harnessId).capabilities(this.repo.root, settings.find(setting => (setting.harness ?? "codex") === harnessId));
       if (!capability.installed || !capability.supported || !capability.features.supervisedExecution || !capability.features.sessionOwnership || !capability.features.workerReports)
         throw new Error(`Harness ${harnessId} cannot execute assignment: ${capability.reasons.join("; ")}`);
       for (const setting of settings.filter(setting => (setting.harness ?? "codex") === harnessId)) {
@@ -217,7 +231,7 @@ export class Component {
       });
       const feature = new Feature(this.repo.root, undefined, execution);
       const delegated = delegationForBinding({ stateDir, binding });
-      const approval: FeatureApproval = { modelPolicy: structuredClone(assignment.modelPolicy), token: digest(assignment), fingerprint: assignment.planFingerprint, base: assignment.base,
+      const approval: FeatureApproval = { modelPolicy: structuredClone(assignment.modelPolicy), satisfiedTasks: structuredClone(assignment.satisfiedTasks), token: digest(assignment), fingerprint: assignment.planFingerprint, base: assignment.base,
         ...structuredClone(assignment.settings), at: assignment.createdAt };
       feature.bindAssignment({ change: assignment.change, approval, delegated });
       return feature.runner.lock(() => {
@@ -267,7 +281,7 @@ export class Component {
       assignmentContexts(assignment).forEach((context, index) => this.materialize(context, binding.contextPaths[index]));
     }
     const delegated = delegationForBinding({ stateDir: this.repo.stateDir, binding });
-    const approval: FeatureApproval = { modelPolicy: structuredClone(assignment.modelPolicy), token: digest(assignment), fingerprint: assignment.planFingerprint, base: assignment.base,
+    const approval: FeatureApproval = { modelPolicy: structuredClone(assignment.modelPolicy), satisfiedTasks: structuredClone(assignment.satisfiedTasks), token: digest(assignment), fingerprint: assignment.planFingerprint, base: assignment.base,
       ...structuredClone(assignment.settings), at: assignment.createdAt };
     feature.bindAssignment({ change: assignment.change, approval, delegated });
     feature.runner.lock(() => {

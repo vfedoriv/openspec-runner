@@ -1,4 +1,6 @@
 import { coordinationJournalPath, coordinationRuntimePath } from "./coordination-runtime.js";
+import { createPolicyPreflight } from "./model-policy-enforcement.js";
+import { satisfiedTaskSnapshot } from "./satisfied-tasks.js";
 import { existsSync, realpathSync, readFileSync } from "node:fs";
 import { safeSharedSummary } from "./summary-service.js";
 import { CoordinationStore, decodeManifest, stableDigest, replayStatus, type FeatureManifest, type ApprovalRecord, type ComponentSnapshot, type CoordinationSnapshot, type AssignmentRecord, type CoordinationEvent, type SubmissionRecord, type VerificationEvidence, decodeRecord, validateId, type ArchiveScope, type ArchiveBases } from "./coordination-state.js";
@@ -209,18 +211,38 @@ export class Coordination {
       const plan = planningSource ? loadSourcePlan(planningSource) : loadPlan(root, definition.change);
       if (planningSource) validateStorePlanReadiness({ storeRoot: this.store.root, source: planningSource, execute: this.execute });
       else { assertCommitted(root, plan); readiness(root, definition.change); run("openspec", ["validate", definition.change, "--strict", "--json"], root); }
-      const { implementation, tasks, review, repair } = resolveFeatureApprovalSettings({ plan, input: definition.settings });
+      const base = git(root, "rev-parse", "HEAD");
+      const { satisfiedTasks, historical } = satisfiedTaskSnapshot({ snapshot, componentId, plan, root, base, source: planningSource, contract });
+      const { implementation, tasks, review, repair } = resolveFeatureApprovalSettings({ plan, input: definition.settings,
+        historical, satisfied: task => satisfiedTasks.some(done => done.task === task) });
       if (digest(definition.settings.verifyIntegration) !== digest(plan.config.verifyIntegration) ||
           (definition.settings.setup && digest(definition.settings.setup) !== digest(plan.config.setup))) throw new Error("Manifest checks/setup differ from committed component plan");
-      components[componentId] = { modelPolicy: plan.modelPolicy, repository: definition.repository, change: definition.change, base: git(root, "rev-parse", "HEAD"), planFingerprint: plan.fingerprint, ...(planningSource ? { planningSource } : {}),
+      components[componentId] = { modelPolicy: plan.modelPolicy, satisfiedTasks, repository: definition.repository, change: definition.change, base, planFingerprint: plan.fingerprint, ...(planningSource ? { planningSource } : {}),
         settings: { implementation, tasks, review, repair, maxFixRounds: definition.settings.maxFixRounds,
           verifyIntegration: structuredClone(plan.config.verifyIntegration), setup: structuredClone(plan.config.setup) } };
     }
     const payload = { manifestFingerprint: digest(manifest), contract, components, verification: manifest.verification };
     return { ...payload, token: digest(payload), head: snapshot.head };
   }
-  approve(options: ApprovalInputs & MutationIdentity & { token: string; approvedBy: string }) {
+  async verifiedApprovalPreview(options: ApprovalInputs) {
+    const preflight = createPolicyPreflight();
+    const preview = this.approvalPreview(options);
+    for (const component of Object.values(preview.components)) {
+      const root = this.mapped(component.repository);
+      const plan = component.planningSource ? loadSourcePlan(component.planningSource) : loadPlan(root, component.change);
+      for (const role of ["implementation", "review", "repair"] as const)
+        await preflight({ settings: component.settings[role], modelPolicy: component.modelPolicy, subject: "role", role }, root);
+      for (const task of plan.tasks.filter(task => !task.completed && !component.satisfiedTasks.some(done => done.task === task.id)))
+        await preflight({ settings: component.settings.tasks[task.id], modelPolicy: component.modelPolicy,
+          subject: "task", role: "implementation", taskType: plan.assignments[task.id].taskType }, root);
+    }
+    if (this.approvalPreview(options).token !== preview.token) throw new Error("Shared approval inputs changed during provider preflight; preview again");
+    return preview;
+  }
+  async approve(options: ApprovalInputs & MutationIdentity & { token: string; approvedBy: string }) {
+    const checked = this.store.readRecord({ kind: "approval", id: options.id }) ? undefined : await this.verifiedApprovalPreview(options);
     const prepared = this.preparedSettings(options, () => this.store.readRecord({ kind: "approval", id: options.id }) ? undefined : this.approvalPreview(options));
+    if (checked && checked.token !== prepared.prepared?.token) throw new Error("Shared approval inputs changed during provider preflight; preview again");
     return storeOperationTransaction(this.store, "", () => {
       this.assertPreparedSettings(options, prepared.observation);
       label(options.approvedBy, "consent approvedBy");

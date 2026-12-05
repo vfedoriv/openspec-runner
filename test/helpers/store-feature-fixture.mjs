@@ -104,7 +104,7 @@ if(args[0]==='app-server') {
   const head = () => git(f.storeRoot, "rev-parse", "HEAD");
   // Keep fixture YAML alias-free so it is also eligible for the settings editor.
   coordinator.init({ contract, manifest: JSON.parse(JSON.stringify(manifest)), expectedHead: head(), operationId: "init" });
-  coordinator.approve({ contract, id: "approval", operationId: "approve", expectedHead: head(),
+  await coordinator.approve({ contract, id: "approval", operationId: "approve", expectedHead: head(),
     token: coordinator.approvalPreview({ contract }).token, approvedBy: "user" });
   const request = { contract, componentId: "api", owner: "owner" };
   coordinator.assign({ ...request, id: "assignment", operationId: "assign", expectedHead: head(), token: coordinator.assignmentPreview(request).token });

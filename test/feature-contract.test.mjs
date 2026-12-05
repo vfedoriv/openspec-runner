@@ -91,7 +91,7 @@ test("public Linux feature cancellation retains failed job and permits explicit 
   assert.equal(j.phase, "failed"); assert.equal(j.worker.exitCode, null); assert.equal(j.worker.launcher.exitCode, null);
   assert.equal(j.worker.completion, undefined); assert.equal(j.session, 'session-'+j.id);
   assert.ok(existsSync(j.path)); assert.ok(existsSync(j.worker.log));
-  x.preview(); const next = x.f.launch("demo", "review", true); assert.notEqual(next.id, j.id);
+  x.preview(); const next = await x.f.launch("demo", "review", true); assert.notEqual(next.id, j.id);
   const before = JSON.stringify(x.f.read("demo"));
   const old = new Feature(j.path);
   assert.throws(() => old.report("demo",j.id,j.report), /current|job|superseded/i);
@@ -132,8 +132,8 @@ test("public Linux feature cancellation retains failed job and permits explicit 
   const path = join(root, "openspec/changes/demo/execution.yaml");
   writeFileSync(path, 'version: 2\ntasks:\n  "1.1": {taskType: routine}\n');
   git(root, "add", "."); git(root, "commit", "-m", "Policy and task type");
-  const approval = approve();
-  const [attempt] = r.launch("demo", ["1.1"]);
+  const approval = await approve();
+  const [attempt] = await r.launch("demo", ["1.1"]);
   assert.deepEqual(attempt.modelPolicy, approval.modelPolicy);
   assert.equal(attempt.taskType, "routine");
   writeFileSync(policyPath, "malformed: live-policy\n");
@@ -163,6 +163,14 @@ test("public Linux feature cancellation retains failed job and permits explicit 
   const { approvedFeature } = await import("../dist/feature-state.js");
   for (const present of [false, true]) await t.test(present ? "present policy" : "null policy", async t => {
     const fixture = await storeFeatureFixture(t, "codex", { modelPolicy: present });
+    const { codexHarness } = await import("../dist/harnesses/codex.js");
+    const { readComponentBinding } = await import("../dist/component-state.js");
+    const capabilities = codexHarness.capabilities;
+    codexHarness.capabilities = async () => ({ harness: "codex", supported: true, supportedEfforts: ["high"], features: { effort: true } });
+    try {
+      await assert.rejects(fixture.component.import({ ...fixture.selection, token: fixture.preview.token }), /effort/);
+      assert.equal(readComponentBinding({ stateDir: fixture.execution.runtimeDir, change: "demo" }), undefined);
+    } finally { codexHarness.capabilities = capabilities; }
     const binding = await fixture.component.import({ ...fixture.selection, token: fixture.preview.token });
     assert.equal(binding.phase, "ready");
     const feature = new Feature(fixture.code, undefined, fixture.execution);
