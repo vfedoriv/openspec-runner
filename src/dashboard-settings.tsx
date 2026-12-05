@@ -218,7 +218,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
   const activeField = settingsEffortField(field, catalog && catalog.harness === field.harness ? catalog.entries : []);
   const modelEntries = [...(catalog?.entries ?? [])];
   const savedModel = valueAt(document?.explicit, field.path);
-  if (typeof savedModel === "string" && !modelEntries.some(entry => entry.selector === savedModel)) modelEntries.push({ selector: savedModel, source: "saved" });
+  if (typeof savedModel === "string" && !modelEntries.some(entry => entry.selector === savedModel)) modelEntries.push({ selector: savedModel, source: "saved", provenance: ["saved"] });
   const matches = searchCatalog(modelEntries, text);
   const action = actionsFor(snapshot, "project").find(item => item.id === "project:store-settings")!;
   const editable = !!target?.editable && document?.target?.editable !== false && !!document && !snapshot.settings?.stale && !document.errors.length;
@@ -472,6 +472,3 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
     <Text color="green" wrap="wrap">{footer}</Text>
   </Box>;
 }
-
-
-

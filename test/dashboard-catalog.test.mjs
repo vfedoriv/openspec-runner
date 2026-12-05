@@ -58,7 +58,7 @@ test("normalized catalogs omit hidden and malformed entries and preserve model e
   const catalog = await modelCatalog("catalog-fixture");
   assert.equal(catalog.status, "available");
   assert.deepEqual(catalog.entries, [{
-    selector: "visible", label: "Visible model", source: "discovered", efforts: ["high"], defaultEffort: "high", effortSupport: "supported",
+    selector: "visible", label: "Visible model", source: "discovered", provenance: ["discovered"], efforts: ["high"], defaultEffort: "high", effortSupport: "supported",
   }]);
 });
 
@@ -89,7 +89,7 @@ test("saved selectors remain visible for their harness", async () => {
   ] };
   assert.deepEqual(catalogEntries(codex, snapshot, "codex"), [
     { selector: "example" },
-    { selector: "retired", source: "saved" },
+    { selector: "retired", source: "saved", provenance: ["saved"] },
   ]);
 });
 
@@ -187,10 +187,10 @@ test("single Fusion-labelled selector stays opaque, ignores Copilot effort metad
   try {
     const catalog = await modelCatalog("copilot");
     assert.equal(catalog.entries.length, 1);
-    assert.deepEqual(catalog.entries[0], {selector:"opaque:auto",label:"Copilot Fusion",source:"discovered",efforts:undefined,defaultEffort:undefined,effortSupport:"unsupported"});
+    assert.deepEqual(catalog.entries[0], {selector:"opaque:auto",label:"Copilot Fusion",source:"discovered",provenance:["discovered"],efforts:undefined,defaultEffort:undefined,effortSupport:"unsupported"});
     assert.equal(searchCatalog(catalog.entries,"Fusion")[0].selector,"opaque:auto");
     const entries = catalogEntries(catalog,{tasks:[{harness:"copilot",assignment:{model:"stale-premium"}}]},"copilot");
-    assert.deepEqual(entries.at(-1),{selector:"stale-premium",source:"saved"});
+    assert.deepEqual(entries.at(-1),{selector:"stale-premium",source:"saved",provenance:["saved"]});
     label = "Auto";
     const renamed = await modelCatalog("copilot");
     assert.equal(renamed.entries[0].selector,"opaque:auto");

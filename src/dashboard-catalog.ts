@@ -19,7 +19,7 @@ const pending = new WeakMap<CatalogCache, Map<string, { promise: Promise<Catalog
 export function catalogEntries(catalog: Catalog | undefined, snapshot: DashboardSnapshot | undefined, harness: string | undefined): CatalogEntry[] {
   const entries = new Map((catalog?.entries ?? []).map(entry => [entry.selector, entry]));
   const add = (selector?: string) => {
-    if (selector && selector !== "session" && !entries.has(selector)) entries.set(selector, { selector, source: "saved" });
+    if (selector && selector !== "session" && !entries.has(selector)) entries.set(selector, { selector, source: "saved", provenance: ["saved"] });
   };
   for (const task of snapshot?.tasks ?? []) if (task.harness === harness) add(task.assignment?.model);
   for (const session of snapshot?.sessions ?? []) if (session.attempt.agent === harness) add(session.attempt.settings?.model);
