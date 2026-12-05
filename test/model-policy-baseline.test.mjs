@@ -60,6 +60,27 @@ test("satisfied baseline rejects unaccepted revoked wrong-base and changed-scope
   assert.deepEqual(satisfiedTaskSnapshot({ ...args, source: changed, plan: loadSourcePlan(changed) }).satisfiedTasks, []);
 });
 
+test("delivered baseline checks component dependency scope and authoritative upstream commits", async t => {
+  fakeCapabilities(t);
+  const f = await deliveredStoreFixture(t, ["api", "web"], { finalize: false, dependencies: { web: [{ componentId: "api", milestone: "merged" }] } });
+  const source = pinStorePlan({ ...f.input("web"), revision: f.head() }), plan = loadSourcePlan(source);
+  const snapshot = f.c.snapshot(), contract = snapshot.records.find(record => record.kind === "approval").contract;
+  const args = { snapshot, contract, source, plan, componentId: "web", root: f.roots.web, base: git(f.roots.web, "rev-parse", "HEAD") };
+  assert.equal(satisfiedTaskSnapshot(args).satisfiedTasks.length, 1);
+  const changed = structuredClone(snapshot); changed.manifest.components.web.dependencies[0].milestone = "accepted";
+  assert.deepEqual(satisfiedTaskSnapshot({ ...args, snapshot: changed }).satisfiedTasks, []);
+  const removed = structuredClone(snapshot); removed.manifest.components.web.dependencies = [];
+  assert.deepEqual(satisfiedTaskSnapshot({ ...args, snapshot: removed }).satisfiedTasks, []);
+  const advanced = structuredClone(snapshot), previousMerge = snapshot.records.find(record => record.kind === "event" && record.id === "merge-api");
+  advanced.records.push({ ...previousMerge, id: "advanced-upstream", operationId: "advanced-upstream", sequence: 5, deliveryCommit: snapshot.records.find(record => record.kind === "assignment" && record.componentId === "api").base });
+  assert.deepEqual(satisfiedTaskSnapshot({ ...args, snapshot: advanced }).satisfiedTasks, []);
+  const renewal = f.c.approvalPreview({ contract: f.contract });
+  await f.c.approve({ contract: f.contract, id: "harmless-renewal", operationId: "harmless-renewal", expectedHead: f.head(), token: renewal.token, approvedBy: "user" });
+  assert.equal(satisfiedTaskSnapshot({ ...args, snapshot: f.c.snapshot() }).satisfiedTasks.length, 1, "pinned unchanged upstream baseline permits harmless approval renewal");
+  f.event({ id: "upstream-invalidated", operationId: "upstream-invalidated", type: "invalidated", componentId: "api", reason: "Upstream contract changed" });
+  assert.deepEqual(satisfiedTaskSnapshot({ ...args, snapshot: f.c.snapshot() }).satisfiedTasks, []);
+});
+
 test("renewed shared policy pins delivered unchecked tasks and prevents imported redispatch", { timeout: 180000 }, async t => {
   if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
     const output = execFileSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", fileURLToPath(new URL("./helpers/standard-windows-child.ps1", import.meta.url))], {

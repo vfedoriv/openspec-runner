@@ -19,6 +19,7 @@ export interface HarnessModelPolicy {
 }
 export interface ModelPolicy { version: 1; harnesses: Partial<Record<"codex" | "claude", HarnessModelPolicy>> }
 export interface ModelPolicySnapshot { version: 1; policy: ModelPolicy; digest: string }
+export interface ObservedModelPolicyViolation { code: "model-denied"; observedModel: string; harness: string; policyDigest: string | null }
 export type ModelPolicySource = { status: "absent"; path: string; policy?: never; digest?: never } | { status: "present"; path: string; policy: ModelPolicy; digest: string };
 
 /** Complete resolved request; omission deliberately selects the harness default. */

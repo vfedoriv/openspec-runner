@@ -1,5 +1,5 @@
 import { assertPolicyDecision, decodeModelPolicySnapshot, evaluateModelPolicy } from "./model-policy.js";
-import type { ModelPolicySnapshot, ModelPolicyRole, ModelCapabilitySnapshot } from "./model-policy-types.js";
+import type { ModelPolicySnapshot, ModelPolicyRole, ModelCapabilitySnapshot, ObservedModelPolicyViolation } from "./model-policy-types.js";
 import { modelCatalog } from "./model-catalog.js";
 import { getHarness } from "./harnesses/registry.js";
 import { validateResolvedSettings, type HarnessSettings, type HarnessCapabilities } from "./harnesses/types.js";
@@ -43,7 +43,9 @@ export async function preflightSettings(input: PolicySubject, cwd: string): Prom
 }
 
 /** Observations never replace requests; only known selector access violations block. */
-export function assertObservedModelPolicy(input: { agent?: string; settings: HarnessSettings; modelPolicy: ModelPolicySnapshot | null }): void {
+export function assertObservedModelPolicy(input: { agent?: string; settings: HarnessSettings; modelPolicy: ModelPolicySnapshot | null; modelPolicyViolation?: ObservedModelPolicyViolation }): void {
+  if (input.modelPolicyViolation)
+    throw new Error(`Known observed model violates policy: ${input.modelPolicyViolation.code}: ${input.modelPolicyViolation.observedModel}; retain evidence and resources`);
   const harness = input.agent ?? input.settings.harness ?? "codex";
   const observed = input.settings.observedModel;
   if (!observed || (harness !== "codex" && harness !== "claude")) return;

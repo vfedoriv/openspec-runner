@@ -1,7 +1,8 @@
 import { validateResolvedSettings } from "./harnesses/types.js";
 import { assertSettingsPolicy, assertObservedModelPolicy, createPolicyPreflight } from "./model-policy-enforcement.js";
 import { decodeModelPolicySnapshot } from "./model-policy.js";
-import type { ModelPolicySnapshot } from "./model-policy-types.js";
+import type { ModelPolicySnapshot, ObservedModelPolicyViolation } from "./model-policy-types.js";
+import { stableDigest } from "./coordination-state.js";
 import { withOptionalStoreSettingsMutation } from "./store-settings-mutation.js";
 import {
   existsSync,
@@ -67,6 +68,7 @@ export interface Report {
 }
 export interface TaskAttempt extends Workspace {
   modelPolicy: ModelPolicySnapshot | null;
+  modelPolicyViolation?: ObservedModelPolicyViolation;
   taskType?: string;
   id: string;
   task: string;
@@ -1009,11 +1011,26 @@ export class Runner {
         },
         (update) => this.updateAttempt(change, id, update, true),
         this.invocationScope(change),
+        () => this.lock(() => {
+          this.assertExecutionAuthority(change);
+          const feature = readFeature(this.repo.stateDir, change) ? implementationGate(this.repo.stateDir, this.plan(change)) : undefined;
+          const state = this.requireState(change), current = this.latest(state, task);
+          if (!current || current.id !== id || !active(current) || !current.setupDone || current.worker?.exitedAt ||
+              stableDigest({ value: current }) !== stableDigest({ value: a }) || feature &&
+              (current.fingerprint !== feature.approval!.fingerprint || !feature.approval!.tasks[task] ||
+                settingsIdentity(current.settings, current.modelPolicy) !== settingsIdentity(feature.approval!.tasks[task], feature.approval!.modelPolicy)))
+            throw new Error("Worker snapshot changed during provider discovery; inspect the saved reservation");
+          assertObservedModelPolicy(current);
+        }),
       );
     } catch (error) { failure = error; }
     this.updateAttempt(change, id, current => {
       current.worker!.exitedAt = new Date().toISOString();
       current.worker!.exitCode = exitCode;
+      if (current.modelPolicyViolation) {
+        current.phase = "blocked";
+        current.error = "Known observed model violates policy; retain evidence and resources";
+      }
       if (!current.report) {
         current.phase = "failed";
         current.error = `${getHarness(current.agent ?? "codex").displayName} exited without an accepted final report; inspect the log and explicitly retry`;

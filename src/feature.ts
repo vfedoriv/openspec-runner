@@ -524,6 +524,7 @@ export class Feature {
   async worker(change: string, id: string) {
     const s = this.read(change);
     this.current(s);
+    const checkedApproval = digest(s.approval);
     const j = this.updateJob(change, id, j => {
       if (!j.setupDone || !["manual", "launching"].includes(j.phase) || j.session || j.worker)
         throw new Error("Feature worker already started or is not ready; inspect saved evidence");
@@ -535,7 +536,14 @@ export class Feature {
         this.runner.assertExecutionAuthority(change);
         const identity = processStart(pid);
         this.updateJob(change, id, current => { current.worker!.pid = pid; current.worker!.processStart = identity; current.worker!.processPlatform = process.platform; if (current.agent === "copilot" && process.platform === "linux") current.worker!.linuxIdentity = linuxProvenance(); });
-      }, (fn: (current: SupervisedSession) => void) => { this.updateJob(change, id, fn, true); }, this.runner.invocationScope(change));
+      }, (fn: (current: SupervisedSession) => void) => { this.updateJob(change, id, fn, true); }, this.runner.invocationScope(change), () => this.runner.lock(() => {
+        const currentState = this.read(change); this.current(currentState);
+        const current = currentState.jobs.find(candidate => candidate.id === id);
+        if (!current || !["manual", "launching"].includes(current.phase) || !current.setupDone || current.worker?.exitedAt || digest(current) !== digest(j) ||
+            digest(currentState.approval) !== checkedApproval || current.approvalToken !== currentState.approval!.token)
+          throw new Error("Feature worker snapshot changed during provider discovery; inspect the saved reservation");
+        assertObservedModelPolicy(current);
+      }));
     } catch (error) { failure = error; }
     this.update(change, s => {
       const current = s.jobs.find(j => j.id === id)!;

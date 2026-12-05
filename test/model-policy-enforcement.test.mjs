@@ -10,6 +10,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { executable, featureFixture, git } from "./helpers/feature-fixture.mjs";
 import { storePlanningFixture } from "./helpers/store-planning-fixture.mjs";
 import { Coordination } from "../dist/coordination.js";
+import { saveFeature } from "../dist/feature-state.js";
 import { editExecutionSettings } from "../dist/execution-settings.js";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -260,4 +261,92 @@ for (const observed of ["expanded", "blocked", undefined]) test(`Claude stream p
   assert.equal(attempt.settings.observedModel, observed);
   assert.equal(existsSync(attempt.worker.log), true);
   if (observed === "blocked") assert.throws(() => enforcement.assertObservedModelPolicy(attempt), /retain evidence and resources/);
+});
+
+for (const managed of [false, true]) for (const race of ["revocation", "settings"]) test(`${managed ? "managed" : "unmanaged"} task worker rechecks authoritative ${race} after discovery before invocation`, async t => {
+  const { r, approve } = featureFixture(t, { unchecked: true });
+  const previousCapabilities = codexHarness.capabilities, previousModels = codexHarness.models, previousInvocation = codexHarness.initialInvocation;
+  const caps = { harness: "codex", supported: true, features: { effort: true } };
+  codexHarness.capabilities = async () => caps;
+  codexHarness.models = async () => ({ status: "unavailable", exhaustive: false });
+  t.after(() => { codexHarness.capabilities = previousCapabilities; codexHarness.models = previousModels; codexHarness.initialInvocation = previousInvocation; });
+  if (managed) await approve();
+  const [attempt] = await r.launch("demo", ["1.1"], managed ? undefined : settings("ok"));
+  let invocations = 0, revoked = false;
+  const authority = r.assertExecutionAuthority.bind(r);
+  r.assertExecutionAuthority = (...args) => { if (revoked) throw Error("revoked during provider discovery"); return authority(...args); };
+  codexHarness.initialInvocation = () => { invocations++; throw Error("unexpected invocation"); };
+  codexHarness.capabilities = async () => {
+    if (race === "revocation") revoked = true;
+    else { const state = r.read("demo"); state.attempts[0].settings.model = "changed"; r.save(state); }
+    return caps;
+  };
+  await assert.rejects(r.worker("demo", "1.1", attempt.id), race === "revocation" ? /revoked during/ : /snapshot.*changed/i);
+  assert.equal(invocations, 0);
+  assert.equal(existsSync(r.read("demo").attempts[0].worker.log), false);
+});
+
+for (const race of ["job", "approval"]) test(`feature worker rechecks saved ${race} settings after discovery before invocation`, async t => {
+  const { f, approve } = featureFixture(t);
+  const previousCapabilities = codexHarness.capabilities, previousModels = codexHarness.models, previousInvocation = codexHarness.initialInvocation;
+  const caps = { harness: "codex", supported: true, features: { effort: true } };
+  codexHarness.capabilities = async () => caps; codexHarness.models = async () => ({ status: "unavailable", exhaustive: false });
+  t.after(() => { codexHarness.capabilities = previousCapabilities; codexHarness.models = previousModels; codexHarness.initialInvocation = previousInvocation; });
+  await approve(); const job = await f.launch("demo", "review");
+  let invocations = 0;
+  codexHarness.initialInvocation = () => { invocations++; throw Error("unexpected invocation"); };
+  codexHarness.capabilities = async () => { const state = f.read("demo");
+    if (race === "job") state.jobs[0].settings.model = "changed";
+    else { state.approval.review.model = "changed"; state.approval.token = "changed-approval"; }
+    saveFeature(f.repo.stateDir, state); return caps;
+  };
+  await assert.rejects(f.worker("demo", job.id), /snapshot.*changed/i);
+  assert.equal(invocations, 0); assert.equal(existsSync(f.read("demo").jobs[0].worker.log), false);
+});
+
+test("direct worker invocation uses immutable checked nested settings", async t => {
+  const { root } = featureFixture(t);
+  const previousCapabilities = codexHarness.capabilities, previousModels = codexHarness.models, previousInvocation = codexHarness.initialInvocation;
+  const session = { agent: "codex", path: root, settings: { ...settings("ok"), options: { nested: { value: "checked" } } }, modelPolicy: null, worker: { log: join(root, "never.log") } };
+  let invoked;
+  codexHarness.capabilities = async () => { session.settings.model = "changed"; session.settings.options.nested.value = "changed"; return { harness: "codex", supported: true, features: { effort: true } }; };
+  codexHarness.models = async () => ({ status: "unavailable", exhaustive: false });
+  codexHarness.initialInvocation = settings => { invoked = settings; throw Error("checked invocation"); };
+  t.after(() => { codexHarness.capabilities = previousCapabilities; codexHarness.models = previousModels; codexHarness.initialInvocation = previousInvocation; });
+  await assert.rejects(superviseWorker(session, root, "prompt", () => {}), /checked invocation/);
+  assert.equal(invoked.model, "ok"); assert.equal(invoked.options.nested.value, "checked");
+});
+
+test("denied then allowed Claude observations latch across a completed task report", async t => {
+  const { r, root, bin, approve } = featureFixture(t, { unchecked: true });
+  writeFileSync(join(root, "openspec/runner.yaml"), JSON.stringify({ version: 2, defaultAgent: "claude", agents: { claude: { defaultModel: "alias" } }, terminal: "manual", worktrees: "git" }));
+  writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), 'version: 2\nagent: claude\ntasks:\n  "1.1": {}\n');
+  writeFileSync(join(root, "openspec/model-policy.yaml"), JSON.stringify({ version: 1, harnesses: { claude: { access: { deny: ["blocked"] } } } }));
+  git(root, "add", "."); git(root, "commit", "-m", "Claude policy");
+  const previousCapabilities = claudeHarness.capabilities, previousModels = claudeHarness.models;
+  claudeHarness.capabilities = async () => ({ harness: "claude", supported: true, features: { effort: true } });
+  claudeHarness.models = async () => ({ status: "unavailable", exhaustive: false });
+  t.after(() => { claudeHarness.capabilities = previousCapabilities; claudeHarness.models = previousModels; });
+  executable(join(bin, "claude"), `(async () => {
+    for await (const chunk of process.stdin) {}
+    const { Runner } = await import(${JSON.stringify(new URL("../dist/runner.js", import.meta.url).href)});
+    const cp = require('node:child_process'), fs = require('node:fs'), r = new Runner(process.cwd());
+    const a = r.read('demo').attempts.at(-1), session = a.expectedSession;
+    r.begin('demo', a.task, a.id, session);
+    fs.writeFileSync('output.txt','implemented'); cp.execFileSync('git',['add','.']); cp.execFileSync('git',['commit','-m','Implement']);
+    r.report('demo',a.task,a.id,{attempt:a.id,task:a.task,session,outcome:'completed',commit:cp.execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),summary:'Implemented',verification:['checked']});
+    console.log(JSON.stringify({type:'system',subtype:'init',session_id:session,model:'blocked'}));
+    console.log(JSON.stringify({type:'assistant',session_id:session,model:'expanded'}));
+    console.log(JSON.stringify({type:'result',subtype:'success',session_id:session,model:'expanded'}));
+  })().catch(error=>{console.error(error.stack);process.exitCode=1});`);
+  const role = { harness: "claude", model: "alias", effort: "high" };
+  await approve({ implementation: role, review: role, repair: role });
+  const [attempt] = await r.launch("demo", ["1.1"]);
+  await assert.rejects(r.worker("demo", "1.1", attempt.id), /observed.*model-denied/);
+  const saved = r.read("demo").attempts[0];
+  assert.equal(saved.report.outcome, "completed"); assert.equal(saved.settings.observedModel, "expanded");
+  assert.equal(saved.modelPolicyViolation.observedModel, "blocked");
+  assert.throws(() => r.preview("demo", ["1.1"], undefined, "HEAD", true), /observed.*model-denied/);
+  assert.throws(() => r.integrate("demo", ["1.1"]), /observed.*model-denied/);
+  assert.equal(existsSync(saved.worker.log), true); assert.equal(existsSync(saved.path), true);
 });

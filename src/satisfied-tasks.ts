@@ -20,7 +20,7 @@ export function satisfiedTaskSnapshot(options: HistoricalInput & { root: string;
 function historicalSnapshot(options: HistoricalInput, contains: (commit: string) => boolean) {
   const { snapshot, componentId, plan } = options;
   const result: { satisfiedTasks: SatisfiedTaskBaseline[]; historical: Record<string, HarnessSettings> } = { satisfiedTasks: [], historical: {} };
-  const progress = replayStatus({ snapshot }).components[componentId];
+  const status = replayStatus({ snapshot }), progress = status.components[componentId];
   if (!progress || progress.dependencyStale) return result;
   const events = snapshot.records.filter((r): r is CoordinationEvent => r.kind === "event");
   const delivered = progress.mergedHistory?.at(-1);
@@ -40,6 +40,39 @@ function historicalSnapshot(options: HistoricalInput, contains: (commit: string)
   if (merged && !merge) return result;
   if (events.some(r => r.type === "revoked" && r.assignmentId === assignment.id && r.sequence < (merge?.sequence ?? Number.POSITIVE_INFINITY))) return result;
   if (events.some(r => r.type === "invalidated" && r.componentId === componentId && r.sequence > acceptance.sequence)) return result;
+  const currentApproval = snapshot.records.find(r => r.kind === "approval" && r.id === status.approvalId);
+  const inventory = (dependencies: { componentId: string; milestone: string }[]) => dependencies
+    .map(dependency => `${dependency.componentId}:${dependency.milestone}`).sort().join("\n");
+  const visited = new Set<string>();
+  const dependenciesCurrent = (selected: AssignmentRecord): boolean => {
+    const identity = `${selected.componentId}:${selected.id}`;
+    if (visited.has(identity)) return true;
+    visited.add(identity);
+    if (inventory(selected.dependencies) !== inventory(snapshot.manifest.components[selected.componentId].dependencies)) return false;
+    if (events.some(event => event.type === "invalidated" && event.componentId === selected.componentId && event.sequence > acceptance.sequence)) return false;
+    for (const dependency of selected.dependencies) {
+      const upstream = status.components[dependency.componentId];
+      const commit = dependency.milestone === "merged" ? upstream?.deliveryCommit : upstream?.acceptedCommit;
+      if (!upstream || upstream.dependencyStale || !commit || commit !== dependency.commit) return false;
+      const deliveredUpstream = upstream.mergedHistory?.find(history => history.deliveryCommit === commit);
+      const upstreamAcceptance = events.find((event): event is Extract<CoordinationEvent, { type: "accepted" }> => event.type === "accepted" &&
+        event.componentId === dependency.componentId && (dependency.milestone === "merged" ? event.assignmentId === deliveredUpstream?.assignmentId && event.submissionId === deliveredUpstream.submissionId
+          : event.commit === commit && event.submissionId === upstream.submissionId));
+      const upstreamAssignment = snapshot.records.find((record): record is AssignmentRecord => record.kind === "assignment" && record.id === upstreamAcceptance?.assignmentId);
+      if (!upstreamAcceptance || !upstreamAssignment || !dependenciesCurrent(upstreamAssignment)) return false;
+      if (upstream.requiresReapproval) {
+        // Approval renewal alone is harmless only when the current approval
+        // explicitly pins the same reviewed upstream work as its baseline.
+        const proof = currentApproval?.kind === "approval" ? currentApproval.components[dependency.componentId]?.satisfiedTasks : undefined;
+        const upstreamReceipt = snapshot.records.find((record): record is SubmissionRecord => record.kind === "submission" && record.id === upstreamAcceptance.submissionId);
+        if (!upstreamReceipt || !upstreamReceipt.tasks.every(task => proof?.some(done => done.task === task.id && done.assignmentId === upstreamAssignment.id &&
+            done.acceptanceId === upstreamAcceptance.id && done.submissionId === upstreamReceipt.id && done.commit === upstreamAcceptance.commit &&
+            (dependency.milestone !== "merged" || done.deliveryCommit === commit)))) return false;
+      }
+    }
+    return true;
+  };
+  if (!dependenciesCurrent(assignment)) return result;
   // Squash/rebase delivery has its own validated canonical commit identity.
   if (!contains(merge?.deliveryCommit ?? acceptance.commit)) return result;
   const previous = loadSourcePlan(assignment.planningSource);

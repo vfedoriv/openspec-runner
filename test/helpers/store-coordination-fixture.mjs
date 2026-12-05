@@ -18,7 +18,7 @@ export async function deliveredStoreFixture(t, ids = ["api", "web", "worker"], o
     if (!["api", "web"].includes(id)) cpSync(join(f.storeRoot, "components/api"), join(f.storeRoot, "components", id), { recursive: true });
     f.write(`components/${id}/openspec/runner.yaml`, JSON.stringify({ version: 2, defaultAgent: "codex", agents: { codex: { defaultModel: id } } }));
     const role = { harness: "codex", model: id, effort: "low" };
-    components[id] = { repository: id, change: "demo", deliveryBranch: "main", dependencies: [], planning: { repository: "contracts", openspecRoot: `components/${id}/openspec` },
+    components[id] = { repository: id, change: "demo", deliveryBranch: "main", dependencies: options.dependencies?.[id] ?? [], planning: { repository: "contracts", openspecRoot: `components/${id}/openspec` },
       settings: { implementation: role, tasks: {}, review: role, repair: role, maxFixRounds: 2, setup: [], verifyIntegration: [] } };
   }
   f.write("openspec/changes/shared/tasks.md", "- [ ] 1.1 Deliver all components\n");
@@ -36,7 +36,8 @@ export async function deliveredStoreFixture(t, ids = ["api", "web", "worker"], o
   const commits = {};
   for (const id of ids) {
     const assignment = { version: 2, kind: "assignment", id: `assignment-${id}`, operationId: `assignment-${id}`, componentId: id,
-      approvalId: approved.id, owner: "owner", ...approved.components[id], contract: approved.contract, dependencies: [] };
+      approvalId: approved.id, owner: "owner", ...approved.components[id], contract: approved.contract,
+      dependencies: components[id].dependencies.map(dependency => ({ ...dependency, commit: commits[dependency.componentId] })) };
     write(assignment);
     const root = roots[id];
     git(root, "checkout", "-b", "worker"); writeFileSync(join(root, "result.txt"), `${id}\n`);
