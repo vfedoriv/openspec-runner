@@ -71,19 +71,21 @@ function resolveSettings(
 ): HarnessSettings {
   if (inherited?.harness && inherited.harness !== "codex")
     throw new Error("Codex cannot use settings resolved for another harness");
-  const legacy = resolveCodexSettings(assignment, inherited as Settings | undefined);
+  const resolved = resolveCodexSettings(assignment, inherited as Settings | undefined);
   const sameModel = !assignment.model || assignment.model === "session" || assignment.model === inherited?.model;
-  const effort = assignment.effort ?? assignment.reasoningEffort ??
-    (sameModel ? inherited?.effort ?? inherited?.reasoningEffort : undefined);
+  const effort = assignment.effort === null ? undefined : assignment.effort ??
+    (sameModel ? inherited?.effort : undefined);
+  const contextWindowTokens = assignment.contextWindowTokens === null ? undefined : assignment.contextWindowTokens ??
+    (sameModel ? inherited?.contextWindowTokens : undefined);
   return {
-    ...legacy,
+    ...resolved,
     harness: "codex",
-    requestedModel: assignment.model ?? inherited?.model ?? legacy.model,
-    ...(effort ? { effort, reasoningEffort: effort } : {}),
-    ...(sameModel && inherited?.contextWindowTokens !== undefined ? { contextWindowTokens: inherited.contextWindowTokens } : {}),
+    requestedModel: assignment.model ?? inherited?.model ?? resolved.model,
+    ...(effort ? { effort } : {}),
+    ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
     sources: [
       assignment.model && assignment.model !== "session" ? "task.model" : inherited?.model ? "calling-session" : "agent.defaultModel",
-      assignment.effort || assignment.reasoningEffort ? "task.effort" : sameModel && (inherited?.effort || inherited?.reasoningEffort) ? "calling-session.effort" : "codex.model-default",
+      assignment.effort === null ? "codex.model-default" : assignment.effort ? "task.effort" : sameModel && inherited?.effort ? "calling-session.effort" : "codex.model-default",
     ],
   };
 }
@@ -141,8 +143,7 @@ export const codexHarness: HarnessAdapter = {
     };
   },
   initialInvocation(settings, cwd, commonGitDir, prompt, _session, store): Invocation {
-    const legacy = settings as Settings;
-    return { executable: "codex", args: ["exec", ...codexArgs(legacy, cwd, undefined, commonGitDir), ...(store ? ["--add-dir", store.runtimeDir] : []), "-"], cwd, stdin: prompt };
+    return { executable: "codex", args: ["exec", ...codexArgs(settings, cwd, undefined, commonGitDir), ...(store ? ["--add-dir", store.runtimeDir] : []), "-"], cwd, stdin: prompt };
   },
   managedInvocation: (invocation, context) => process.platform === "win32" ? scopedCodexInvocation(invocation, context) : invocation,
   validateManagedInvocation: (invocation, context) => { if (process.platform === "win32") validateCodexInvocation(invocation, context); },

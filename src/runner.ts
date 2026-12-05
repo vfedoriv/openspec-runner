@@ -1,3 +1,6 @@
+import { validateResolvedSettings } from "./harnesses/types.js";
+import { decodeModelPolicySnapshot } from "./model-policy.js";
+import type { ModelPolicySnapshot } from "./model-policy-types.js";
 import { withOptionalStoreSettingsMutation } from "./store-settings-mutation.js";
 import {
   existsSync,
@@ -62,6 +65,8 @@ export interface Report {
   verification: string[];
 }
 export interface TaskAttempt extends Workspace {
+  modelPolicy: ModelPolicySnapshot | null;
+  taskType?: string;
   id: string;
   task: string;
   description: string;
@@ -181,11 +186,11 @@ function hasKnownHarness(id: string): boolean {
   }
 }
 
-/** Decode both persisted formats without writing during read-only commands. */
+/** Decode the current persisted contract without writing during read-only commands. */
 export function decodeState(raw: unknown): State {
-  if (!record(raw) || (raw.version !== 1 && raw.version !== 2))
+  if (!record(raw) || raw.version !== 2)
     throw new Error(
-      `Unsupported runner state version: ${record(raw) ? String(raw.version) : "unknown"}`,
+      `Unsupported runner state version; regenerate and obtain fresh approval: ${record(raw) ? String(raw.version) : "unknown"}`,
     );
   if (typeof raw.change !== "string" || !Array.isArray(raw.attempts))
     throw new Error("Invalid runner state: change and attempts are required");
@@ -194,6 +199,10 @@ export function decodeState(raw: unknown): State {
       throw new Error("Invalid runner state attempt identity");
     if (attempt.agent !== undefined && attempt.harness !== undefined && attempt.agent !== attempt.harness)
       throw new Error(`Attempt has conflicting harness identities: ${attempt.id}`);
+    if (!Object.hasOwn(attempt, "modelPolicy")) throw new Error("Unsupported attempt snapshot; regenerate and obtain fresh approval");
+    if (attempt.modelPolicy !== null) decodeModelPolicySnapshot(attempt.modelPolicy);
+    if (attempt.taskType !== undefined && (typeof attempt.taskType !== "string" || !attempt.taskType.trim())) throw new Error("Invalid attempt taskType");
+    validateResolvedSettings(attempt.settings);
     validateLinuxWorker(attempt.worker);
     return {
       ...attempt,
@@ -203,13 +212,7 @@ export function decodeState(raw: unknown): State {
   });
   if (new Set(attempts.map((attempt) => attempt.id)).size !== attempts.length)
     throw new Error("Duplicate runner state attempt ID");
-  const batches = raw.version === 1
-    ? attempts.map((attempt) => ({
-        id: `legacy-${attempt.id}`,
-        harness: "codex",
-        attempts: [attempt.id],
-      }))
-    : raw.batches;
+  const batches = raw.batches;
   if (!Array.isArray(batches)) throw new Error("Version 2 runner state requires batches");
   const byId = new Map<string, { id: string; harness: string; attempts: string[] }>();
   for (const batch of batches) {
@@ -245,7 +248,7 @@ export function launchIdentity(preview: ReturnType<Runner["preview"]>, defaults:
     ...preview,
     tasks: preview.tasks.map(task => ({
       ...task,
-      settings: { ...task.settings, reasoningEffort: task.settings.reasoningEffort ?? defaults.get(task.settings.model) },
+      settings: { ...task.settings, effort: task.settings.effort ?? defaults.get(task.settings.model) },
     })),
   })).digest("hex");
 }
@@ -593,7 +596,7 @@ export class Runner {
     if (feature) {
       if (!s && head !== feature.approval!.base) throw new Error("Base differs from approved feature base");
       for (const item of selected)
-        if (!item.settings || settingsIdentity(item.settings) !== settingsIdentity(feature.approval!.tasks[item.task]))
+        if (!item.settings || settingsIdentity(item.settings, feature.approval!.modelPolicy) !== settingsIdentity(feature.approval!.tasks[item.task], feature.approval!.modelPolicy))
           throw new Error("Execution settings differ from approved feature settings");
     }
     if (running.length + ids.length > p.config.maxParallel)
@@ -658,18 +661,21 @@ export class Runner {
       const batchId = randomUUID();
       state.batches ??= [];
       state.batches.push({ id: batchId, harness: preview.agent, attempts: [] });
+      const approval = readFeature(this.repo.stateDir, change)?.approval;
       const batch: TaskAttempt[] = preview.tasks.map((item) => {
         const id = randomUUID(),
           branch = `openspec-runner/${change}/${item.task}/${id}`;
         return {
           id,
+          modelPolicy: structuredClone(approval ? approval.modelPolicy : p.modelPolicy),
+          ...(p.assignments[item.task].taskType !== undefined ? { taskType: p.assignments[item.task].taskType } : {}),
           task: item.task,
           description: p.tasks.find((t) => t.id === item.task)!.description,
           fingerprint: p.fingerprint,
           settings: {
             ...item.settings,
-            reasoningEffort:
-              item.settings.reasoningEffort ??
+            effort:
+              item.settings.effort ??
               defaults.get(item.settings.model),
           },
           agent: preview.agent,

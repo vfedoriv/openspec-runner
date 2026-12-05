@@ -57,7 +57,7 @@ export function coordinationSettingsPatch(bytes: Buffer, input: SettingsPatch, r
     const allowed = p.length === 1 && p[0] === "verification" || p.length === 2 && p[0] === "taskMapping" ||
       p[0] === "components" && !!c && p.length === 3 && ["dependencies", "deliveryBranch"].includes(p[2]) ||
       setting && p.length === 4 && ["maxFixRounds", "setup", "verifyIntegration"].includes(role) ||
-      roleStart && (p.length === roleStart + 1 && ["harness", "model", "effort", "reasoningEffort"].includes(leaf!) || p.length === roleStart + 2 && leaf === "options" && options.includes(p[roleStart + 1]));
+      roleStart && (p.length === roleStart + 1 && ["harness", "model", "effort", "contextWindowTokens"].includes(leaf!) || p.length === roleStart + 2 && leaf === "options" && options.includes(p[roleStart + 1]));
     if (!allowed) throw new Error(`Unsupported coordination settings field: ${p.join(".")}`);
     if (seen.some(other => other.every((part, i) => p[i] === part) || p.every((part, i) => other[i] === part))) throw new Error("Duplicate or overlapping coordination settings edits");
     seen.push(p);
@@ -70,6 +70,15 @@ export function coordinationSettingsPatch(bytes: Buffer, input: SettingsPatch, r
       if (!edit.remove) {
         const v = edit.value;
         if (key.endsWith("TimeoutMs") && (!Number.isSafeInteger(v) || Number(v) < 1000 || Number(v) > (key === "startupTimeoutMs" ? 600000 : 86400000)) || key === "hookFormat" && !["copilot", "vscode"].includes(v as string) || ["executable", "profile"].includes(key) && (typeof v !== "string" || !v || /[\0\r\n]/.test(v)) || key === "allowedTools" && (!Array.isArray(v) || v.some(x => typeof x !== "string" || !x || /[\0\r\n]/.test(x)))) throw new Error("Invalid harness option");
+      }
+    }
+    if (leaf === "model" && !equal(document.getIn(p), edit.remove ? undefined : edit.value)) {
+      for (const dependent of ["effort", "contextWindowTokens"]) {
+        const dependentPath = [...p.slice(0, -1), dependent];
+        if (!input.changes.some(other => equal(other.path, dependentPath)) && document.hasIn(dependentPath)) {
+          document.deleteIn(dependentPath);
+          changes.push({ path: dependentPath, remove: true });
+        }
       }
     }
     if (edit.remove) { if (!document.hasIn(p)) continue; document.deleteIn(p); }

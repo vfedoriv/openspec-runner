@@ -1,3 +1,6 @@
+import { createModelPolicySnapshot } from "./model-policy.js";
+import type { ModelPolicySnapshot } from "./model-policy-types.js";
+import { readModelPolicy } from "./model-policy-source.js";
 import {
   readFileSync,
   readdirSync,
@@ -16,8 +19,9 @@ import { containedPath, unredirectedPath } from "./platform-paths.js";
 import type { OpenSpecExecutor } from "./openspec-context.js";
 export interface Assignment {
   model?: string;
-  effort?: string;
-  reasoningEffort?: string;
+  effort?: string | null;
+  contextWindowTokens?: number | null;
+  taskType?: string;
   dependsOn: string[];
   parallel: boolean;
 }
@@ -40,6 +44,7 @@ export interface Config {
   verifyIntegration: string[][];
 }
 export interface Plan {
+  modelPolicy: ModelPolicySnapshot | null;
   change: string;
   directory: string;
   relativeDir: string;
@@ -217,9 +222,9 @@ function validateConfig(c: Config): Config {
 }
 
 export function executionAgentFrom(raw: unknown): string {
-  if (!object(raw) || ![1, 2].includes(raw.version))
-    throw new Error("execution.yaml requires version: 1 or 2");
-  if (raw.version === 1) return "codex";
+  if (!object(raw) || raw.version !== 2)
+    throw new Error("Unsupported execution format; regenerate execution.yaml with version: 2 and obtain fresh approval");
+
   if (raw.agent === undefined) return "";
   if (!hasHarness(raw.agent))
     throw new Error(
@@ -231,11 +236,10 @@ export function assignmentsFrom(
   raw: unknown,
   tasks: Task[],
 ): Record<string, Assignment> {
-  if (!object(raw) || ![1, 2].includes(raw.version) || !object(raw.tasks))
-    throw new Error("execution.yaml requires version: 1 or 2 and tasks mapping");
-  const version = raw.version as 1 | 2;
-  keys(raw, version === 1 ? ["version", "tasks"] : ["version", "agent", "tasks"]);
-  if (version === 2) {
+  if (!object(raw) || raw.version !== 2 || !object(raw.tasks))
+    throw new Error("Unsupported execution format; regenerate execution.yaml with version: 2 and tasks mapping, then obtain fresh approval");
+  keys(raw, ["version", "agent", "tasks"]);
+  {
     if (raw.agent !== undefined && !hasHarness(raw.agent))
       throw new Error(
         `Unknown execution agent ${String(raw.agent)}; available harnesses: ${harnessIds().join(", ")}`,
@@ -245,20 +249,21 @@ export function assignmentsFrom(
   for (const task of tasks) {
     const a = raw.tasks[task.id];
     if (!object(a)) throw new Error(`Missing assignment: ${task.id}`);
+    if (Object.hasOwn(a, "reasoningEffort")) throw new Error("Unsupported effort alias; regenerate execution.yaml with effort and obtain fresh approval");
     keys(
       a,
-      version === 1
-        ? ["model", "reasoningEffort", "dependsOn", "parallel"]
-        : ["model", "effort", "dependsOn", "parallel"],
+      ["model", "effort", "contextWindowTokens", "taskType", "dependsOn", "parallel"],
     );
     if (a.model !== undefined && !identifier(a.model))
       throw new Error(`Invalid model: ${task.id}`);
-    const effort = version === 1 ? a.reasoningEffort : a.effort;
-    if (effort !== undefined && !identifier(effort))
-      throw new Error(`Invalid ${version === 1 ? "reasoningEffort" : "effort"}: ${task.id}`);
+    const effort = a.effort;
+    if (effort !== undefined && effort !== null && !identifier(effort))
+      throw new Error(`Invalid effort: ${task.id}`);
+    if (a.taskType !== undefined && !identifier(a.taskType)) throw new Error(`Invalid taskType: ${task.id}`);
+    if (a.contextWindowTokens !== undefined && a.contextWindowTokens !== null && (!Number.isSafeInteger(a.contextWindowTokens) || a.contextWindowTokens <= 0)) throw new Error(`Invalid contextWindowTokens: ${task.id}`);
     if (a.parallel !== undefined && typeof a.parallel !== "boolean")
       throw new Error(`Invalid parallel permission: ${task.id}`);
-    const deps = a.dependsOn ?? [];
+    const deps = a.dependsOn === undefined ? [] : a.dependsOn;
     if (
       !Array.isArray(deps) ||
       deps.some(
@@ -269,13 +274,9 @@ export function assignmentsFrom(
       throw new Error(`Invalid dependencies: ${task.id}`);
     result[task.id] = {
       ...(a.model !== undefined ? { model: a.model } : {}),
-      ...(version === 1
-        ? effort !== undefined
-          ? { reasoningEffort: effort }
-          : {}
-        : effort !== undefined
-          ? { effort }
-          : {}),
+      ...(effort !== undefined ? { effort } : {}),
+      ...(a.taskType !== undefined ? { taskType: a.taskType } : {}),
+      ...(a.contextWindowTokens !== undefined ? { contextWindowTokens: a.contextWindowTokens } : {}),
       dependsOn: deps,
       parallel: a.parallel === true,
     };
@@ -297,6 +298,7 @@ export function assignmentsFrom(
 }
 export function projectPlanFiles(root: string, config: Config): string[] {
   const files = ["openspec/runner.yaml"];
+  if (readModelPolicy(root).status === "present") files.push("openspec/model-policy.yaml");
   if (existsSync(resolve(root, "openspec/config.yaml"))) files.push("openspec/config.yaml");
   // Project planning-rule supplements are reviewed planning inputs too.
   for (const agent of Object.values(config.agents)) {
@@ -368,6 +370,7 @@ export function loadPlan(root: string, change: string, executionDraft?: string):
   const config = configFrom(
     parse(readFileSync(resolve(root, "openspec/runner.yaml"), "utf8")),
   );
+  if (config.version !== 2) throw new Error("Unsupported planning config; regenerate runner.yaml with version: 2 and obtain fresh approval");
   const executionPath = resolve(directory, "execution.yaml");
   const execution = parse(executionDraft ?? readFileSync(executionPath, "utf8"));
   const assignments = assignmentsFrom(execution, tasks);
@@ -395,6 +398,7 @@ export function loadPlan(root: string, change: string, executionDraft?: string):
     hash.update(p).update("\0").update(content).update("\0");
   }
   return {
+    modelPolicy: (() => { const source = readModelPolicy(root); return source.status === "present" ? createModelPolicySnapshot(source.policy) : null; })(),
     change,
     directory,
     relativeDir: relative(root, directory).split(sep).join("/"),

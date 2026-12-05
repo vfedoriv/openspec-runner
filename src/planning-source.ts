@@ -1,3 +1,5 @@
+import { createModelPolicySnapshot, parseModelPolicy } from "./model-policy.js";
+import { readModelPolicy } from "./model-policy-source.js";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -21,8 +23,8 @@ export interface StorePlanningSource {
   change: string;
   /** Paths are relative to the Store Git root. Content round-trips exact UTF-8 blob bytes. */
   files: ContextFile[];
-  /** Approved selection roots, including custom artifact directories. Absent on older pins. */
-  selections?: string[];
+  /** Approved selection roots, including the optional model policy path. */
+  selections: string[];
   /** Independent of unrelated Store commits and completion marks on numbered tasks. */
   fingerprint: string;
 }
@@ -113,7 +115,8 @@ function parseStorePlan(source: StoreSelection & { files: ContextFile[]; selecti
     contents.set(file.path, file.content);
   }
   assertPortableInventory([...contents.keys()]);
-  if (source.selections !== undefined) {
+  if (!Array.isArray(source.selections) || !source.selections.includes(`${source.openspecRoot}/model-policy.yaml`)) throw new Error("Unsupported Store planning pin; regenerate and obtain fresh approval including model-policy selection");
+  {
     if (!Array.isArray(source.selections) || !source.selections.length ||
         source.selections.some(path => typeof path !== "string" || !filePath(path).startsWith(`${project}/`)) ||
         JSON.stringify(source.selections) !== JSON.stringify([...new Set(source.selections)].sort()) ||
@@ -127,6 +130,7 @@ function parseStorePlan(source: StoreSelection & { files: ContextFile[]; selecti
   };
   const tasksPath = `${directory}/tasks.md`, tasks = tasksFrom(read(tasksPath));
   const config = configFrom(parse(read(`${source.openspecRoot}/runner.yaml`)));
+  if (config.version !== 2) throw new Error("Unsupported planning config; regenerate runner.yaml with version: 2 and obtain fresh approval");
   for (const path of supplementPaths(config, project)) read(path);
   const execution = parse(read(`${directory}/execution.yaml`));
   const files = [...contents.keys()].sort();
@@ -138,6 +142,7 @@ function parseStorePlan(source: StoreSelection & { files: ContextFile[]; selecti
     hash.update(JSON.stringify([path, path === tasksPath ? uncheckedTaskContent(content, tasks) : content]));
   }
   return {
+    modelPolicy: contents.has(`${source.openspecRoot}/model-policy.yaml`) ? createModelPolicySnapshot(parseModelPolicy(read(`${source.openspecRoot}/model-policy.yaml`))) : null,
     change: source.change, directory, relativeDir: directory, tasks, assignments: assignmentsFrom(execution, tasks),
     config, agent: executionAgentFrom(execution) || config.defaultAgent, fingerprint: hash.digest("hex"), files,
   };
@@ -214,16 +219,14 @@ function pinProject(options: PinOptions, root: string, cwd: string): StorePlanni
   const files = new Map(pin.files.map(file => [file.path, file]));
   const runner = files.get(`${openspecRoot}/runner.yaml`);
   if (!runner) throw new Error("Missing committed Store runner.yaml");
-  const supplements = supplementPaths(configFrom(parse(runner.content)), project).filter(path => !files.has(path));
+  const supplements = [...supplementPaths(configFrom(parse(runner.content)), project), ...(readModelPolicy(cwd).status === "present" ? [`${openspecRoot}/model-policy.yaml`] : [])].filter(path => !files.has(path));
   if (supplements.length) {
     for (const file of pinReferenceContext({ root, repository: identity, revision, relevantPaths: supplements }).files)
       files.set(file.path, file);
   }
   for (const path of files.keys()) unredirectedStorePath(root, filePath(path));
   const source = { kind: "store" as const, repository: identity, revision, openspecRoot, change,
-    // Revalidating an older persisted pin must retain its original fingerprint format.
-    ...(options.kind === "store" && options.selections === undefined ? {} :
-      { selections: [...new Set([...(pin.selections ?? []), ...supplements])].sort() }),
+    selections: [...new Set([...(pin.selections ?? []), ...supplements, `${openspecRoot}/model-policy.yaml`])].sort(),
     files: [...files.keys()].sort().map(path => files.get(path)!) };
   return { ...source, fingerprint: parseStorePlan(source).fingerprint };
 }
@@ -237,23 +240,9 @@ export function readStorePlanRevision(options: { storeRoot: string; source: Stor
   const { source, revision } = options;
   loadSourcePlan(source);
   const root = storeCheckout(options.storeRoot, source.repository).root;
-  if (source.selections) {
-    const pinned = repinContext({ root, revision, context: { version: 1, repository: source.repository,
-      revision: source.revision, files: source.files, selections: source.selections, fingerprint: "" } });
-    const candidate = { ...source, revision, files: pinned.files };
-    return { ...candidate, fingerprint: parseStorePlan(candidate).fingerprint };
-  }
-  // Legacy pins lost custom directory selectors. Refuse additions in their component
-  // project rather than silently execute against potentially unobserved new inputs.
-  const project = projectPath(source.openspecRoot);
-  const originalPaths = new Set(committedTreeEntries(root, source.revision, project).map(entry => entry.path));
-  if (committedTreeEntries(root, revision, project).some(entry => !originalPaths.has(entry.path)))
-    throw new Error("Store planning selection scope is stale after project additions; renew approval");
-  const planningRoot = resolve(root, projectPath(source.openspecRoot));
-  const pinned = pinContext({ repository: source.repository, revision, planningRepositoryRoot: root, context: {
-    implementationRoot: root, planningRoot, changeRoot: resolve(root, source.openspecRoot, "changes", source.change), change: source.change,
-    source: "store", artifactPaths: source.files.map(file => resolve(root, file.path)), references: [],
-  } });
+  const pinned = repinContext({ root, revision, context: { version: 1, repository: source.repository,
+    revision: source.revision, files: source.files.filter(file => file.path !== `${source.openspecRoot}/model-policy.yaml`),
+    selections: source.selections, fingerprint: "" } });
   const candidate = { ...source, revision, files: pinned.files };
   return { ...candidate, fingerprint: parseStorePlan(candidate).fingerprint };
 }

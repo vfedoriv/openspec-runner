@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+const taskPatch = rows => ({ changes: rows.flatMap(({ id, ...fields }) => Object.entries(fields).map(([key, value]) => ({ path: ["tasks", id, key], ...(key === "model" && value === null ? { remove: true } : { value }) }))) });
+
 import { editExecutionSettings } from "../dist/execution-settings.js";
 
 test("assignment preview preserves bytes and rejects stale settings before applying", t => {
@@ -15,22 +17,22 @@ test("assignment preview preserves bytes and rejects stale settings before apply
   const directory = join(root, "openspec", "changes", "demo");
   mkdirSync(directory, { recursive: true });
   const execution = join(directory, "execution.yaml");
-  const before = "version: 1\r\ntasks:\r\n  1.1:\r\n    # preserve this comment\r\n    parallel: true\r\n";
-  writeFileSync(join(root, "openspec", "runner.yaml"), "version: 1\n");
+  const before = "version: 2\r\ntasks:\r\n  1.1:\r\n    # preserve this comment\r\n    parallel: true\r\n";
+  writeFileSync(join(root, "openspec", "runner.yaml"), "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\n");
   writeFileSync(join(directory, "tasks.md"), "- [ ] 1.1 Example\n");
   writeFileSync(execution, before);
   git("add", ".");
   git("-c", "user.name=Tester", "-c", "user.email=test@example.invalid", "commit", "-m", "Plan");
-  const patch = { tasks: [{ id: "1.1", model: "example-model", effort: "high" }] };
+  const patch = taskPatch([{ id: "1.1", model: "example-model", effort: "high" }]);
   const preview = editExecutionSettings("demo", patch, undefined, root);
   assert.equal(readFileSync(execution, "utf8"), before);
-  assert.equal(preview.changes[0].effective.reasoningEffort, "high");
+  assert.equal(preview.changes[0].effective.effort, "high");
   assert.equal(preview.changes[0].modelSource, "Task setting");
   assert.equal(preview.changes[0].effortSource, "Task setting");
-  const unresolved = editExecutionSettings("demo", { tasks: [{ id: "1.1", effort: "high" }] }, undefined, root);
+  const unresolved = editExecutionSettings("demo", taskPatch([{ id: "1.1", effort: "high" }]), undefined, root);
   assert.equal(unresolved.changes[0].effective, undefined);
   assert.match(unresolved.changes[0].validation, /after the model resolves/);
-  assert.throws(() => editExecutionSettings("demo", { tasks: [{ id: "1.1", effort: "\n" }] }, undefined, root), /Invalid effort/);
+  assert.throws(() => editExecutionSettings("demo", taskPatch([{ id: "1.1", effort: "\n" }]), undefined, root), /Invalid effort/);
   writeFileSync(execution, before + "# concurrent edit\r\n");
   assert.throws(() => editExecutionSettings("demo", patch, preview.token, root), /stale/);
   const updated = editExecutionSettings("demo", patch, undefined, root);
@@ -43,12 +45,12 @@ test("assignment preview preserves bytes and rejects stale settings before apply
   const saved = readFileSync(execution, "utf8");
   assert.match(saved, /# preserve this comment\r\n/);
   assert.match(saved, /parallel: true\r\n/);
-  assert.match(saved, /reasoningEffort: high\r\n/);
-  const clear = { tasks: [{ id: "1.1", model: null, effort: null }] };
+  assert.match(saved, /effort: high\r\n/);
+  const clear = taskPatch([{ id: "1.1", model: null, effort: null }]);
   const reset = editExecutionSettings("demo", clear, undefined, root);
   assert.equal(reset.changes[0].after.model, undefined);
-  assert.throws(() => editExecutionSettings("demo", { tasks: [{ id: "9.9", model: "other" }] }, undefined, root), /Unknown or duplicate task/);
-  assert.throws(() => editExecutionSettings("demo", { tasks: [{ id: "1.1" }, { id: "1.1" }] }, undefined, root), /Unknown or duplicate task/);
+  assert.throws(() => editExecutionSettings("demo", taskPatch([{ id: "9.9", model: "other" }]), undefined, root), /Unknown task|Duplicate/);
+  assert.throws(() => editExecutionSettings("demo", { changes: [{ path: ["tasks", "1.1", "model"], value: "a" }, { path: ["tasks", "1.1", "model"], remove: true }] }, undefined, root), /Unknown task|Duplicate/);
   const next = editExecutionSettings("demo", clear, undefined, root);
   git("-c", "user.name=Tester", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "Advance HEAD");
   assert.throws(() => editExecutionSettings("demo", clear, next.token, root), /stale/);
@@ -63,7 +65,7 @@ test("bulk starter preview is read-only and publishes v2 assignments exclusively
   const path = join(directory, "execution.yaml");
   rmSync(path);
   writeFileSync(join(directory, "tasks.md"), "- [ ] 1.1 First\n- [ ] 1.2 Second\n");
-  const patch = { tasks: [{ id: "1.1", model: "a", effort: "high" }, { id: "1.2", model: "b", effort: "low" }] };
+  const patch = taskPatch([{ id: "1.1", model: "a", effort: "high" }, { id: "1.2", model: "b", effort: "low" }]);
   const preview = editExecutionSettings("demo", patch, undefined, root);
   assert.equal(preview.createsFile, true);
   assert.throws(() => readFileSync(path), { code: "ENOENT" });
@@ -79,9 +81,9 @@ test("bulk starter preview is read-only and publishes v2 assignments exclusively
   assert.doesNotMatch(saved, /reasoningEffort/);
   assert.throws(() => editExecutionSettings("demo", patch, preview.token, root), /stale/);
   assert.equal(editExecutionSettings("demo", patch, undefined, root).message, "No assignment changes");
-  const mixed = { tasks: [{ id: "1.1", effort: null }, { id: "1.2", model: "c" }] };
+  const mixed = taskPatch([{ id: "1.1", effort: null }, { id: "1.2", model: "c" }]);
   const changed = editExecutionSettings("demo", mixed, undefined, root);
-  assert.deepEqual(changed.changes.map(row => [row.after.model, row.after.effort]), [["a", undefined], ["c", "low"]]);
+  assert.deepEqual(changed.changes.map(row => [row.after.model, row.after.effort]), [["a", null], ["c", undefined]]);
   assert.match(git(root, "status", "--short"), /execution.yaml/);
 });
 
@@ -90,7 +92,7 @@ test("Claude effort can be set and cleared before the inherited model resolves",
   const { root } = featureFixture(t, { unchecked: true });
   const path = join(root, "openspec/changes/demo/execution.yaml");
   writeFileSync(path, 'version: 2\nagent: claude\ntasks:\n  "1.1": {}\n');
-  const patch = { tasks: [{ id: "1.1", effort: "high" }] };
+  const patch = taskPatch([{ id: "1.1", effort: "high" }]);
   const preview = editExecutionSettings("demo", patch, undefined, root);
   assert.equal(preview.changes[0].effective, undefined);
   assert.equal(preview.changes[0].modelSource, "Unresolved");
@@ -98,10 +100,10 @@ test("Claude effort can be set and cleared before the inherited model resolves",
   assert.match(preview.changes[0].validation, /after the model resolves/);
   editExecutionSettings("demo", patch, preview.token, root);
   assert.match(readFileSync(path, "utf8"), /effort: high/);
-  const clear = { tasks: [{ id: "1.1", effort: null }] };
+  const clear = taskPatch([{ id: "1.1", effort: null }]);
   const reset = editExecutionSettings("demo", clear, undefined, root);
   editExecutionSettings("demo", clear, reset.token, root);
-  assert.doesNotMatch(readFileSync(path, "utf8"), /effort:/);
+  assert.match(readFileSync(path, "utf8"), /effort: null/);
 });
 
 test("committed assignment changes require reconcile and approval before a retry", async t => {
@@ -109,7 +111,7 @@ test("committed assignment changes require reconcile and approval before a retry
   const { root, r, f, approve } = featureFixture(t, { unchecked: true });
   approve();
   const [attempt] = r.launch("demo", ["1.1"]);
-  const patch = { tasks: [{ id: "1.1", model: "replacement", effort: "medium" }] };
+  const patch = taskPatch([{ id: "1.1", model: "replacement", effort: "medium" }]);
   assert.throws(() => editExecutionSettings("demo", patch, undefined, root), /active work/);
   const state = r.read("demo");
   state.attempts[0].phase = "failed";
@@ -143,7 +145,7 @@ test("committed assignment changes require reconcile and approval before a retry
   const [retry] = r.launch("demo", ["1.1"], undefined, undefined, true);
   assert.notEqual(retry.id, attempt.id);
   assert.equal(retry.settings.model, "replacement");
-  assert.equal(retry.settings.reasoningEffort, "medium");
+  assert.equal(retry.settings.effort, "medium");
   assert.equal(r.read("demo").attempts[0].settings.model, attempt.settings.model);
   const integrated = r.read("demo");
   integrated.attempts.at(-1).phase = "integrated";
@@ -151,7 +153,7 @@ test("committed assignment changes require reconcile and approval before a retry
   r.save(integrated);
   writeFileSync(join(root, "openspec/changes/demo/tasks.md"), "- [x] 1.1 Produce output\n- [ ] 1.2 Follow-up\n");
   writeFileSync(execution, readFileSync(execution, "utf8") + '  "1.2": {}\n');
-  const next = editExecutionSettings("demo", { tasks: [{ id: "1.2", model: "next" }] }, undefined, root);
+  const next = editExecutionSettings("demo", taskPatch([{ id: "1.2", model: "next" }]), undefined, root);
   assert.equal(next.changes[0].task, "1.2");
 });
 
@@ -163,7 +165,7 @@ test("assignment edits fail closed on redirected files and component authority",
   const { root, dir, r } = featureFixture(t, { unchecked: true });
   const path = join(root, "openspec/changes/demo/execution.yaml");
   const original = readFileSync(path, "utf8");
-  const patch = { tasks: [{ id: "1.1", model: "new" }] };
+  const patch = taskPatch([{ id: "1.1", model: "new" }]);
   const preview = editExecutionSettings("demo", patch, undefined, root);
   const binding = componentBindingPath({ stateDir: r.repo.stateDir, change: "demo" });
   mkdirSync(dirname(binding), { recursive: true });
@@ -193,9 +195,9 @@ test("assignment editor rejects YAML aliases and preserves reviewed bytes", asyn
   const { root } = featureFixture(t, { unchecked: true });
   const directory = join(root, "openspec/changes/demo");
   const path = join(directory, "execution.yaml");
-  const patch = { tasks: [{ id: "1.1", model: "new" }] };
+  const patch = taskPatch([{ id: "1.1", model: "new" }]);
   const preview = editExecutionSettings("demo", patch, undefined, root);
-  const aliased = 'version: 1\nshared: &assignment {}\ntasks:\n  "1.1": *assignment\n';
+  const aliased = 'version: 2\nshared: &assignment {}\ntasks:\n  "1.1": *assignment\n';
   writeFileSync(path, aliased);
   const entries = readdirSync(directory).sort();
   for (const token of [undefined, preview.token]) {
@@ -215,12 +217,12 @@ test("assignment editor rechecks managed lifecycle guards on confirmation", asyn
   const path = join(directory, "execution.yaml");
   const bytes = readFileSync(path);
   const entries = readdirSync(directory).sort();
-  const patch = { tasks: [{ id: "1.1", model: "new" }] };
+  const patch = taskPatch([{ id: "1.1", model: "new" }]);
   const preview = editExecutionSettings("demo", patch, undefined, root);
   const { git, featureSettings } = await import("./helpers/feature-fixture.mjs");
   const head = git(root, "rev-parse", "HEAD");
   const repair = {
-    id: "repair", role: "repair", phase: "completed", base: head, path: root, branch: "main",
+    modelPolicy: null, id: "repair", role: "repair", phase: "completed", base: head, path: root, branch: "main",
     fingerprint: preview.token, approvalToken: preview.token, terminal: {}, parallel: false,
     settings: featureSettings.repair, round: 1, findings: [], session: "repair-session",
     report: { attempt: "repair", session: "repair-session", head, fingerprint: preview.token,
@@ -254,7 +256,7 @@ test("Windows sharing violation preserves execution.yaml and leaves a retryable 
   const directory = join(root, "openspec/changes/demo");
   const path = join(directory, "execution.yaml");
   const original = readFileSync(path, "utf8");
-  const patch = { tasks: [{ id: "1.1", model: "new" }] };
+  const patch = taskPatch([{ id: "1.1", model: "new" }]);
   const preview = editExecutionSettings("demo", patch, undefined, root);
   const script = `$f=[IO.File]::Open('${path.replaceAll("'", "''")}', 'Open', 'Read', 'ReadWrite'); [Console]::WriteLine('locked'); [Console]::ReadLine() | Out-Null; $f.Dispose()`;
   const reader = spawn("pwsh.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
@@ -274,27 +276,27 @@ test("execution editor supports dependency graphs, explicit false and agent-only
   const path = join(root, "openspec/changes/demo/execution.yaml");
   writeFileSync(join(root, "openspec/changes/demo/tasks.md"), "- [ ] 1.1 First\n- [ ] 1.2 Second\n");
   writeFileSync(path, 'version: 2\ntasks:\n  "1.1": {}\n  "1.2": {}\n');
-  const patch = { tasks: [{ id: "1.2", dependsOn: ["1.1"], parallel: false }] };
+  const patch = taskPatch([{ id: "1.2", dependsOn: ["1.1"], parallel: false }]);
   const preview = editExecutionSettings("demo", patch, undefined, root);
   assert.deepEqual(preview.changes[0].after.dependsOn, ["1.1"]);
   editExecutionSettings("demo", patch, preview.token, root);
   assert.match(readFileSync(path, "utf8"), /parallel: false/);
-  const clear = editExecutionSettings("demo", { tasks: [{ id: "1.2", dependsOn: [] }] }, undefined, root);
+  const clear = editExecutionSettings("demo", taskPatch([{ id: "1.2", dependsOn: [] }]), undefined, root);
   assert.deepEqual(clear.changes[0].after.dependsOn, []);
   for (const dependsOn of [null, ["missing"], ["1.2"], ["1.1", "1.1"]])
-    assert.throws(() => editExecutionSettings("demo", { tasks: [{ id: "1.2", dependsOn }] }, undefined, root), /dependencies|cycle/i);
-  assert.throws(() => editExecutionSettings("demo", { tasks: [{ id: "1.1", dependsOn: ["1.2"] }] }, undefined, root), /cycle/i);
-  const agent = editExecutionSettings("demo", { agent: "claude" }, undefined, root);
+    assert.throws(() => editExecutionSettings("demo", taskPatch([{ id: "1.2", dependsOn }]), undefined, root), /dependencies|cycle/i);
+  assert.throws(() => editExecutionSettings("demo", taskPatch([{ id: "1.1", dependsOn: ["1.2"] }]), undefined, root), /cycle/i);
+  const agent = editExecutionSettings("demo", { changes: [{ path: ["agent"], value: "claude" }] }, undefined, root);
   assert.match(agent.diff, /agent.*|claude/);
-  editExecutionSettings("demo", { agent: "claude" }, agent.token, root);
+  editExecutionSettings("demo", { changes: [{ path: ["agent"], value: "claude" }] }, agent.token, root);
   assert.match(readFileSync(path, "utf8"), /agent: claude/);
-  const reset = editExecutionSettings("demo", { agent: null }, undefined, root);
-  editExecutionSettings("demo", { agent: null }, reset.token, root);
+  const reset = editExecutionSettings("demo", { changes: [{ path: ["agent"], remove: true }] }, undefined, root);
+  editExecutionSettings("demo", { changes: [{ path: ["agent"], remove: true }] }, reset.token, root);
   assert.doesNotMatch(readFileSync(path, "utf8"), /agent:/);
-  assert.equal(editExecutionSettings("demo", {}, undefined, root).changes.length, 0);
+  assert.equal(editExecutionSettings("demo", { changes: [] }, undefined, root).changes.length, 0);
   assert.throws(() => editExecutionSettings("demo", { extra: true }, undefined, root), /patch/i);
   writeFileSync(path, 'version: 1\ntasks:\n  "1.1": {}\n  "1.2": {}\n');
-  assert.throws(() => editExecutionSettings("demo", { agent: "claude" }, undefined, root), /migrat/i);
+  assert.throws(() => editExecutionSettings("demo", { changes: [{ path: ["agent"], value: "claude" }] }, undefined, root), /regenerate/i);
 });
 
 
@@ -304,16 +306,16 @@ test("harness changes validate untouched overrides and never borrow another harn
   const execution = join(root, "openspec/changes/demo/execution.yaml");
   writeFileSync(join(root, "openspec/runner.yaml"), 'version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: codex-project-only\n');
   writeFileSync(execution, 'version: 2\ntasks:\n  "1.1": {}\n');
-  const changed = editExecutionSettings("demo", { agent: "claude" }, undefined, root);
+  const changed = editExecutionSettings("demo", { changes: [{ path: ["agent"], value: "claude" }] }, undefined, root);
   assert.equal(changed.changes[0].effective, undefined);
   assert.equal(changed.changes[0].modelSource, "Unresolved");
   writeFileSync(execution, 'version: 2\ntasks:\n  "1.1": { model: test, effort: xhigh }\n');
-  assert.throws(() => editExecutionSettings("demo", { agent: "copilot" }, undefined, root), /task 1.1|effort/i);
+  assert.throws(() => editExecutionSettings("demo", { changes: [{ path: ["agent"], value: "copilot" }] }, undefined, root), /task 1.1|effort/i);
   writeFileSync(execution, 'version: 2\ntasks:\n  "1.1": {}\n');
-  const literal = editExecutionSettings("demo", { tasks: [{ id: "1.1", parallel: false }] }, undefined, root);
+  const literal = editExecutionSettings("demo", taskPatch([{ id: "1.1", parallel: false }]), undefined, root);
   assert.equal(literal.changes.length, 1);
   assert.match(literal.diff, /- parallel: inherit\n\+ parallel: false/);
-  editExecutionSettings("demo", { tasks: [{ id: "1.1", parallel: false }] }, literal.token, root);
+  editExecutionSettings("demo", taskPatch([{ id: "1.1", parallel: false }]), literal.token, root);
   assert.match(readFileSync(execution, "utf8"), /parallel: false/);
 });
 
@@ -322,6 +324,29 @@ test("Store execution accepts alternate Windows path casing including recorded m
   const { featureFixture } = await import("./helpers/feature-fixture.mjs");
   const { root, f } = featureFixture(t, { unchecked: true });
   f.start("demo");
-  const preview = editExecutionSettings("demo", { tasks: [{ id: "1.1", model: "case-safe" }] }, undefined, root.toUpperCase(), root.toUpperCase());
+  const preview = editExecutionSettings("demo", taskPatch([{ id: "1.1", model: "case-safe" }]), undefined, root.toUpperCase(), root.toUpperCase());
   assert.equal(preview.changes[0].after.model, "case-safe");
 });
+
+ test("typed patches distinguish task harness defaults from inherited absence and clear model dependents", async t => {
+  const { featureFixture } = await import("./helpers/feature-fixture.mjs");
+  const { root } = featureFixture(t, { unchecked: true });
+  const path = join(root, "openspec/changes/demo/execution.yaml");
+  writeFileSync(path, 'version: 2\ntasks:\n  "1.1": {model: same, effort: high, contextWindowTokens: 128000}\n');
+  const defaults = { changes: [{ path: ["tasks", "1.1", "effort"], value: null }, { path: ["tasks", "1.1", "contextWindowTokens"], value: null }, { path: ["tasks", "1.1", "taskType"], value: "routine" }] };
+  const preview = editExecutionSettings("demo", defaults, undefined, root);
+  assert.equal(preview.changes[0].after.effort, null);
+  assert.equal(preview.changes[0].after.contextWindowTokens, null);
+  editExecutionSettings("demo", defaults, preview.token, root);
+  assert.match(readFileSync(path, "utf8"), /effort: null/);
+  const inherit = { changes: [{ path: ["tasks", "1.1", "effort"], remove: true }, { path: ["tasks", "1.1", "contextWindowTokens"], remove: true }] };
+  const inherited = editExecutionSettings("demo", inherit, undefined, root);
+  assert.equal(Object.hasOwn(inherited.changes[0].after, "effort"), false);
+  editExecutionSettings("demo", inherit, inherited.token, root);
+  assert.doesNotMatch(readFileSync(path, "utf8"), /effort:|contextWindowTokens:/);
+  writeFileSync(path, 'version: 2\ntasks:\n  "1.1": {model: same, effort: high, contextWindowTokens: 128000}\n');
+  const changed = editExecutionSettings("demo", { changes: [{ path: ["tasks", "1.1", "model"], value: "different" }] }, undefined, root);
+  assert.equal(Object.hasOwn(changed.changes[0].after, "effort"), false);
+  assert.equal(Object.hasOwn(changed.changes[0].after, "contextWindowTokens"), false);
+  for (const bad of [{ tasks: [{ id: "1.1", model: "old" }] }, { changes: [{ path: ["tasks", "1.1", "model"], value: null }] }, { changes: [{ path: ["tasks", "1.1", "reasoningEffort"], value: "high" }] }]) assert.throws(() => editExecutionSettings("demo", bad, undefined, root));
+ });

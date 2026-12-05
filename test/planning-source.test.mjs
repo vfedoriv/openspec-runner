@@ -184,3 +184,53 @@ test("pinning retries when a finishing preview removes the runtime before scratc
     syncBuiltinESMExports();
   }
 });
+
+ test("policy pins use committed bytes and retain presence and absence independently of live files", t => {
+  const f = storePlanningFixture(t), relativePolicy = "components/api/openspec/model-policy.yaml";
+  const pin = () => pinStorePlan({ ...f.input(), revision: git(f.storeRoot, "rev-parse", "HEAD") });
+  const absent = pin();
+  assert.equal(loadSourcePlan(absent).modelPolicy, null);
+  f.write(relativePolicy, "version: 1\nharnesses: {}\n");
+  git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Add policy");
+  const present = pin(), snapshot = loadSourcePlan(present).modelPolicy;
+  assert.ok(snapshot.digest);
+  assert.notEqual(present.fingerprint, absent.fingerprint);
+  assert.ok(present.files.some(file => file.path === relativePolicy));
+  f.write(relativePolicy, "invalid: policy\n");
+  assert.deepEqual(loadSourcePlan(present).modelPolicy, snapshot);
+  assert.equal(loadSourcePlan(absent).modelPolicy, null);
+  assert.deepEqual(pin().files, present.files);
+  assert.throws(() => loadPlan(join(f.storeRoot, "components/api"), "demo"), /policy|Unknown|version/);
+  git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Invalid policy");
+  assert.throws(pin, /policy|Unknown|version/);
+  fs.rmSync(join(f.storeRoot, relativePolicy));
+  git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Remove policy");
+  assert.equal(loadSourcePlan(pin()).modelPolicy, null);
+  assert.equal(pin().fingerprint, absent.fingerprint);
+ });
+
+ test("saved policy selection observes addition and removal and Store snapshots bind exact policy", async t => {
+  const { readStorePlanRevision } = planning;
+  const { decodeRecord } = await import("../dist/coordination-state.js");
+  const { createModelPolicySnapshot } = await import("../dist/model-policy.js");
+  const { contextFingerprint } = await import("../dist/openspec-context.js");
+  const f = storePlanningFixture(t), policyPath = "components/api/openspec/model-policy.yaml";
+  const source = pinStorePlan(f.input());
+  assert.ok(source.selections.includes(policyPath));
+  const old = structuredClone(source); delete old.selections;
+  assert.throws(() => loadSourcePlan(old), /regenerate/);
+  f.write(policyPath, "version: 1\nharnesses: {}\n");
+  git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Policy addition");
+  const present = readStorePlanRevision({ storeRoot: f.storeRoot, source, revision: git(f.storeRoot, "rev-parse", "HEAD") });
+  const files = [{ path: "openspec/changes/shared/tasks.md", content: "- [ ] 1.1 Deliver API\n" }];
+  const contract = { version: 1, repository: "contracts", revision: present.revision, change: "shared", files, fingerprint: contextFingerprint({ files }) };
+  const role = { harness: "codex", model: "api", effort: "high" };
+  const assignment = { version: 2, kind: "assignment", id: "assignment", featureId: "feature", operationId: "operation", createdAt: new Date().toISOString(), approvalId: "approval", componentId: "api", owner: "user", repository: "api", change: "demo", base: "a".repeat(40), planFingerprint: present.fingerprint, planningSource: present, contract, modelPolicy: loadSourcePlan(present).modelPolicy, settings: { implementation: role, review: role, repair: role, tasks: {}, maxFixRounds: 2, verifyIntegration: [] }, dependencies: [] };
+  assert.deepEqual(decodeRecord({ value: assignment }).modelPolicy, assignment.modelPolicy);
+  assert.throws(() => decodeRecord({ value: { ...assignment, modelPolicy: null } }), /policy differs/);
+  assert.throws(() => decodeRecord({ value: { ...assignment, planningSource: source, planFingerprint: source.fingerprint, modelPolicy: createModelPolicySnapshot({ version: 1, harnesses: {} }) } }), /policy differs/);
+  fs.rmSync(join(f.storeRoot, policyPath)); git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Policy removal");
+  const absent = readStorePlanRevision({ storeRoot: f.storeRoot, source: present, revision: git(f.storeRoot, "rev-parse", "HEAD") });
+  assert.equal(loadSourcePlan(absent).modelPolicy, null);
+  assert.equal(absent.fingerprint, source.fingerprint);
+ });

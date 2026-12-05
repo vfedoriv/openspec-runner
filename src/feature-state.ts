@@ -1,3 +1,6 @@
+import { validateResolvedSettings } from "./harnesses/types.js";
+import { decodeModelPolicySnapshot } from "./model-policy.js";
+import type { ModelPolicySnapshot } from "./model-policy-types.js";
 import { validateLinuxWorker } from "./harnesses/lifecycle.js";
 import { existsSync, readdirSync, readFileSync, lstatSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -42,6 +45,7 @@ export interface FeatureJob extends Omit<TaskAttempt, "task" | "description" | "
   round: number;
 }
 export interface FeatureApproval {
+  modelPolicy: ModelPolicySnapshot | null;
   token: string;
   fingerprint: string;
   base: string;
@@ -169,6 +173,12 @@ export function readFeature(stateDir: string, change: string): FeatureState | un
     return undefined;
   }
   const s = json<FeatureState>(path);
+  for (const entry of [...(s.approvalHistory ?? []), ...(s.approval ? [s.approval] : []), ...(s.jobs ?? [])]) {
+    if (!Object.hasOwn(entry, "modelPolicy")) throw new Error("Unsupported feature snapshot; regenerate and obtain fresh approval");
+    if (entry.modelPolicy !== null) decodeModelPolicySnapshot(entry.modelPolicy);
+    if ("settings" in entry) validateResolvedSettings(entry.settings);
+    else for (const settings of [entry.implementation, entry.review, entry.repair, ...Object.values(entry.tasks ?? {})]) validateResolvedSettings(settings);
+  }
   if (s.version !== 1 || s.change !== change || !Array.isArray(s.jobs) ||
       !Array.isArray(s.approvalHistory) || !Number.isInteger(s.fixRounds) || s.fixRounds < 0 ||
       typeof s.planningRoot !== "string" || !["planning", "awaiting-plan-approval", "implementing", "reviewing",
@@ -211,9 +221,9 @@ export function implementationGate(stateDir: string, plan: Plan) {
   return s;
 }
 // Ignore provenance labels, but compare every setting that changes execution.
-export function settingsIdentity(s: HarnessSettings) {
-  return digest({ harness: s.harness ?? "codex", model: s.model,
-    effort: s.effort ?? s.reasoningEffort ?? null, options: s.options ?? {} });
+export function settingsIdentity(s: HarnessSettings, modelPolicy: ModelPolicySnapshot | null): string {
+  return stableDigest({ value: { harness: s.harness ?? null, model: s.model, effort: s.effort ?? null,
+    contextWindowTokens: s.contextWindowTokens ?? null, options: s.options ?? null, modelPolicy: modelPolicy?.digest ?? null } });
 }
 export function invalidateFeature(stateDir: string, change: string, reason: string) {
   const s = readFeature(stateDir, change);

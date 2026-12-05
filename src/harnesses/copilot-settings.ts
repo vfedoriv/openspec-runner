@@ -11,7 +11,7 @@ export function resolveCopilotSettings(id: CopilotId, assignment: Assignment, in
   if (inherited?.harness && inherited.harness !== id) throw new Error("Copilot cannot inherit another harness's settings");
   const model = assignment.model ?? inherited?.model ?? config?.defaultModel;
   if (!model || model === "session" || /[\0\r\n]/.test(model)) throw new Error("Copilot requires an explicit model; calling-session inheritance is unavailable");
-  if (assignment.effort || assignment.reasoningEffort || inherited?.effort || inherited?.reasoningEffort)
+  if (assignment.effort || inherited?.effort)
     throw new Error("Copilot effort is unsupported by this adapter");
   if (config?.permissionMode) throw new Error("Copilot permissionMode is unsupported; use explicit allowedTools for CLI or editor permissions");
   if (id === "copilot-vscode" && config?.allowedTools?.length) throw new Error("VS Code tool permissions must be configured in the editor");

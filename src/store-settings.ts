@@ -279,7 +279,7 @@ export function editStoreSettings(target: SettingsTarget, patch: SettingsPatch, 
   if (target.kind === "execution") {
     const resolved = discoverStoreSettings(target.selection).find(candidate => candidate.id === target.id && candidate.kind === "execution");
     if (!resolved?.editable) throw new Error("Execution settings unavailable");
-    const input = executionSettingsPatch(patch);
+    const input = patch;
     const result = editExecutionSettings(resolved.selection.change!, input, confirm, resolved.selection.storeRoot, storeProjectRoot(resolved.selection.storeRoot, resolved.selection.componentId));
     const observed = observeStoreSettings(resolved);
     return { target: resolved, token: result.token, diff: result.diff, changes: result.changes.length ? patch.changes : [], impacts: observed.impacts, nextSteps: [...observed.warnings, ...result.nextSteps], applied: result.applied };
@@ -376,24 +376,6 @@ export async function editUpstreamStoreSettings(target: SettingsTarget, patch: S
     return { target: resolved, token, changes: parsed.changes, diff: parsed.diff, impacts: observed.impacts, nextSteps: [...observed.warnings, ...(capabilities.referenceHealth ?? []), "Review and commit the selected planning file", "Renew affected feature approvals; attempts retain pinned settings", "Saving integration preferences does not generate skills or cloud agent files", "Reference health is locally observed only; no clone or fetch is performed"], applied: confirm !== undefined && parsed.changes.length > 0 };
   };
   return confirm === undefined ? edit() : withStoreSettingsMutation(target.selection.storeRoot, edit);
-}
-
-/** Translate typed Settings paths to the existing execution-settings patch; no publication occurs here. */
-export function executionSettingsPatch(patch: SettingsPatch): { agent?: string | null; tasks: Array<Record<string, unknown> & { id: string }> } {
-  if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.getPrototypeOf(patch) !== Object.prototype || Object.keys(patch).some(key => key !== "changes") || !Array.isArray(patch.changes)) throw new Error("Invalid execution settings patch");
-  const result: { agent?: string | null; tasks: Array<Record<string, unknown> & { id: string }> } = { tasks: [] };
-  const seen = new Set<string>();
-  for (const edit of patch.changes) {
-    if (!edit || typeof edit !== "object" || Array.isArray(edit) || Object.getPrototypeOf(edit) !== Object.prototype || Object.hasOwn(edit, "remove") && edit.remove !== true || Object.keys(edit).some(key => !["path", "value", "remove"].includes(key)) || !Array.isArray(edit.path) || edit.path.some(key => typeof key !== "string" || ["__proto__", "prototype", "constructor"].includes(key)) || (edit.remove === true) === Object.hasOwn(edit, "value")) throw new Error("Invalid execution settings edit");
-    const key = JSON.stringify(edit.path); if (seen.has(key)) throw new Error("Duplicate execution settings path"); seen.add(key);
-    if (edit.path.length === 1 && edit.path[0] === "agent") result.agent = (edit.remove ? null : edit.value) as string | null;
-    else if (edit.path.length === 3 && edit.path[0] === "tasks" && ["model", "effort", "reasoningEffort", "dependsOn", "parallel"].includes(edit.path[2])) {
-      const id = edit.path[1], field = edit.path[2] === "reasoningEffort" ? "effort" : edit.path[2];
-      let row = result.tasks.find(row => row.id === id); if (!row) { row = { id }; result.tasks.push(row); }
-      row[field] = edit.remove ? field === "dependsOn" ? [] : field === "parallel" ? false : null : edit.value;
-    } else throw new Error("Unsupported execution settings path");
-  }
-  return result;
 }
 
 /** Observational machine associations do not alter planning/assignment policy. */

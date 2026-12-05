@@ -27,7 +27,7 @@ test("Codex forwards numeric context and common effort on initial launch and res
     assert.ok(invocation.args.includes('model_reasoning_effort="high"'));
     assert.equal(invocation.args.some(arg => arg.includes("auto_compact")), false);
   }
-  assert.ok(codexArgs({ ...settings, reasoningEffort: "low" }, "/work").includes('model_reasoning_effort="high"'));
+  assert.ok(codexArgs({ ...settings, effort: "low" }, "/work").includes('model_reasoning_effort="low"'));
 });
 
 test("Codex rejects invalid numeric context before initial or resumed invocation", () => {

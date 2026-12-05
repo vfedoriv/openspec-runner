@@ -179,8 +179,10 @@ export async function runDashboardAction(options: {
     const task = snapshot.tasks.find(row => row.id === target.id);
     if (task && (ids.length !== 1 || ids[0] !== task.task.id))
       throw new Error("Task selection differs from selected target");
-    const field = (value?: string) => value === ":inherit" ? null : value;
-    const patch = { tasks: ids.map(id => ({ id, model: field(input?.model), effort: field(input?.effort) })) };
+    const patch = { changes: ids.flatMap(id => (["model", "effort"] as const).flatMap(field => {
+      const value = input?.[field];
+      return value === undefined ? [] : [{ path: ["tasks", id, field], ...(value === ":inherit" ? { remove: true } : { value: value === ":default" && field === "effort" ? null : value }) }];
+    })) };
     const command = [...trusted.argv, "--json", ...(options.confirmation ? ["--confirm", options.confirmation] : ["--dry-run"])];
     const entry = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
     const output = await dashboardChild(process.execPath, [entry, ...command], snapshot.repository.root,
@@ -407,14 +409,14 @@ export async function runDashboardAction(options: {
           .map(([task, settings]) => ({
             task,
             previous: before?.[task] && {
-              model: before[task].model, effort: before[task].effort ?? before[task].reasoningEffort,
+              model: before[task].model, effort: before[task].effort,
             },
             model: settings.model,
-            effort: settings.effort ?? settings.reasoningEffort ?? "Harness default",
+            effort: settings.effort ?? "Harness default",
             modelSource: assigned.get(task)?.model && assigned.get(task)?.model !== "session"
               ? "Explicit task model" : "Implementation default model",
-            effortSource: assigned.get(task)?.effort ?? assigned.get(task)?.reasoningEffort
-              ? "Explicit task effort" : settings.effort ?? settings.reasoningEffort
+            effortSource: assigned.get(task)?.effort
+              ? "Explicit task effort" : settings.effort
                 ? "Implementation default effort" : "Harness default",
           }));
         details = { taskSettings, ...result };

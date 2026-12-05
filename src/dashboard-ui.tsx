@@ -196,8 +196,8 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
       const managedFeature = snapshot.features.find(feature => feature.id === (explicitFeatureId ?? target));
       const approval = managedFeature?.state?.approval;
       const harness = snapshot.tasks.find(task => task.featureId === managedFeature?.id)?.harness ?? (explicitFeatureId ? snapshot.repository.defaultHarness : taskHarness) ?? "codex";
-      const seed = (saved?: { harness?: string; model: string; effort?: string; reasoningEffort?: string }) => ({
-        harness: saved?.harness ?? harness, model: saved?.model ?? "", effort: saved?.effort ?? saved?.reasoningEffort,
+      const seed = (saved?: { harness?: string; model: string; effort?: string }) => ({
+        harness: saved?.harness ?? harness, model: saved?.model ?? "", effort: saved?.effort,
       });
       const roleSettings = {
         implementation: { ...seed(approval?.implementation), harness },

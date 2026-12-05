@@ -13,8 +13,8 @@ const component = { repository: "https://example.test/api.git", change: "api-cha
 const manifest = () => ({ version: 1, featureId: "feature", storeId: "team", sharedChange: "shared", coordinationBranch: "coordination", components: { api: component }, taskMapping: { "1.1": [{ type: "merged", componentId: "api" }] }, verification: [{ componentId: "api", command: ["node", "--test"] }], completion: { requireAllMerged: true } });
 const metadata = (id) => ({ version: 1, id, featureId: "feature", operationId: `op-${id}`, createdAt: "2026-10-04T12:00:00Z" });
 const contract = { version: 1, repository: "store", revision: sha, change: "shared", fingerprint: "d2fcd49c4c3bb931b1766f30b5e3afc7b34abadc1519e53b42b8f0864ea568a3", files: [{ path: "openspec/changes/shared/tasks.md", content: "- [ ] 1.1 Deliver API\n" }] };
-const approval = () => ({ ...metadata("approval"), kind: "approval", manifestFingerprint: fp, contract, components: { api: { repository: component.repository, change: component.change, base: sha, planFingerprint: fp, settings } }, verification: [{ componentId: "api", command: ["node", "--test"] }], consent: { token: fp, approvedBy: "user" } });
-const assignment = (id = "assignment") => ({ ...metadata(id), kind: "assignment", approvalId: "approval", componentId: "api", repository: component.repository, change: component.change, owner: "alice", base: sha, planFingerprint: fp, contract, settings, dependencies: [] });
+const approval = () => ({ ...metadata("approval"), kind: "approval", manifestFingerprint: fp, contract, components: { api: { repository: component.repository, change: component.change, base: sha, planFingerprint: fp, modelPolicy: null, settings } }, verification: [{ componentId: "api", command: ["node", "--test"] }], consent: { token: fp, approvedBy: "user" } });
+const assignment = (id = "assignment") => ({ ...metadata(id), kind: "assignment", approvalId: "approval", componentId: "api", repository: component.repository, change: component.change, owner: "alice", base: sha, planFingerprint: fp, modelPolicy: null, contract, settings, dependencies: [] });
 const submission = () => ({ ...metadata("submission"), kind: "submission", assignmentId: "assignment", owner: "alice", outcome: "completed", repository: component.repository, change: component.change, base: sha, planFingerprint: fp, contractFingerprint: contract.fingerprint, result: { branch: "result/api", commit: sha }, tasks: [{ id: "1.1", completed: true }], review: { commit: sha, findings: [] }, verification: [{ command: ["node", "--test"], exitCode: 0, evidence: "pass" }] });
 const event = (id, type, sequence, more = {}) => ({ ...metadata(id), kind: "event", type, sequence, ...more });
 const git = (root, ...args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: root, encoding: "utf8" }).trim();
@@ -286,3 +286,35 @@ test("settings candidate replay keeps old approval and assignment snapshots immu
   assert.deepEqual(readFileSync(path), before);
   assert.equal(snapshot.records.find(record => record.kind === "assignment").settings.maxFixRounds, 2);
 });
+
+ test("current snapshots require valid policy and portable context settings", async () => {
+  const { createModelPolicySnapshot } = await import("../dist/model-policy.js");
+  const current = assignment();
+  assert.equal(decodeRecord({ value: current }).modelPolicy, null);
+  const old = structuredClone(current); delete old.modelPolicy;
+  assert.throws(() => decodeRecord({ value: old }), /regenerate/);
+  const policy = createModelPolicySnapshot({ version: 1, harnesses: {} });
+  current.modelPolicy = policy;
+  current.settings = { ...settings, implementation: { harness: "codex", model: "same", effort: "high", contextWindowTokens: 128000 } };
+  assert.deepEqual(decodeRecord({ value: current }).modelPolicy, policy);
+  const bad = structuredClone(current); bad.modelPolicy.digest = "0".repeat(64);
+  assert.throws(() => decodeRecord({ value: bad }), /digest/);
+  for (const contextWindowTokens of [null, -1, 0, 1.5]) {
+   const malformed = structuredClone(current); malformed.settings.implementation.contextWindowTokens = contextWindowTokens;
+   assert.throws(() => decodeRecord({ value: malformed }), /integer/);
+  }
+ });
+
+ test("complete role patches reject null defaults and preview model-dependent clearing", async () => {
+  const { coordinationSettingsPatch } = await import("../dist/coordination-settings.js");
+  const m = manifest(); m.components.api = structuredClone(component);
+  m.components.api.settings.implementation = { harness: "codex", model: "old", effort: "high", contextWindowTokens: 128000 };
+  const bytes = Buffer.from(JSON.stringify(m)), base = ["components", "api", "settings", "implementation"];
+  for (const field of ["effort", "contextWindowTokens"]) assert.throws(() => coordinationSettingsPatch(bytes, { changes: [{ path: [...base, field], value: null }] }, []));
+  const reset = coordinationSettingsPatch(bytes, { changes: [{ path: [...base, "effort"], remove: true }] }, []);
+  assert.equal(reset.manifest.components.api.settings.implementation.effort, undefined);
+  const changed = coordinationSettingsPatch(bytes, { changes: [{ path: [...base, "model"], value: "new" }] }, []);
+  assert.equal(changed.manifest.components.api.settings.implementation.effort, undefined);
+  assert.equal(changed.manifest.components.api.settings.implementation.contextWindowTokens, undefined);
+  assert.match(changed.diff, /effort.*unset/); assert.match(changed.diff, /contextWindowTokens.*unset/);
+ });

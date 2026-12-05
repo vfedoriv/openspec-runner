@@ -55,12 +55,6 @@ export function resolveClaudeSettings(
 ): HarnessSettings {
   if (inherited?.harness && inherited.harness !== "claude")
     throw new Error("Claude cannot use settings resolved for another harness");
-  if (inherited?.reasoningEffort !== undefined)
-    throw new Error("Claude uses effort; reasoningEffort is a Codex-only compatibility field");
-  if (assignment.reasoningEffort !== undefined)
-    throw new Error(
-      "Claude assignments use effort in version 2; reasoningEffort belongs to the Codex compatibility schema",
-    );
   const explicit = !!assignment.model && assignment.model !== "session";
   const callingSession = assignment.model === "session";
   const model = explicit
@@ -72,7 +66,9 @@ export function resolveClaudeSettings(
     throw new Error(
       "Claude cannot inherit a calling-session model; pass --default-model or assign an explicit Claude model",
     );
-  const effort = assignment.effort ?? inherited?.effort;
+  const sameModel = !assignment.model || assignment.model === "session" || assignment.model === inherited?.model;
+  const effort = assignment.effort === null ? undefined : assignment.effort ?? (sameModel ? inherited?.effort : undefined);
+  const contextWindowTokens = assignment.contextWindowTokens === null ? undefined : assignment.contextWindowTokens ?? (sameModel ? inherited?.contextWindowTokens : undefined);
   if (effort !== undefined && !identifier(effort))
     throw new Error(`Invalid Claude effort: ${effort}`);
   const options = optionConfig(config);
@@ -81,6 +77,7 @@ export function resolveClaudeSettings(
     model,
     requestedModel: assignment.model ?? model,
     ...(effort ? { effort } : {}),
+    ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
     options,
     sources: [
       explicit ? "task.model" : callingSession ? "calling-session" : inherited?.model ? "cli.default-model" : "agent.defaultModel",

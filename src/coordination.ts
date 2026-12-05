@@ -212,7 +212,7 @@ export class Coordination {
       const { implementation, tasks, review, repair } = resolveFeatureApprovalSettings({ plan, input: definition.settings });
       if (digest(definition.settings.verifyIntegration) !== digest(plan.config.verifyIntegration) ||
           (definition.settings.setup && digest(definition.settings.setup) !== digest(plan.config.setup))) throw new Error("Manifest checks/setup differ from committed component plan");
-      components[componentId] = { repository: definition.repository, change: definition.change, base: git(root, "rev-parse", "HEAD"), planFingerprint: plan.fingerprint, ...(planningSource ? { planningSource } : {}),
+      components[componentId] = { modelPolicy: plan.modelPolicy, repository: definition.repository, change: definition.change, base: git(root, "rev-parse", "HEAD"), planFingerprint: plan.fingerprint, ...(planningSource ? { planningSource } : {}),
         settings: { implementation, tasks, review, repair, maxFixRounds: definition.settings.maxFixRounds,
           verifyIntegration: structuredClone(plan.config.verifyIntegration), setup: structuredClone(plan.config.setup) } };
     }

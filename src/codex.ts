@@ -9,7 +9,6 @@ export interface Settings {
   model: string;
   effort?: string;
   contextWindowTokens?: number;
-  reasoningEffort?: string;
 }
 export async function sessionSettings(
   thread = process.env.CODEX_THREAD_ID,
@@ -36,7 +35,7 @@ export async function sessionSettings(
       return {
         model: row.model,
         ...(typeof row.reasoning_effort === "string"
-          ? { reasoningEffort: row.reasoning_effort }
+          ? { effort: row.reasoning_effort }
           : {}),
       };
     } finally {
@@ -52,12 +51,12 @@ export function resolveSettings(a: Assignment, inherited?: Settings): Settings {
     throw new Error(
       "Missing calling-session metadata; pass --default-model MODEL",
     );
-  const reasoningEffort =
-    a.reasoningEffort ??
+  const effort =
+    a.effort === null ? undefined : a.effort ??
     (!a.model || a.model === "session" || a.model === inherited?.model
-      ? inherited?.reasoningEffort
+      ? inherited?.effort
       : undefined);
-  return { model, ...(reasoningEffort ? { reasoningEffort } : {}) };
+  return { model, ...(effort ? { effort } : {}) };
 }
 export function codexArgs(
   settings: Settings,
@@ -68,7 +67,7 @@ export function codexArgs(
   if (settings.contextWindowTokens !== undefined &&
       (!Number.isSafeInteger(settings.contextWindowTokens) || settings.contextWindowTokens <= 0))
     throw new Error("Codex contextWindowTokens must be a positive safe integer");
-  const effort = settings.effort ?? settings.reasoningEffort;
+  const effort = settings.effort;
   return [
     ...(session ? ["resume", session] : []),
     "-C",

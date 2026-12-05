@@ -28,10 +28,10 @@ export function featureFixture(t, options = {}) {
   });
   git(root, "init", "-b", "main"); git(root, "config", "user.name", "Feature Test"); git(root, "config", "user.email", "feature@example.invalid");
   mkdirSync(join(root, "openspec/changes/demo"), { recursive: true });
-  writeFileSync(join(root, "openspec/runner.yaml"), JSON.stringify({ version: 1, worktrees: "git", terminal: "manual", cleanup: "manual",
+  writeFileSync(join(root, "openspec/runner.yaml"), JSON.stringify({ version: 2, defaultAgent: "codex", agents: { codex: { defaultModel: "session" } }, worktrees: "git", terminal: "manual", cleanup: "manual",
     verifyIntegration: options.checks ?? [] }));
   writeFileSync(join(root, "openspec/changes/demo/tasks.md"), `- [${options.unchecked ? " " : "x"}] 1.1 Produce output\n`);
-  writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), 'version: 1\ntasks:\n  "1.1": {}\n');
+  writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), 'version: 2\ntasks:\n  "1.1": {}\n');
   writeFileSync(join(root, "output.txt"), "base\n");
   git(root, "add", "."); git(root, "commit", "-m", "Plan feature");
   executable(join(bin, "openspec"), `

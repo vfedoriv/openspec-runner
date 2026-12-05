@@ -24,9 +24,9 @@ import {
 } from "./feature-state.js";
 
 export interface FeatureSettings {
-  implementation: { harness: string; model: string; effort?: string };
-  review: { harness: string; model: string; effort?: string };
-  repair: { harness: string; model: string; effort?: string };
+  implementation: { harness: string; model: string; effort?: string; contextWindowTokens?: number };
+  review: { harness: string; model: string; effort?: string; contextWindowTokens?: number };
+  repair: { harness: string; model: string; effort?: string; contextWindowTokens?: number };
   maxFixRounds?: number;
 }
 const now = () => new Date().toISOString();
@@ -39,15 +39,15 @@ export function resolveFeatureApprovalSettings(options: { plan: Plan; input: { i
   const resolveRole = (role: "implementation" | "review" | "repair") => {
     const spec = input?.[role];
     if (!spec || !nonempty(spec.harness) || !nonempty(spec.model) || spec.model === "session" ||
-        (spec.effort !== undefined && !nonempty(spec.effort)))
+        (spec.effort !== undefined && !nonempty(spec.effort)) ||
+        (spec.contextWindowTokens !== undefined && (!Number.isSafeInteger(spec.contextWindowTokens) || spec.contextWindowTokens <= 0)) || Object.hasOwn(spec, "reasoningEffort"))
       throw new Error(`${role} requires an explicit harness/model and optional effort`);
     const adapter = getHarness(spec.harness);
-    const settings = adapter.resolveSettings({ model: spec.model, effort: spec.effort ?? spec.reasoningEffort, reasoningEffort: spec.harness === "codex" ? spec.effort ?? spec.reasoningEffort : undefined, dependsOn: [], parallel: false },
+    const settings = adapter.resolveSettings({ model: spec.model, effort: spec.effort, contextWindowTokens: spec.contextWindowTokens, dependsOn: [], parallel: false },
       spec.harness.startsWith("copilot") ? spec : undefined, p.config.agents[spec.harness]);
-    if (spec.harness === "codex" && !(settings.effort ?? settings.reasoningEffort))
+    if (spec.harness === "codex" && !settings.effort)
       throw new Error("Resolve an explicit Codex effort before plan approval");
-    return { ...settings, ...spec, harness: spec.harness,
-      ...(spec.harness === "codex" ? { reasoningEffort: settings.effort ?? settings.reasoningEffort } : {}) };
+    return { ...settings, ...spec, harness: spec.harness };
   };
   const implementation = resolveRole("implementation"), review = resolveRole("review"), repair = resolveRole("repair");
   if (implementation.harness !== p.agent) throw new Error("Implementation harness must match execution.yaml/config");
@@ -55,11 +55,11 @@ export function resolveFeatureApprovalSettings(options: { plan: Plan; input: { i
     const resolved = getHarness(p.agent).resolveSettings(p.assignments[t.id], implementation, p.config.agents[p.agent]);
     const supplied = input.tasks?.[t.id];
     const settings = { ...resolved, ...(implementation.options ? { options: implementation.options } : {}), ...(supplied ?? {}) };
-    if (settings.model !== resolved.model || settings.harness !== resolved.harness || (settings.effort ?? settings.reasoningEffort) !== (resolved.effort ?? resolved.reasoningEffort))
+    if (settings.model !== resolved.model || settings.harness !== resolved.harness || settings.effort !== resolved.effort || settings.contextWindowTokens !== resolved.contextWindowTokens)
       throw new Error(`Task ${t.id} settings differ from committed plan resolution`);
-    if (p.agent === "codex" && !(settings.effort ?? settings.reasoningEffort))
+    if (p.agent === "codex" && !settings.effort)
       throw new Error(`Resolve explicit effort for task ${t.id} before approval`);
-    return [t.id, { ...settings, ...(p.agent === "codex" ? { reasoningEffort: settings.effort ?? settings.reasoningEffort } : {}) }];
+    return [t.id, settings];
   }));
   if (Object.keys(input.tasks ?? {}).some(task => !tasks[task])) throw new Error("Task settings contain unapproved task scope");
   return { implementation, tasks, review, repair };
@@ -190,7 +190,7 @@ export class Feature {
     const r = this.execution(s);
     const job = s.jobs.filter(j => j.role === "review").at(-1);
     if (!job || job.base !== r.head || job.fingerprint !== s.approval?.fingerprint ||
-        settingsIdentity(job.settings) !== settingsIdentity(s.approval.review))
+        settingsIdentity(job.settings, job.modelPolicy) !== settingsIdentity(s.approval.review, s.approval.modelPolicy))
       throw new Error("A fresh review of the current integration commit is required");
     this.successful(job);
     if (!clean(job.path) || git(job.path, "rev-parse", "HEAD") !== job.base)
@@ -306,7 +306,7 @@ export class Feature {
       throw new Error("maxFixRounds must be an integer no smaller than rounds already used");
     const { implementation, tasks, review, repair } = resolveFeatureApprovalSettings({ plan: p, input });
     const snapshot = { fingerprint: p.fingerprint, base: r?.integration.base ?? git(s.planningRoot, "rev-parse", "HEAD"),
-      implementation, tasks, review, repair, maxFixRounds, verifyIntegration: p.config.verifyIntegration, setup: p.config.setup };
+      modelPolicy: p.modelPolicy, implementation, tasks, review, repair, maxFixRounds, verifyIntegration: p.config.verifyIntegration, setup: p.config.setup };
     return { ...snapshot, token: digest(snapshot) };
   }
   approve(change: string, input: FeatureSettings, token: string) {
@@ -325,7 +325,7 @@ export class Feature {
       if (existing) {
         for (const a of existing.attempts)
           if (a.phase !== "integrated" && (!snapshot.tasks[a.task] ||
-              settingsIdentity(a.settings) !== settingsIdentity(snapshot.tasks[a.task]))) a.phase = "stale";
+              settingsIdentity(a.settings, a.modelPolicy) !== settingsIdentity(snapshot.tasks[a.task], snapshot.modelPolicy))) a.phase = "stale";
         this.runner.save(existing);
       } else {
         const p = this.runner.plan(change), id = randomUUID().slice(0, 8);
@@ -374,6 +374,7 @@ export class Feature {
       this.runner.assertActionIdentity(change);
       const preview = this.jobPreview(change, role, retry), s = this.read(change), id = randomUUID();
       const job: FeatureJob = { id, role, findings: preview.findings, round: preview.round,
+        modelPolicy: structuredClone(s.approval!.modelPolicy),
         approvalToken: s.approval!.token,
         fingerprint: preview.fingerprint, settings: preview.settings, agent: preview.settings.harness,
         harness: preview.settings.harness, expectedSession: (preview.settings.harness === "claude" || getHarness(preview.settings.harness).lifecycle?.reservedSession) ? randomUUID() : undefined,

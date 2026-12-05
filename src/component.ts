@@ -116,7 +116,7 @@ export class Component {
       if (!capability.installed || !capability.supported || !capability.features.supervisedExecution || !capability.features.sessionOwnership || !capability.features.workerReports)
         throw new Error(`Harness ${harnessId} cannot execute assignment: ${capability.reasons.join("; ")}`);
       for (const setting of settings.filter(setting => (setting.harness ?? "codex") === harnessId)) {
-        const effort = setting.effort ?? setting.reasoningEffort;
+        const effort = setting.effort;
         if (effort && (!capability.features.effort || (capability.supportedEfforts && !capability.supportedEfforts.includes(effort)))) throw new Error(`Harness ${harnessId} lacks approved effort ${effort}`);
       }
     }
@@ -217,7 +217,7 @@ export class Component {
       });
       const feature = new Feature(this.repo.root, undefined, execution);
       const delegated = delegationForBinding({ stateDir, binding });
-      const approval: FeatureApproval = { token: digest(assignment), fingerprint: assignment.planFingerprint, base: assignment.base,
+      const approval: FeatureApproval = { modelPolicy: structuredClone(assignment.modelPolicy), token: digest(assignment), fingerprint: assignment.planFingerprint, base: assignment.base,
         ...structuredClone(assignment.settings), at: assignment.createdAt };
       feature.bindAssignment({ change: assignment.change, approval, delegated });
       return feature.runner.lock(() => {
@@ -267,7 +267,7 @@ export class Component {
       assignmentContexts(assignment).forEach((context, index) => this.materialize(context, binding.contextPaths[index]));
     }
     const delegated = delegationForBinding({ stateDir: this.repo.stateDir, binding });
-    const approval: FeatureApproval = { token: digest(assignment), fingerprint: assignment.planFingerprint, base: assignment.base,
+    const approval: FeatureApproval = { modelPolicy: structuredClone(assignment.modelPolicy), token: digest(assignment), fingerprint: assignment.planFingerprint, base: assignment.base,
       ...structuredClone(assignment.settings), at: assignment.createdAt };
     feature.bindAssignment({ change: assignment.change, approval, delegated });
     feature.runner.lock(() => {

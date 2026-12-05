@@ -466,8 +466,7 @@ export async function main(args = process.argv.slice(2)) {
           } else if (configured !== "session")
             inherited = {
               model: configured,
-              ...(selectedAgent === "codex" && v["default-effort"] ? { reasoningEffort: v["default-effort"] } : {}),
-              ...(selectedAgent !== "codex" && v["default-effort"] ? { effort: v["default-effort"] } : {}),
+              ...(v["default-effort"] ? { effort: v["default-effort"] } : {}),
             };
           else {
             if (selectedAgent === "codex") {
@@ -487,9 +486,7 @@ export async function main(args = process.argv.slice(2)) {
               throw new Error(`${adapter.displayName} calling-session model inheritance is unsupported; pass --default-model or assign explicit models`);
             }
           }
-          if (inherited && v["default-effort"])
-            if (selectedAgent === "codex") inherited.reasoningEffort = v["default-effort"];
-            else inherited.effort = v["default-effort"];
+          if (inherited && v["default-effort"]) inherited.effort = v["default-effort"];
           // Explicit different models must use their own advertised default, never global config effort.
           const defaults = new Map<string, string>();
           const preview = r.preview(
@@ -506,16 +503,16 @@ export async function main(args = process.argv.slice(2)) {
               if (entry.defaultEffort) defaults.set(entry.selector, entry.defaultEffort);
             for (const { settings } of preview.tasks) {
               const entry = catalog.entries.find(item => item.selector === settings.model);
-              if (settings.reasoningEffort && entry?.efforts?.length && !entry.efforts.includes(settings.reasoningEffort))
-                throw new Error(`Codex model ${settings.model} does not advertise effort ${settings.reasoningEffort}; choose ${entry.efforts.join(", ")}`);
+              if (settings.effort && entry?.efforts?.length && !entry.efforts.includes(settings.effort))
+                throw new Error(`Codex model ${settings.model} does not advertise effort ${settings.effort}; choose ${entry.efforts.join(", ")}`);
             }
             for (const t of preview.tasks)
               if (
-                !t.settings.reasoningEffort &&
+                !t.settings.effort &&
                 !defaults.has(t.settings.model)
               )
                 throw new Error(
-                  `No default effort advertised for ${t.settings.model}; set reasoningEffort in execution.yaml or --default-effort for inherited tasks`,
+                  `No default effort advertised for ${t.settings.model}; set effort in execution.yaml or --default-effort for inherited tasks`,
                 );
           }
           const capabilities = await adapter.capabilities(r.repo.root, preview.tasks[0]?.settings);
@@ -540,8 +537,8 @@ export async function main(args = process.argv.slice(2)) {
                   : v["default-model"] ? "Launch default" : configured === "session" ? "Calling session" : "Project default" }),
                 settings: {
                 ...t.settings,
-                  reasoningEffort:
-                    t.settings.reasoningEffort ??
+                  effort:
+                    t.settings.effort ??
                     defaults.get(t.settings.model),
                 },
               })),

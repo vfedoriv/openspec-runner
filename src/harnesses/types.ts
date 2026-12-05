@@ -29,8 +29,6 @@ export interface HarnessSettings {
   effort?: string;
   /** Requested per-process context override; omission retains the provider default. */
   contextWindowTokens?: number;
-  /** v1 compatibility spelling used by the Codex adapter. */
-  reasoningEffort?: string;
   /** Adapter-owned, versioned options. Core treats this as opaque. */
   options?: Record<string, unknown>;
   observedModel?: string;
@@ -165,4 +163,14 @@ export interface PlanningRulesDocument {
 export interface PlanningRulesResult {
   harness: HarnessId;
   documents: PlanningRulesDocument[];
+}
+
+/** Validate persisted resolved settings at the release contract boundary. */
+export function validateResolvedSettings(value: unknown): asserts value is HarnessSettings {
+  const settings = value as HarnessSettings;
+  if (!settings || typeof settings !== "object" || Array.isArray(settings) || Object.hasOwn(settings, "reasoningEffort") ||
+      typeof settings.model !== "string" || !settings.model.trim() || /[\x00-\x1f\x7f]/.test(settings.model) ||
+      settings.effort !== undefined && (typeof settings.effort !== "string" || !settings.effort.trim() || /[\x00-\x1f\x7f]/.test(settings.effort)) ||
+      settings.contextWindowTokens !== undefined && (!Number.isSafeInteger(settings.contextWindowTokens) || settings.contextWindowTokens <= 0))
+    throw new Error("Unsupported resolved settings; regenerate and obtain fresh approval using effort and a positive contextWindowTokens");
 }

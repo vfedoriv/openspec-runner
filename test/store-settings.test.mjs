@@ -316,7 +316,7 @@ test("repository identity metadata is not decoded as runner change state", t => 
 test("execution settings discover ordinary changes and route canonical shared/component drafts", t => {
   const f = fixture(t);
   for (const prefix of ["", "components/api/"]) {
-    f.write(`${prefix}openspec/runner.yaml`, "version: 1\n");
+    f.write(`${prefix}openspec/runner.yaml`, "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\n");
     f.write(`${prefix}openspec/changes/demo/tasks.md`, "- [ ] 1.1 First\n- [ ] 1.2 Second\n");
     f.write(`${prefix}openspec/changes/archive/old/tasks.md`, "- [ ] 1.1 Archived\n");
   }
@@ -335,18 +335,18 @@ test("execution settings discover ordinary changes and route canonical shared/co
     assert.match(readFileSync(target.path, "utf8"), /dependsOn:/);
     assert.match(readFileSync(target.path, "utf8"), /parallel: false/);
   }
-  assert.throws(() => settings.executionSettingsPatch({ changes: [{ path: ["tasks.1.2.parallel"], value: true }] }), /path/);
+  assert.throws(() => settings.editStoreSettings(targets[0], { changes: [{ path: ["tasks.1.2.parallel"], value: true }] }), /path/);
 });
 
 
 test("canonical Store execution requires explicit selection even when called directly from its cwd", async t => {
   const f = fixture(t), { editExecutionSettings } = await import("../dist/execution-settings.js");
-  f.write("openspec/runner.yaml", "version: 1\n");
+  f.write("openspec/runner.yaml", "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\n");
   f.write("openspec/changes/demo/tasks.md", "- [ ] 1.1 First\n");
-  f.write("openspec/changes/demo/execution.yaml", 'version: 1\ntasks:\n  "1.1": {}\n');
+  f.write("openspec/changes/demo/execution.yaml", 'version: 2\ntasks:\n  "1.1": {}\n');
   f.write(".openspec-store/store.yaml", "id: team\n");
   git(f.root, "add", "."); git(f.root, "commit", "-m", "Store");
-  const patch = { tasks: [{ id: "1.1", model: "changed" }] };
+  const patch = { changes: [{ path: ["tasks", "1.1", "model"], value: "changed" }] };
   assert.throws(() => editExecutionSettings("demo", patch, undefined, f.root), /explicit.*--store/i);
   rmSync(join(f.root, ".openspec-store/store.yaml"));
   f.write("runner/features/product/manifest.yaml", JSON.stringify(manifest()));

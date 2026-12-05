@@ -436,3 +436,17 @@ test("Store settings trusted action routes both upstream kinds and configured ag
     }
   }
 });
+
+ test("task execution editor sends typed remove and explicit default patches", async t => {
+  const childProcess = await import("node:child_process"), { syncBuiltinESMExports } = await import("node:module");
+  const root = mkdtempSync(join(tmpdir(), "dashboard-assignment-patch-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fake = join(root, "fake.mjs");
+  writeFileSync(fake, `let input='';for await(const chunk of process.stdin)input+=chunk;console.log(JSON.stringify({token:'token',changes:[{}],diff:JSON.stringify(JSON.parse(input))}));`);
+  const spawn = childProcess.default.spawn;
+  childProcess.default.spawn = (command, args, options) => spawn(process.execPath, [fake, ...args.slice(1)], options); syncBuiltinESMExports();
+  t.after(() => { childProcess.default.spawn = spawn; syncBuiltinESMExports(); });
+  const s = snapshot(); s.repository.root = root;
+  const action = actionsFor(s, s.tasks[0].id).find(action => action.id.endsWith(":edit-models"));
+  const result = await runnerModule.runDashboardAction({ snapshot: s, action, signal: new AbortController().signal, input: { taskIds: ["1.1"], model: ":inherit", effort: ":default" } });
+  assert.ok(result.text.includes(JSON.stringify({ changes: [{ path: ["tasks", "1.1", "model"], remove: true }, { path: ["tasks", "1.1", "effort"], value: null }] })));
+ });

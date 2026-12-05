@@ -68,7 +68,7 @@ export function executionSettingsFields(explicit: any, effective?: any): Setting
     { label: "Change harness (restore default: d)", path: ["agent"], type: "enum", choices: harnessIds(), reason: explicit?.version === 1 ? "Version 1 remains Codex; migrate explicitly outside this editor" : undefined },
     ...Object.keys(explicit?.tasks ?? {}).flatMap(id => [
       { label: `Task ${id} · model`, path: ["tasks", id, "model"], type: "model" as const, harness },
-      { label: `Task ${id} · effort`, path: ["tasks", id, explicit?.version === 1 ? "reasoningEffort" : "effort"], type: "effort" as const, harness, model: explicit.tasks[id].model, reason: harness.startsWith("copilot") ? "Effort unavailable for this harness; d restores default" : undefined },
+      { label: `Task ${id} · effort`, path: ["tasks", id, "effort"], type: "effort" as const, harness, model: explicit.tasks[id].model, reason: harness.startsWith("copilot") ? "Effort unavailable for this harness; d restores default" : undefined },
       { label: `Task ${id} · dependencies (task IDs)`, path: ["tasks", id, "dependsOn"], type: "list" as const },
       { label: `Task ${id} · parallel permission`, path: ["tasks", id, "parallel"], type: "boolean" as const, choices: ["true", "false"] },
     ]),
