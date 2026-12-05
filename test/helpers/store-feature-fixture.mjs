@@ -9,7 +9,7 @@ import { Component } from "../../dist/component.js";
 import { readComponentBinding } from "../../dist/component-state.js";
 import { restoreWindowsContext, verifyWindowsContext, windowsContextRequest } from "../../dist/windows-context.js";
 
-export async function storeFeatureFixture(t, harness = "codex") {
+export async function storeFeatureFixture(t, harness = "codex", options = {}) {
   let cleanup;
   const f = storePlanningFixture({ after(fn) { cleanup = fn; } });
   const bin = join(f.dir, "bin"); mkdirSync(bin);
@@ -89,6 +89,7 @@ if(args[0]==='app-server') {
   const config = JSON.parse(readFileSync(join(f.storeRoot, "components/api/openspec/runner.yaml"), "utf8"));
   f.write("components/api/openspec/runner.yaml", JSON.stringify({ ...config, defaultAgent: harness, agents: { [harness]: { defaultModel: "test-model", ...(harness.startsWith("copilot") ? { options: { startupTimeoutMs: 20000, completionTimeoutMs: 60000 } } : {}) } }, worktrees: "git", terminal: "manual", cleanup: "manual" }));
   if (harness !== "codex") f.write("components/api/openspec/changes/demo/execution.yaml", JSON.stringify({ version: 2, agent: harness, tasks: { "1.1": {} } }));
+  if (options.modelPolicy) f.write("components/api/openspec/model-policy.yaml", "version: 1\nharnesses: {}\n");
   f.write("openspec/changes/shared/tasks.md", "- [ ] 1.1 Deliver API\n");
   git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Shared feature");
   const role = { harness, model: "test-model", ...(harness === "codex" ? { effort: "low" } : {}) };

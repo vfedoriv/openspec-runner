@@ -205,7 +205,7 @@ export function approvedFeature(stateDir: string, plan: Plan) {
   if (!s) return undefined;
   if (s.delegated) {
     const assignment = validateDelegatedBinding(s.delegated);
-    const expected = { token: stableDigest({ value: assignment }), fingerprint: assignment.planFingerprint, base: assignment.base, ...assignment.settings, at: assignment.createdAt };
+    const expected = { modelPolicy: structuredClone(assignment.modelPolicy), token: stableDigest({ value: assignment }), fingerprint: assignment.planFingerprint, base: assignment.base, ...assignment.settings, at: assignment.createdAt };
     if (!s.approval || stableDigest({ value: s.approval }) !== stableDigest({ value: expected }))
       throw new Error("Delegated approval settings differ from imported assignment binding");
   }

@@ -146,3 +146,30 @@ test("public Linux feature cancellation retains failed job and permits explicit 
   const role = { harness: "claude", model: "same" };
   for (const override of [{ effort: null }, { contextWindowTokens: null }]) assert.throws(() => resolveFeatureApprovalSettings({ plan, input: { implementation: { ...role, ...override }, review: role, repair: role } }));
  });
+
+ test("delegated import policy reaches approvedFeature and task launch preview", { timeout: 180000 }, async t => {
+  if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
+    const { execFileSync } = await import("node:child_process");
+    const { fileURLToPath } = await import("node:url");
+    const output = execFileSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", fileURLToPath(new URL("./helpers/standard-windows-child.ps1", import.meta.url))], {
+      input: JSON.stringify({ node: process.execPath, args: ["--test", "--test-name-pattern=delegated import policy", fileURLToPath(import.meta.url)] }),
+      encoding: "utf8", windowsHide: true, timeout: 170000,
+    });
+    assert.match(output, /pass 3/);
+    return;
+  }
+  const { storeFeatureFixture } = await import("./helpers/store-feature-fixture.mjs");
+  const { Feature } = await import("../dist/feature.js");
+  const { approvedFeature } = await import("../dist/feature-state.js");
+  for (const present of [false, true]) await t.test(present ? "present policy" : "null policy", async t => {
+    const fixture = await storeFeatureFixture(t, "codex", { modelPolicy: present });
+    const binding = await fixture.component.import({ ...fixture.selection, token: fixture.preview.token });
+    assert.equal(binding.phase, "ready");
+    const feature = new Feature(fixture.code, undefined, fixture.execution);
+    const approval = approvedFeature(feature.repo.stateDir, feature.runner.plan("demo"));
+    assert.deepEqual(approval.approval.modelPolicy, binding.assignment.modelPolicy);
+    assert.equal(approval.approval.modelPolicy === null, !present);
+    const preview = feature.runner.preview("demo", ["1.1"]);
+    assert.equal(preview.tasks[0].settings.model, "test-model");
+  });
+ });
