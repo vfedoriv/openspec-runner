@@ -7,6 +7,8 @@ import { run } from "./system.js";
 import type { Assignment } from "./plan.js";
 export interface Settings {
   model: string;
+  effort?: string;
+  contextWindowTokens?: number;
   reasoningEffort?: string;
 }
 export async function sessionSettings(
@@ -63,6 +65,10 @@ export function codexArgs(
   session?: string,
   commonGitDir?: string,
 ): string[] {
+  if (settings.contextWindowTokens !== undefined &&
+      (!Number.isSafeInteger(settings.contextWindowTokens) || settings.contextWindowTokens <= 0))
+    throw new Error("Codex contextWindowTokens must be a positive safe integer");
+  const effort = settings.effort ?? settings.reasoningEffort;
   return [
     ...(session ? ["resume", session] : []),
     "-C",
@@ -70,11 +76,14 @@ export function codexArgs(
     ...(commonGitDir ? ["--add-dir", commonGitDir] : []),
     "-m",
     settings.model,
-    ...(settings.reasoningEffort
+    ...(effort
       ? [
           "-c",
-          `model_reasoning_effort=${JSON.stringify(settings.reasoningEffort)}`,
+          `model_reasoning_effort=${JSON.stringify(effort)}`,
         ]
+      : []),
+    ...(settings.contextWindowTokens !== undefined
+      ? ["-c", `model_context_window=${settings.contextWindowTokens}`]
       : []),
   ];
 }

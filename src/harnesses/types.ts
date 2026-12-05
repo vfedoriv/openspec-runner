@@ -27,6 +27,8 @@ export interface HarnessSettings {
   requestedModel?: string;
   /** Common v2 effort name, when the harness supports one. */
   effort?: string;
+  /** Requested per-process context override; omission retains the provider default. */
+  contextWindowTokens?: number;
   /** v1 compatibility spelling used by the Codex adapter. */
   reasoningEffort?: string;
   /** Adapter-owned, versioned options. Core treats this as opaque. */
@@ -51,6 +53,7 @@ export interface HarnessCapabilities {
   supported: boolean;
   reasons: string[];
   supportedEfforts?: string[];
+  contextWindow?: ContextWindowCapability;
   features: {
     supervisedExecution: boolean;
     sessionOwnership: boolean;
@@ -64,6 +67,13 @@ export interface HarnessCapabilities {
     /** CLI can deny writes while granting scoped Store context/skill reads. */
     storeReadPermissions?: boolean;
   };
+}
+
+/** Runtime override support, separate from a user-declared model capacity. */
+export interface ContextWindowCapability {
+  status: "unsupported" | "supported" | "conditional";
+  reason: string;
+  discoveredMaximumTokens?: number;
 }
 
 export interface Invocation {
@@ -122,6 +132,7 @@ export interface HarnessAdapter {
     config?: AgentConfig,
   ): HarnessSettings;
   capabilities(cwd?: string, settings?: HarnessSettings): Promise<HarnessCapabilities>;
+  validateModelSettings?(settings: HarnessSettings, capabilities: HarnessCapabilities): void;
   models(options?: { includeHidden?: boolean; discover?: boolean; cwd?: string }): Promise<ModelDiscovery>;
   initialInvocation(
     settings: HarnessSettings,

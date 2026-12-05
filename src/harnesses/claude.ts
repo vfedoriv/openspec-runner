@@ -20,6 +20,23 @@ const rulesFile = fileURLToPath(
   new URL("../../harnesses/claude/planning-rules.md", import.meta.url),
 );
 
+const contextWindow = {
+  status: "unsupported" as const,
+  reason: "Claude numeric context override is not verified for this deployment; choose an advertised extended-context model selector instead",
+};
+
+export function validateClaudeModelSettings(settings: HarnessSettings, capabilities?: HarnessCapabilities): void {
+  if (settings.effort !== undefined &&
+      (!settings.effort.trim() || /[\x00-\x1f\x7f]/.test(settings.effort) || capabilities &&
+       (!capabilities.features.effort || capabilities.supportedEfforts && !capabilities.supportedEfforts.includes(settings.effort))))
+    throw new Error(`Unsupported Claude effort: ${settings.effort}`);
+  if (settings.contextWindowTokens !== undefined) {
+    if (!Number.isSafeInteger(settings.contextWindowTokens) || settings.contextWindowTokens <= 0)
+      throw new Error("Claude contextWindowTokens must be a positive safe integer");
+    throw new Error(contextWindow.reason);
+  }
+}
+
 function identifier(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && !/[\0\r\n]/.test(value);
 }
@@ -80,6 +97,7 @@ function commonArgs(
   resume: boolean,
   store?: StoreInvocationScope,
 ): string[] {
+  validateClaudeModelSettings(settings);
   const options = settings.options ?? {};
   const args = [
     "-p",
@@ -136,7 +154,7 @@ export function claudeInvocation(
     args: claudeArgs(settings, cwd, commonGitDir, session, false, store),
     cwd,
     stdin: prompt,
-    env: { OPENSPEC_RUNNER_SESSION: session },
+    env: { OPENSPEC_RUNNER_SESSION: session, ...(settings.effort ? { CLAUDE_CODE_EFFORT_LEVEL: settings.effort } : {}) },
   };
 }
 
@@ -153,7 +171,7 @@ export function claudeResumeInvocation(
     executable: "claude",
     args: claudeArgs(settings, cwd, commonGitDir, session, true, store),
     cwd,
-    env: { OPENSPEC_RUNNER_SESSION: session },
+    env: { OPENSPEC_RUNNER_SESSION: session, ...(settings.effort ? { CLAUDE_CODE_EFFORT_LEVEL: settings.effort } : {}) },
   };
 }
 
@@ -172,6 +190,7 @@ export async function claudeCapabilities(cwd = process.cwd()): Promise<HarnessCa
       : [...effortLine.matchAll(/"([a-z]+)"/g)].map((match) => match[1]);
     return {
       harness: "claude",
+      contextWindow,
       installed: true,
       version,
       supported: missing.length === 0,
@@ -191,6 +210,7 @@ export async function claudeCapabilities(cwd = process.cwd()): Promise<HarnessCa
   } catch (error: any) {
     return {
       harness: "claude",
+      contextWindow,
       installed: false,
       supported: false,
       reasons: [error.message],
@@ -271,6 +291,7 @@ export const claudeHarness: HarnessAdapter = {
   displayName: "Claude Code",
   planningRulesPath: rulesFile,
   resolveSettings: resolveClaudeSettings,
+  validateModelSettings: validateClaudeModelSettings,
   capabilities: claudeCapabilities,
   models: claudeModels,
   initialInvocation: claudeInvocation,
