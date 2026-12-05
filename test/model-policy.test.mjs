@@ -33,3 +33,29 @@ test("canonical source distinguishes absence and rejects malformed UTF8, oversiz
  assert.throws(() => readModelPolicy(root));
  } finally { rmSync(root,{recursive:true,force:true}); }
 });
+
+test("canonical source bounds bytes read when the file grows after descriptor stat", async () => {
+  const { default: fs } = await import("node:fs");
+  const { syncBuiltinESMExports } = await import("node:module");
+  const root = mkdtempSync(join(tmpdir(), "policy-growth-"));
+  const original = { fstatSync: fs.fstatSync, readSync: fs.readSync };
+  let bytesRead = 0, grew = false;
+  try {
+    mkdirSync(join(root, "openspec"));
+    const path = join(root, "openspec", "model-policy.yaml");
+    writeFileSync(path, "version: 1");
+    fs.fstatSync = (...args) => {
+      const stat = original.fstatSync(...args);
+      if (!grew) { grew = true; fs.truncateSync(path, 4 * 1024 * 1024); }
+      return stat;
+    };
+    fs.readSync = (...args) => { const count = original.readSync(...args); bytesRead += count; return count; };
+    syncBuiltinESMExports();
+    assert.throws(() => readModelPolicy(root), /exceeds 1 MiB/);
+    assert.equal(grew, true);
+    assert.ok(bytesRead > 0 && bytesRead <= 1024 * 1024 + 1, `read ${bytesRead} bytes after concurrent growth`);
+  } finally {
+    Object.assign(fs, original); syncBuiltinESMExports();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

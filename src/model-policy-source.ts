@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { modelPolicyDigest, parseModelPolicy } from "./model-policy.js";
 import type { ModelPolicySource } from "./model-policy-types.js";
@@ -17,8 +17,15 @@ export function readModelPolicy(projectRoot: string): ModelPolicySource {
   try {
     const current = fstatSync(fd);
     if (current.dev !== stat.dev || current.ino !== stat.ino || !current.isFile() || current.nlink !== 1 || current.size > 1024 * 1024) throw new Error("Model policy changed while reading");
-    const bytes = readFileSync(fd);
-    if (bytes.length > 1024 * 1024) throw new Error("Model policy exceeds 1 MiB");
+    const buffer = Buffer.alloc(1024 * 1024 + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const count = readSync(fd, buffer, length, buffer.length - length, null);
+      if (count === 0) break;
+      length += count;
+    }
+    if (length > 1024 * 1024) throw new Error("Model policy exceeds 1 MiB");
+    const bytes = buffer.subarray(0, length);
     const policy = parseModelPolicy(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     const after = lstatSync(path);
     if (after.isSymbolicLink() || after.dev !== current.dev || after.ino !== current.ino || realpathSync(path) !== path) throw new Error("Model policy changed while reading");
