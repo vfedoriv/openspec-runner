@@ -139,8 +139,10 @@ export function editExecutionSettings(change: string, input: unknown, confirm?: 
       const effortSource = effort === null ? "Harness default" : effort ? "Task setting"
         : !effective ? "Unresolved" : effective.effort
           ? "Approved implementation default" : "Harness default";
+      const contextWindowSource = after.contextWindowTokens === null ? "Harness default" : after.contextWindowTokens !== undefined ? "Task setting"
+        : !effective ? "Unresolved" : effective.contextWindowTokens !== undefined ? "Approved implementation default" : "Harness default";
       const validation = !effective && effort ? "Validate effort after the model resolves at launch or approval" : undefined;
-      return { task, before: plan.assignments[task], after, effective, modelSource, effortSource, validation };
+      return { task, before: plan.assignments[task], after, effective, modelSource, effortSource, contextWindowSource, validation };
     });
     const next = original.includes("\r\n") ? document.toString().replace(/\n/g, "\r\n") : document.toString();
     const diff = (agentChanged ? [`- agent: ${beforeRaw.agent ?? `inherit (${plan.agent})`}\n+ agent: ${document.get("agent") ?? `inherit (${candidate.agent})`}`] : []).concat(changes.map(({ task }) => {

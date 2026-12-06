@@ -136,7 +136,8 @@ export async function boundedChild(command, args, { cwd, timeoutMs = 25000, inte
     stdoutEmpty: stdout.length === 0, error, elapsedMs: Date.now() - start, timedOut, interrupted, readinessObserved: interrupted, overflow, processObservationSupported, ...(!processObservationSupported ? { processObservationReason: "Owned process observation unavailable or root creation identity unobserved" } : {}), observations, remainingBeforeCleanup } };
 }
 function catalogEvidence(raw, expectedHarness, expectedCwd) {
-  try { const value = JSON.parse(raw);
+  try { const envelope = JSON.parse(raw), value = envelope?.catalog;
+    if (envelope?.scope !== "current" || envelope?.harness !== expectedHarness) return undefined;
     if (!value || value.harness !== expectedHarness || value.scope !== expectedCwd || !["codex", "claude", "copilot"].includes(value.harness) || !["available", "partial", "unavailable"].includes(value.status) || typeof value.scope !== "string" || !Array.isArray(value.entries) || value.entries.length > 4096 ||
       value.fetchedAt !== undefined && (typeof value.fetchedAt !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value.fetchedAt) || !Number.isFinite(Date.parse(value.fetchedAt))) ||
       value.entries.some(row => !row || row.label !== undefined && typeof row.label !== "string" || typeof row.selector !== "string" || !row.selector.trim() || /[\x00-\x1f\x7f]/.test(row.selector) || !["discovered", "configured", "example", "saved"].includes(row.source) || row.effortSupport !== undefined && !["supported", "unsupported", "unknown"].includes(row.effortSupport) || row.efforts !== undefined && (!Array.isArray(row.efforts) || row.efforts.some(effort => typeof effort !== "string" || !/^[a-z][a-z0-9-]*$/.test(effort))))) return undefined;

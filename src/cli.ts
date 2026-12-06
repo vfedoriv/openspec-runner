@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { modelPolicyCommand, recommendModelsCommand, planningSupplementCommand, planningContextCommand } from "./model-policy-cli.js";
 import { createPolicyPreflight, evaluatePlanPolicy } from "./model-policy-enforcement.js";
 import { modelCatalog } from "./model-catalog.js";
 import { editExecutionSettings } from "./execution-settings.js";
@@ -11,7 +12,7 @@ import { readFeature } from "./feature-state.js";
 import { initExecution, loadPlan, readiness, configFrom } from "./plan.js";
 import { json, repository } from "./system.js";
 import { sessionSettings } from "./codex.js";
-import { getHarness, harnessIds, hasHarness, planningRules } from "./harnesses/registry.js";
+import { getHarness, harnessIds, hasHarness } from "./harnesses/registry.js";
 import type { HarnessSettings, HarnessCapabilities } from "./harnesses/types.js";
 import { createInterface } from "node:readline/promises";
 import { parse, stringify } from "yaml";
@@ -33,6 +34,9 @@ init --store CHECKOUT --file MANIFEST   Create configuration only in declared v2
 init-execution <change> [--dry-run] [--json]   Generate starter execution.yaml
 models [--agent ID] [--catalog] [--json]   Query the selected harness model capabilities
 execution-settings <change> --file PATCH [--dry-run | --confirm TOKEN]
+model-policy [--store PATH [--component ID]] [--file PATCH (--dry-run | --confirm TOKEN) | --change CHANGE --check] --json
+recommend-models CHANGE [--store PATH [--component ID]] --json
+planning-supplement --agent ID [scope] [--file PATCH [--create] | --pointer PATH | --remove-pointer] [--dry-run | --confirm TOKEN] --json
 store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH --dry-run | --confirm TOKEN] --json
 doctor [--agent ID] [--json]   Check project configuration and local execution tools
 planning-rules --agent ID      Show versioned model/effort planning guidance
@@ -178,6 +182,22 @@ function readSettingsInput(path: string): unknown {
 export async function main(args = process.argv.slice(2)) {
   let jsonOutput = args.includes("--json");
   try {
+    if (["model-policy", "recommend-models", "planning-supplement", "planning-rules"].includes(args[0]) || args[0] === "models" && args.includes("--catalog")) {
+      const command = args[0];
+      let interrupted: number | undefined;
+      const sigint = () => { interrupted ??= 130; }, sigterm = () => { interrupted ??= 143; };
+      if (command === "models") { process.on("SIGINT", sigint); process.on("SIGTERM", sigterm); }
+      let result: unknown;
+      try { result = await (command === "model-policy" ? modelPolicyCommand(args.slice(1), process.cwd())
+        : command === "recommend-models" ? recommendModelsCommand(args.slice(1), process.cwd())
+        : command === "planning-supplement" ? planningSupplementCommand(args.slice(1), process.cwd())
+        : planningContextCommand(command === "models" ? "catalog" : "guidance", args.slice(1), process.cwd()));
+        if (interrupted) throw Object.assign(new Error(`Model catalog interrupted${(result as any)?.catalog?.reason?.includes("Process termination is uncertain") ? "; process termination is uncertain" : ""}`), { exitCode: interrupted });
+      } finally { if (command === "models") { process.removeListener("SIGINT", sigint); process.removeListener("SIGTERM", sigterm); } }
+      console.log(JSON.stringify(result, null, 2));
+      if (command === "model-policy" && args.includes("--check") && (result as any).valid === false) process.exitCode = 1;
+      return;
+    }
     if (args[0] === "store-connections") {
       const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: { file: { type: "string" }, "dry-run": { type: "boolean" }, confirm: { type: "string" }, json: { type: "boolean" } } });
       if (positionals.length || (values.file ? !!values["dry-run"] === !!values.confirm : !!values["dry-run"] || values.confirm !== undefined)) throw new Error("Use store-connections [--file INPUT (--dry-run | --confirm TOKEN)] --json");
@@ -412,19 +432,6 @@ export async function main(args = process.argv.slice(2)) {
         throw new Error("Use execution-settings <change> --file PATCH with --dry-run or --confirm TOKEN");
       if (planningProject && v.assignment) throw new Error("Imported settings are frozen; edit Store planning inputs and obtain renewed coordinator approval");
       result = editExecutionSettings(change, readSettingsInput(v.file), v.confirm, v.store ?? process.cwd(), planningProject);
-    } else if (command === "planning-rules") {
-      if (!v.agent || v.agent === "all") throw new Error("planning-rules requires --agent HARNESS");
-      let root = planningProject ?? process.cwd();
-      try { root = planningProject ?? repository(process.cwd()).root; } catch {
-        // Bundled rules are useful while planning before a repository exists.
-      }
-      let agentConfig;
-      const configPath = resolve(root, "openspec/runner.yaml");
-      if (existsSync(configPath)) {
-        const config = configFrom(parse(readFileSync(configPath, "utf8")));
-        agentConfig = config.agents[v.agent];
-      }
-      result = planningRules(v.agent, root, agentConfig);
     }
     else {
       if (!change) throw new Error("Specify a change name");
@@ -640,8 +647,9 @@ export async function main(args = process.argv.slice(2)) {
       if (result && typeof result === "object" && "summary" in result) console.log(formatSummaryResult((result as any).summary));
     }
   } catch (e: any) {
+    const message = String(e.message).replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
     console.error(
-      jsonOutput ? JSON.stringify({ error: e.message }) : `Error: ${e.message}`,
+      jsonOutput ? JSON.stringify({ error: message, ...(e.code === "stale-preview" || /stale/i.test(message) && ["model-policy", "planning-supplement"].includes(args[0]) ? { code: "stale-preview" } : {}) }) : `Error: ${message}`,
     );
     process.exitCode = e.exitCode === 130 || e.exitCode === 143 ? e.exitCode : 1;
   }

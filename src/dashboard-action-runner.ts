@@ -35,7 +35,7 @@ function runnerPrelude(scope: FeatureSummary["executionScope"], change: string) 
 export async function readDashboardCatalog(root: string, harness: string, signal: AbortSignal, selection?: SettingsSelection) {
   const entry = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
   const output = await dashboardChild(process.execPath, [entry, "models", "--agent", harness, "--catalog", "--json", ...(selection ? ["--store", selection.storeRoot, ...(selection.componentId ? ["--component", selection.componentId] : [])] : [])], root, signal);
-  return JSON.parse(output.stdout) as Awaited<ReturnType<typeof import("./model-catalog.js").modelCatalog>>;
+  return JSON.parse(output.stdout).catalog as Awaited<ReturnType<typeof import("./model-catalog.js").modelCatalog>>;
 }
 
 export async function copyDashboardSettings(json: string, root: string, signal: AbortSignal) {
@@ -541,7 +541,7 @@ export async function runDashboardAction(options: {
     }
     const output = await dashboardChild(process.execPath, [entry, ...command], snapshot.repository.root, signal, trusted.kind === "change");
     if (trusted.id === "project:models" || trusted.id.startsWith("project:catalog:")) {
-      const catalog = JSON.parse(output.stdout) as Awaited<ReturnType<typeof import("./model-catalog.js").modelCatalog>>;
+      const catalog = JSON.parse(output.stdout).catalog as Awaited<ReturnType<typeof import("./model-catalog.js").modelCatalog>>;
       const entries = catalog.entries.map(entry => [
         entry.selector,
         entry.label && entry.label !== entry.selector ? entry.label : undefined,

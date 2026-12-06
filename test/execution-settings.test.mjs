@@ -337,6 +337,7 @@ test("Store execution accepts alternate Windows path casing including recorded m
   const preview = editExecutionSettings("demo", defaults, undefined, root);
   assert.equal(preview.changes[0].after.effort, null);
   assert.equal(preview.changes[0].after.contextWindowTokens, null);
+  assert.equal(preview.changes[0].contextWindowSource, "Harness default");
   editExecutionSettings("demo", defaults, preview.token, root);
   assert.match(readFileSync(path, "utf8"), /effort: null/);
   const inherit = { changes: [{ path: ["tasks", "1.1", "effort"], remove: true }, { path: ["tasks", "1.1", "contextWindowTokens"], remove: true }] };

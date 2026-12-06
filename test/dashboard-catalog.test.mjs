@@ -58,7 +58,7 @@ test("normalized catalogs omit hidden and malformed entries and preserve model e
   const catalog = await modelCatalog("catalog-fixture");
   assert.equal(catalog.status, "available");
   assert.deepEqual(catalog.entries, [{
-    selector: "visible", label: "Visible model", source: "discovered", provenance: ["discovered"], efforts: ["high"], defaultEffort: "high", effortSupport: "supported",
+    selector: "visible", label: "Visible model", providerLabel: "Visible model", source: "discovered", provenance: ["discovered"], efforts: ["high"], defaultEffort: "high", effortSupport: "supported",
   }]);
 });
 
@@ -119,7 +119,7 @@ for (const harness of ["codex", "claude", "copilot"]) test(`missing ${harness} e
     fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url)),
     "models", "--agent", harness, "--catalog", "--json",
   ], { cwd, env });
-  const result = JSON.parse(stdout);
+  const result = JSON.parse(stdout).catalog;
   assert.equal(result.status, "unavailable");
   assert.match(result.reason, /not found|ENOENT|catalog unavailable/i);
   assert.deepEqual(result.entries.map(row => row.selector), harness === "claude" ? ["haiku", "sonnet", "opus"] : []);
@@ -187,7 +187,7 @@ test("single Fusion-labelled selector stays opaque, ignores Copilot effort metad
   try {
     const catalog = await modelCatalog("copilot");
     assert.equal(catalog.entries.length, 1);
-    assert.deepEqual(catalog.entries[0], {selector:"opaque:auto",label:"Copilot Fusion",source:"discovered",provenance:["discovered"],efforts:undefined,defaultEffort:undefined,effortSupport:"unsupported"});
+    assert.deepEqual(catalog.entries[0], {selector:"opaque:auto",label:"Copilot Fusion",providerLabel:"Copilot Fusion",source:"discovered",provenance:["discovered"],efforts:undefined,defaultEffort:undefined,effortSupport:"unsupported"});
     assert.equal(searchCatalog(catalog.entries,"Fusion")[0].selector,"opaque:auto");
     const entries = catalogEntries(catalog,{tasks:[{harness:"copilot",assignment:{model:"stale-premium"}}]},"copilot");
     assert.deepEqual(entries.at(-1),{selector:"stale-premium",source:"saved",provenance:["saved"]});

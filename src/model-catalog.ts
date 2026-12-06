@@ -6,6 +6,7 @@ export type CatalogProvenance = "discovered" | "example" | "configured" | "saved
 export interface CatalogEntry {
   selector: string;
   label?: string;
+  providerLabel?: string;
   source: CatalogProvenance;
   provenance: CatalogProvenance[];
   hidden?: boolean;
@@ -48,7 +49,10 @@ export async function modelCatalog(harness: string, cwd = process.cwd(), configu
     const result = await adapter.models({ includeHidden, discover: true, cwd });
     const seeds = [...entries.values()]; entries.clear();
     for (const example of result.examples ?? []) add(example, "example");
-    for (const seed of seeds) entries.set(seed.selector, seed);
+    for (const seed of seeds) {
+      const previous = entries.get(seed.selector);
+      entries.set(seed.selector, { ...previous, ...seed, provenance: [...new Set([...(previous?.provenance ?? []), ...seed.provenance])] });
+    }
     for (const model of result.models ?? []) {
       if (!model || typeof model !== "object") continue;
       const row = model as Record<string, unknown>;
@@ -62,6 +66,7 @@ export async function modelCatalog(harness: string, cwd = process.cwd(), configu
         }) : undefined;
       const existing = entries.get(selector);
       add(selector, "discovered", {
+        providerLabel: typeof (row.displayName ?? row.name) === "string" ? String(row.displayName ?? row.name) : undefined,
         efforts: efforts && [...new Set(efforts)],
         effortSupport: effortDisabled || efforts?.length === 0 ? "unsupported" : efforts?.length ? "supported" : "unknown",
         label: (existing?.provenance.includes("configured") ? existing.label : undefined) ?? (typeof (row.displayName ?? row.name) === "string" ? String(row.displayName ?? row.name) : undefined),

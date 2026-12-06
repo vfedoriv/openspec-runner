@@ -1,0 +1,163 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync, execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
+import { pinStorePlan, loadSourcePlan } from "../dist/planning-source.js";
+import { stableDigest } from "../dist/coordination-state.js";
+import { expectedContextPaths } from "../dist/component-state.js";
+import { contextFingerprint } from "../dist/openspec-context.js";
+import { repository } from "../dist/system.js";
+import { storePlanningFixture, git } from "./helpers/store-planning-fixture.mjs";
+import { modelPolicyCommand, recommendModelsCommand, planningSupplementCommand, planningContextCommand } from "../dist/model-policy-cli.js";
+import { modelCatalog } from "../dist/model-catalog.js";
+import { editExecutionSettings } from "../dist/execution-settings.js";
+import { getHarness, registerHarness } from "../dist/harnesses/registry.js";
+const entry = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "policy-cli-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  execFileSync("git", ["init", "-b", "main"], { cwd: root, stdio: "ignore" });
+  mkdirSync(join(root, "openspec/changes/demo"), { recursive: true });
+  writeFileSync(join(root, "openspec/runner.yaml"), "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: a\n");
+  writeFileSync(join(root, "openspec/changes/demo/tasks.md"), "- [ ] 1.1 Example\n");
+  writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), "version: 2\ntasks:\n  1.1:\n    model: a\n    parallel: false\n");
+  execFileSync("git", ["add", "."], { cwd: root });
+  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-m", "Plan"], { cwd: root, stdio: "ignore" });
+  return { root, path: join(root, "openspec/model-policy.yaml"), cli: (...args) => spawnSync(process.execPath, [entry, ...args, "--json"], { cwd: root, encoding: "utf8", timeout: 15000 }) };
+}
+test("policy read/check/recommend are read-only and unknown flags/harnesses fail", async t => {
+  const f = fixture(t);
+  const read = await modelPolicyCommand([], f.root);
+  assert.equal(read.scope, "current"); assert.equal(read.policy, null);
+  assert.equal((await modelPolicyCommand(["--change", "demo", "--check"], f.root)).valid, true);
+  const advice = await recommendModelsCommand(["demo"], f.root);
+  assert.equal(advice.tasks[0].requested.model, "a"); assert.equal(advice.tasks[0].verification, "unverified");
+  assert.equal(advice.roles.length, 3); assert.equal(advice.planning.controlsCurrentSession, false);
+  assert.equal(existsSync(f.path), false); assert.equal(existsSync(join(f.root, ".openspec-runner")), false);
+  await assert.rejects(modelPolicyCommand(["--unknown"], f.root), /Unknown option/);
+  await assert.rejects(planningContextCommand("guidance", ["--agent", "unknown"], f.root), /Unknown harness/);
+  assert.equal(f.cli("model-policy").status, 0); assert.equal(f.cli("recommend-models", "demo").status, 0);
+});
+test("policy preview/confirm and typed recommendations expose rule/profile diagnostics", async t => {
+  const f = fixture(t), input = join(f.root, "patch.json");
+  writeFileSync(input, JSON.stringify({ changes: [{ path: ["harnesses", "codex"], value: {
+    profiles: [{ id: "routine", model: "a" }], taskTypes: [{ id: "hard" }],
+    rules: [{ id: "typed", role: "implementation", taskType: "hard", allowedProfiles: ["routine"], recommendedProfile: "routine" }],
+    defaults: { planning: "routine", review: "routine" },
+  } }] }));
+  const before = readFileSync(join(f.root, "openspec/changes/demo/execution.yaml"), "utf8");
+  const preview = await modelPolicyCommand(["--file", input, "--dry-run"], f.root);
+  assert.equal(preview.applied, false); assert.equal(existsSync(f.path), false);
+  assert.equal((await modelPolicyCommand(["--file", input, "--confirm", preview.token], f.root)).applied, true);
+  await assert.rejects(modelPolicyCommand(["--file", input, "--confirm", preview.token], f.root), /stale/);
+  const advice = await recommendModelsCommand(["demo"], f.root);
+  assert.ok(advice.tasks[0].diagnostics.some(d => d.code === "missing-task-type"));
+  assert.equal(advice.planning.recommendation.profileId, "routine");
+  assert.equal(advice.planning.recommendation.source, "default:planning");
+  assert.equal(readFileSync(join(f.root, "openspec/changes/demo/execution.yaml"), "utf8"), before);
+  const checked = f.cli("model-policy", "--change", "demo", "--check");
+  assert.equal(checked.status, 1); assert.equal(JSON.parse(checked.stdout).valid, false);
+});
+test("malformed policy returns stable check diagnostics and blocks validate/direct edits", async t => {
+  const f = fixture(t); writeFileSync(f.path, "version: [\n");
+  const checked = f.cli("model-policy", "--change", "demo", "--check");
+  assert.equal(checked.status, 1); assert.equal(JSON.parse(checked.stdout).diagnostics[0].code, "invalid-policy");
+  assert.equal((await recommendModelsCommand(["demo"], f.root)).diagnostics[0].code, "invalid-policy");
+  assert.equal(f.cli("validate", "demo").status, 1);
+  const input = join(f.root, "patch.json"); writeFileSync(input, JSON.stringify({ changes: [{ path: ["tasks", "1.1", "model"], value: "b" }] }));
+  assert.equal(f.cli("execution-settings", "demo", "--file", input, "--dry-run").status, 1);
+});
+test("guidance creation and pointer activation are separate reviewed saves", async t => {
+  const f = fixture(t), input = join(f.root, "content.json"); writeFileSync(input, JSON.stringify({ content: "Project advice" }));
+  const args = ["--agent", "codex", "--create", "--file", input];
+  const preview = await planningSupplementCommand([...args, "--dry-run"], f.root);
+  await planningSupplementCommand([...args, "--confirm", preview.token], f.root);
+  assert.doesNotMatch(readFileSync(join(f.root, "openspec/runner.yaml"), "utf8"), /planningRules/);
+  const pointerArgs = ["--agent", "codex", "--pointer", "openspec/planning-rules/codex.md"];
+  const pointer = await planningSupplementCommand([...pointerArgs, "--dry-run"], f.root);
+  await planningSupplementCommand([...pointerArgs, "--confirm", pointer.token], f.root);
+  const guidance = await planningContextCommand("guidance", ["--agent", "codex"], f.root);
+  assert.equal(guidance.guidance.documents[1].content, "Project advice"); assert.equal(guidance.policy, null);
+  await assert.rejects(planningSupplementCommand([...pointerArgs, "--remove-pointer", "--dry-run"], f.root), /Use planning-supplement/);
+});
+test("catalog keeps all overlapping provenance and separate policy/provider labels", async () => {
+  registerHarness({ ...getHarness("codex"), id: "overlap-cli", models: async () => ({ status: "available", examples: ["a"], exhaustive: false,
+    models: [{ id: "a", displayName: "Provider label" }] }) });
+  const catalog = await modelCatalog("overlap-cli", process.cwd(), "a", false, { models: [{ selector: "a", label: "Policy label", allowDefaultEffort: true }], savedSelectors: ["a"] });
+  assert.deepEqual(new Set(catalog.entries[0].provenance), new Set(["example", "configured", "saved", "discovered"]));
+  assert.equal(catalog.entries[0].label, "Policy label"); assert.equal(catalog.entries[0].providerLabel, "Provider label");
+});
+test("explicit pinned inspection retains assignment tuples/policy/baselines after live Store drift", async t => {
+  const f = storePlanningFixture(t);
+  git(f.code, "config", "openspec-runner.repository", "api");
+  f.write("components/api/openspec/model-policy.yaml", "version: 1\nharnesses:\n  codex:\n    access: {deny: [future]}\n");
+  git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Pinned policy");
+  const source = pinStorePlan({ ...f.input(), revision: git(f.storeRoot, "rev-parse", "HEAD") });
+  const plan = loadSourcePlan(source), base = git(f.code, "rev-parse", "HEAD");
+  const files = [{ path: "openspec/changes/shared/tasks.md", content: "- [ ] 1.1 Deliver\n" }];
+  const contract = { version: 1, repository: "contracts", revision: source.revision, change: "shared", files, fingerprint: contextFingerprint({ files }) };
+  const role = { harness: "codex", model: "approved", effort: "high" };
+  const assignment = { version: 2, kind: "assignment", id: "assigned", featureId: "product", operationId: "assigned", createdAt: new Date().toISOString(),
+    approvalId: "approval", componentId: "api", owner: "owner", repository: "api", change: "demo", base, planningSource: source,
+    planFingerprint: plan.fingerprint, modelPolicy: plan.modelPolicy, contract, dependencies: [],
+    satisfiedTasks: [{ task: "1.1", assignmentId: "old", submissionId: "receipt", acceptanceId: "accept", commit: base }],
+    settings: { implementation: role, review: role, repair: role, tasks: { "1.1": role }, maxFixRounds: 2, verifyIntegration: [] } };
+  const owner = createHash("sha256").update(JSON.stringify(["product", "api", repository(f.code).common])).digest("hex");
+  const runtime = join(f.storeRoot, ".openspec-runner", owner, "runtime");
+  const resources = { terminal: "manual", worktrees: "git", worktreeRoot: join(f.storeRoot, ".openspec-runner", owner, "worktrees") };
+  const binding = { version: 1, phase: "ready", repository: "api", change: "demo", assignmentId: "assigned", featureId: "product",
+    historyRevision: source.revision, assignment, resources, contextPaths: expectedContextPaths({ stateDir: runtime, assignment }),
+    token: stableDigest({ value: { assignment, historyRevision: source.revision, resources } }) };
+  mkdirSync(join(runtime, "components"), { recursive: true }); writeFileSync(join(runtime, "components/demo.json"), JSON.stringify(binding));
+  f.write("components/api/openspec/model-policy.yaml", "version: 1\nharnesses:\n  codex:\n    access: {deny: [approved]}\n");
+  f.write("components/api/guidance.md", "Unapproved live advice");
+  const scope = ["--store", f.storeRoot, "--feature", "product", "--component", "api", "--assignment", "assigned"];
+  const read = await modelPolicyCommand([...scope, "--change", "demo"], f.code);
+  assert.equal(read.scope, "pinned"); assert.deepEqual(read.policy.harnesses.codex.access.deny, ["future"]);
+  const advice = await recommendModelsCommand(["demo", ...scope], f.code);
+  assert.equal(advice.tasks[0].requested.model, "approved"); assert.equal(advice.tasks[0].satisfied, true);
+  const guidance = await planningContextCommand("guidance", [...scope, "--change", "demo", "--agent", "codex"], f.code);
+  assert.equal(guidance.guidance.documents[1].content, "\ufeffRules\r\n"); assert.equal(guidance.guidance.documents[1].scope, "pinned");
+  await assert.rejects(modelPolicyCommand([...scope, "--file", "patch.json", "--dry-run"], f.code), /Pinned inspection|inspect-only/);
+  await assert.rejects(modelPolicyCommand([...scope, "--change", "demo", "--assignment", "wrong"], f.code), /identity changed/);
+});
+test("Store shared/component policy reads remain independent and explicit", async t => {
+  const f = fixture(t); mkdirSync(join(f.root, ".openspec-store")); writeFileSync(join(f.root, ".openspec-store/store.yaml"), "id: team\n");
+  mkdirSync(join(f.root, "components/api/openspec"), { recursive: true });
+  writeFileSync(join(f.root, "components/api/openspec/runner.yaml"), readFileSync(join(f.root, "openspec/runner.yaml")));
+  writeFileSync(join(f.root, "components/api/openspec/model-policy.yaml"), "version: 1\nharnesses:\n  codex:\n    access: {deny: [component-only]}\n");
+  assert.equal((await modelPolicyCommand(["--store", f.root], f.root)).policy, null);
+  const component = await modelPolicyCommand(["--store", f.root, "--component", "api"], f.root);
+  assert.deepEqual(component.policy.harnesses.codex.access.deny, ["component-only"]);
+  assert.equal(component.selection.componentId, "api");
+});
+test("normalized catalog retains policy-only selectors and capability unknowns without granting proof", async t => {
+  const f = fixture(t), adapter = getHarness("codex"), originalModels = adapter.models, originalCapabilities = adapter.capabilities;
+  adapter.models = async () => ({ status: "unavailable", models: [], reason: "Offline" });
+  adapter.capabilities = async () => ({ supported: false, reasons: ["Offline"], features: { effort: true } });
+  t.after(() => { adapter.models = originalModels; adapter.capabilities = originalCapabilities; });
+  writeFileSync(f.path, JSON.stringify({ version: 1, harnesses: { codex: { access: { deny: ["denied-only"] }, profiles: [{ id: "profile", model: "profile-only" }] } } }));
+  const result = await planningContextCommand("catalog", ["--agent", "codex", "--change", "demo"], f.root);
+  assert.equal(result.capabilities.contextWindow.status, "unknown");
+  for (const selector of ["denied-only", "profile-only"]) {
+    const row = result.catalog.entries.find(row => row.selector === selector);
+    assert.ok(row.provenance.includes("configured")); assert.equal(row.provenance.includes("discovered"), false);
+  }
+});
+test("complete profile patches explicitly clear effort/context and CLI dry-run preserves source", async t => {
+  const f = fixture(t), execution = join(f.root, "openspec/changes/demo/execution.yaml");
+  writeFileSync(execution, "version: 2\ntasks:\n  1.1:\n    model: a\n    effort: high\n    contextWindowTokens: 100\n    parallel: false\n");
+  const before = readFileSync(execution, "utf8");
+  const patch = { changes: [{ path: ["tasks", "1.1", "model"], value: "a" },
+    { path: ["tasks", "1.1", "effort"], value: null }, { path: ["tasks", "1.1", "contextWindowTokens"], value: null }] };
+  const preview = editExecutionSettings("demo", patch, undefined, f.root);
+  assert.equal(preview.changes[0].effective.effort, undefined); assert.equal(preview.changes[0].effective.contextWindowTokens, undefined);
+  assert.equal(preview.changes[0].contextWindowSource, "Harness default");
+  const input = join(f.root, "patch.json"); writeFileSync(input, JSON.stringify(patch));
+  assert.equal(f.cli("execution-settings", "demo", "--file", input, "--dry-run").status, 0);
+  assert.equal(readFileSync(execution, "utf8"), before);
+});
