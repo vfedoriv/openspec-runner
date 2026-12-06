@@ -1,7 +1,8 @@
 import { planningTarget, planningSource, planningDigest, publishPlanningSettings, observePlanningSettings } from "./planning-settings-guards.js";
 import { runnerSettingsPatch } from "./settings-document.js";
 import { discoverStoreSettings, editStoreSettings } from "./store-settings.js";
-import { safeContextPath } from "./openspec-context.js";
+import { validatePlanningSupplementPath } from "./planning-supplement-path.js";
+import { resolve } from "node:path";
 import { configFrom } from "./plan.js";
 import { parseDocument } from "yaml";
 import type { PlanningProjectSelection, SettingsDocument, SettingsPatch, SettingsPreview } from "./settings-types.js";
@@ -10,11 +11,6 @@ function harnessFrom(harness: string): "codex" | "claude" {
   if (harness !== "codex" && harness !== "claude") throw new Error("Planning guidance editing supports Codex and Claude only");
   return harness;
 }
-function supplementPath(path: string) {
-  safeContextPath(path);
-  if (/^(?:openspec\/(?:runner\.ya?ml|model-policy\.yaml|config\.ya?ml|changes(?:\/|$)|specs(?:\/|$))|\.openspec-runner(?:\/|$)|\.openspec-store(?:\/|$)|runner(?:\/|$)|harnesses(?:\/|$)|\.agents(?:\/|$)|skills(?:\/|$)|\.git(?:\/|$))/i.test(path)) throw new Error("Planning supplement cannot alias protected configuration, artifacts, bundled rules or runtime evidence");
-  return path;
-}
 function configuredSupplement(selection: PlanningProjectSelection, harness: string) {
   const id = harnessFrom(harness), runner = planningTarget(selection, "runner", "openspec/runner.yaml");
   const bytes = planningSource(runner.path);
@@ -22,7 +18,7 @@ function configuredSupplement(selection: PlanningProjectSelection, harness: stri
   const doc = parseDocument(bytes.toString(), { uniqueKeys: true });
   if (doc.errors.length) throw doc.errors[0];
   const path = configFrom(doc.toJS()).agents[id]?.planningRules;
-  return path ? planningTarget(selection, "planning-rules", supplementPath(path)) : undefined;
+  return path ? planningTarget(selection, "planning-rules", validatePlanningSupplementPath(path, resolve(runner.path, "..", ".."))) : undefined;
 }
 export function readPlanningSupplement(input: { selection: PlanningProjectSelection; harness: string }): SettingsDocument<PlanningProjectSelection> {
   const target = configuredSupplement(input.selection, input.harness) ?? planningTarget(input.selection, "planning-rules", `openspec/planning-rules/${harnessFrom(input.harness)}.md`);
@@ -64,7 +60,8 @@ export function editPlanningRulesPointer(input: { selection: PlanningProjectSele
   const harness = harnessFrom(input.harness);
   const evidence = () => input.path === null ? null : planningSource(planningTarget(input.selection, "planning-rules", input.path).path)?.toString("base64") ?? null;
   if (input.path !== null) {
-    supplementPath(input.path);
+    const runner = planningTarget(input.selection, "runner", "openspec/runner.yaml");
+    validatePlanningSupplementPath(input.path, resolve(runner.path, "..", ".."));
     const file = planningTarget(input.selection, "planning-rules", input.path);
     if (planningSource(file.path) === null) throw new Error("Create the supplement separately before saving its pointer");
   }

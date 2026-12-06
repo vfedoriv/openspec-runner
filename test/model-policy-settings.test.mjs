@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { git } from "./helpers/store-planning-fixture.mjs";
 import { readModelPolicySettings, editModelPolicySettings } from "../dist/model-policy-settings.js";
-import { discoverStoreSettings, editStoreSettings, readStoreSettings } from "../dist/store-settings.js";
+import { discoverStoreSettings, editStoreSettings, readStoreSettings, editUpstreamStoreSettings } from "../dist/store-settings.js";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { planningSource } from "../dist/planning-settings-guards.js";
@@ -120,4 +120,57 @@ test("new service reader bounds concurrent growth before allocating or parsing c
   syncBuiltinESMExports();
   try { assert.throws(() => planningSource(f.path), /exceed.*1 MiB/); assert.ok(grew); assert.ok(consumed <= 1024 * 1024 + 1, `read ${consumed} bytes`); }
   finally { fs.fstatSync = stat; fs.readSync = read; syncBuiltinESMExports(); }
+});
+test("ordinary public Store runner editor intrinsically binds pointer content and rejects protected paths", t => {
+  const f = fixture(t); f.initialize();
+  mkdirSync(join(f.root, "openspec/planning-rules")); const path = join(f.root, "openspec/planning-rules/codex.md"); writeFileSync(path, "Reviewed");
+  const target = discoverStoreSettings({ storeRoot: f.root }).find(item => item.kind === "runner");
+  const pointer = { changes: [{ path: ["agents", "codex", "planningRules"], value: "openspec/planning-rules/codex.md" }] };
+  const p = editStoreSettings(target, pointer); writeFileSync(path, "Unreviewed");
+  assert.throws(() => editStoreSettings(target, pointer, p.token), /stale/);
+  const p2 = editStoreSettings(target, pointer); fs.unlinkSync(path);
+  assert.throws(() => editStoreSettings(target, pointer, p2.token), /missing|separately|stale/);
+  for (const value of ["openspec/model-policy.yaml", "openspec/MODEL-POLICY.YAML", "openspec/model-policy.yaml.", "openspec /model-policy.yaml", "harnesses/codex/planning-rules.md"]) assert.throws(() => editStoreSettings(target, { changes: [{ path: ["agents", "codex", "planningRules"], value }] }), /protected|alias/);
+  assert.equal(readFileSync(target.path, "utf8").includes("planningRules"), false);
+});
+test("policy manually configured as Store guidance cannot be edited through upstream content route", async t => {
+  const f = fixture(t); f.initialize(); writeFileSync(f.path, "version: 1\nharnesses: {}\n");
+  const runner = join(f.root, "openspec/runner.yaml"), before = readFileSync(runner, "utf8");
+  for (const path of ["openspec/model-policy.yaml", "openspec/MODEL-POLICY.YAML", "openspec/model-policy.yaml."]) {
+    writeFileSync(runner, `${before}    planningRules: ${path}\n`);
+    const target = discoverStoreSettings({ storeRoot: f.root }).find(item => item.kind === "planning-rules");
+    assert.ok(target); assert.equal(target.editable, false);
+    await assert.rejects(editUpstreamStoreSettings(target, { changes: [{ path: ["content"], value: "arbitrary markdown" }] }), /protected|alias/);
+  }
+  assert.equal(readFileSync(f.path, "utf8"), "version: 1\nharnesses: {}\n");
+});
+test("actual Store policy service bounds runner reads when source grows after descriptor stat", t => {
+  const f = fixture(t); f.initialize(); const path = join(f.root, "openspec/runner.yaml"), identity = fs.statSync(path);
+  const stat = fs.fstatSync, read = fs.readSync, readFile = fs.readFileSync; let grew = false, consumed = 0, unbounded = 0;
+  fs.fstatSync = function(fd, ...args) { const value = stat.call(this, fd, ...args); if (!grew && value.ino === identity.ino && value.dev === identity.dev) { grew = true; fs.appendFileSync(path, Buffer.alloc(4 * 1024 * 1024, 32)); } return value; };
+  fs.readSync = function(...args) { const count = read.apply(this, args); consumed += count; return count; };
+  fs.readFileSync = function(file, ...args) { const value = readFile.call(this, file, ...args); if (file === path) unbounded += Buffer.byteLength(value); return value; };
+  syncBuiltinESMExports();
+  try { assert.throws(() => editModelPolicySettings({ selection: { kind: "store", storeRoot: f.root }, patch }), /1 MiB/); assert.ok(grew); assert.ok(consumed <= 1024 * 1024 + 1); assert.equal(unbounded, 0); }
+  finally { fs.fstatSync = stat; fs.readSync = read; fs.readFileSync = readFile; syncBuiltinESMExports(); }
+});
+test("actual Store policy service bounds metadata input growth through discovery", t => {
+  const f = fixture(t); f.initialize(); mkdirSync(join(f.root, ".openspec-store"));
+  const path = join(f.root, ".openspec-store/store.yaml"); writeFileSync(path, "version: 1\nid: team\n");
+  const identity = fs.statSync(path), stat = fs.fstatSync, read = fs.readSync, readFile = fs.readFileSync; let grew = false, consumed = 0, unbounded = 0;
+  fs.fstatSync = function(fd, ...args) { const value = stat.call(this, fd, ...args); if (!grew && value.ino === identity.ino && value.dev === identity.dev) { grew = true; fs.appendFileSync(path, Buffer.alloc(4 * 1024 * 1024, 32)); } return value; };
+  fs.readSync = function(...args) { const value = stat.call(this, args[0]), count = read.apply(this, args); if (value.ino === identity.ino && value.dev === identity.dev) consumed += count; return count; };
+  fs.readFileSync = function(file, ...args) { const value = readFile.call(this, file, ...args); if (file === path) unbounded += Buffer.byteLength(value); return value; };
+  syncBuiltinESMExports();
+  try { assert.throws(() => editModelPolicySettings({ selection: { kind: "store", storeRoot: f.root }, patch }), /1 MiB/); assert.ok(grew); assert.ok(consumed <= 1024 * 1024 + 1); assert.equal(unbounded, 0); }
+  finally { fs.fstatSync = stat; fs.readSync = read; fs.readFileSync = readFile; syncBuiltinESMExports(); }
+});
+test("Store pointer cannot alias policy through a redirected directory or linked file", t => {
+  const f = fixture(t); f.initialize(); writeFileSync(f.path, "version: 1\n");
+  fs.symlinkSync(join(f.root, "openspec"), join(f.root, "alias"), process.platform === "win32" ? "junction" : "dir");
+  const target = discoverStoreSettings({ storeRoot: f.root }).find(item => item.kind === "runner");
+  assert.throws(() => editStoreSettings(target, { changes: [{ path: ["agents", "codex", "planningRules"], value: "alias/model-policy.yaml" }] }), /unredirected|symlink|alias/);
+  fs.linkSync(f.path, join(f.root, "guidance.md"));
+  assert.throws(() => editStoreSettings(target, { changes: [{ path: ["agents", "codex", "planningRules"], value: "guidance.md" }] }), /ordinary/);
+  assert.equal(readFileSync(f.path, "utf8"), "version: 1\n");
 });
