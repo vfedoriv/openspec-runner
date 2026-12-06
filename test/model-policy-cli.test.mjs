@@ -29,6 +29,14 @@ function fixture(t) {
   execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-m", "Plan"], { cwd: root, stdio: "ignore" });
   return { root, path: join(root, "openspec/model-policy.yaml"), cli: (...args) => spawnSync(process.execPath, [entry, ...args, "--json"], { cwd: root, encoding: "utf8", timeout: 15000 }) };
 }
+function savedApproval(root, roles) {
+  const directory = join(repository(root).stateDir, "features"); mkdirSync(directory, { recursive: true });
+  const approval = { modelPolicy: null, satisfiedTasks: [], tasks: {}, ...roles, token: "saved-token", fingerprint: "saved-fingerprint",
+    base: "saved-base", at: "2026-12-06T00:00:00.000Z", maxFixRounds: 2, verifyIntegration: [] };
+  const path = join(directory, "demo.json");
+  writeFileSync(path, JSON.stringify({ version: 1, change: "demo", planningRoot: root, phase: "implementing", jobs: [], fixRounds: 0, approvalHistory: [], approval }));
+  return path;
+}
 test("policy read/check/recommend are read-only and unknown flags/harnesses fail", async t => {
   const f = fixture(t);
   const read = await modelPolicyCommand([], f.root);
@@ -160,4 +168,56 @@ test("complete profile patches explicitly clear effort/context and CLI dry-run p
   const input = join(f.root, "patch.json"); writeFileSync(input, JSON.stringify(patch));
   assert.equal(f.cli("execution-settings", "demo", "--file", input, "--dry-run").status, 0);
   assert.equal(readFileSync(execution, "utf8"), before);
+});
+test("actual CLI evaluates saved Feature role tuples and approved implementation inheritance without changing approval", async t => {
+  const f = fixture(t), implementation = { harness: "codex", model: "approved-implementation", effort: "high", contextWindowTokens: 300 };
+  const path = savedApproval(f.root, { implementation,
+    review: { harness: "codex", model: "blocked-review", effort: "high", contextWindowTokens: 500 },
+    repair: { harness: "codex", model: "repair-model", effort: "high", contextWindowTokens: 500 } });
+  const before = readFileSync(path, "utf8");
+  writeFileSync(join(f.root, "openspec/changes/demo/execution.yaml"), 'version: 2\ntasks:\n  "1.1": {}\n');
+  writeFileSync(f.path, JSON.stringify({ version: 1, harnesses: { codex: {
+    access: { deny: ["blocked-review"] }, profiles: [{ id: "repair", model: "repair-model", effort: "low", contextWindowTokens: 100 }],
+    rules: [{ id: "repair-rule", role: "repair", allowedProfiles: ["repair"] }],
+  } } }));
+  const checked = f.cli("model-policy", "--change", "demo", "--check");
+  assert.equal(checked.status, 1);
+  const result = JSON.parse(checked.stdout), review = result.roles.find(row => row.role === "review"), repair = result.roles.find(row => row.role === "repair");
+  assert.deepEqual(review.requested, { model: "blocked-review", effort: "high", contextWindowTokens: 500 });
+  assert.ok(review.diagnostics.some(d => d.code === "model-denied"));
+  assert.ok(repair.diagnostics.some(d => d.code === "profile-mismatch"));
+  assert.deepEqual(result.tasks[0].requested, { model: "approved-implementation", effort: "high", contextWindowTokens: 300 });
+  assert.equal(result.tasks[0].requestedSource, "feature-approval"); assert.equal(result.tasks[0].source.approvedAt, "2026-12-06T00:00:00.000Z");
+  assert.deepEqual(result.tasks[0].fieldSources, { model: "feature-approval", effort: "feature-approval", contextWindowTokens: "feature-approval" });
+  assert.deepEqual(review.fieldSources, { model: "feature-approval", effort: "feature-approval", contextWindowTokens: "feature-approval" });
+  const recommendation = f.cli("recommend-models", "demo");
+  assert.equal(recommendation.status, 0); assert.equal(JSON.parse(recommendation.stdout).valid, false);
+  assert.equal(readFileSync(path, "utf8"), before);
+});
+test("actual CLI current Store evaluation uses every matching canonical manifest and ignores code-local roles", async t => {
+  const f = storePlanningFixture(t);
+  const decoy = { harness: "codex", model: "code-local-decoy", effort: "high", contextWindowTokens: 900 };
+  savedApproval(f.code, { implementation: decoy, review: decoy, repair: decoy });
+  for (const featureId of ["first", "second"]) {
+    const role = { harness: "codex", model: `canonical-${featureId}`, effort: "low", contextWindowTokens: 100 };
+    f.write(`runner/features/${featureId}/manifest.yaml`, JSON.stringify({ version: 2, featureId, storeId: "team", sharedChange: "shared", coordinationBranch: "main",
+      components: { api: { repository: "api", change: "demo", deliveryBranch: "main", dependencies: [],
+        planning: { repository: "contracts", openspecRoot: "components/api/openspec" },
+        settings: { implementation: role, tasks: {}, review: role, repair: role, maxFixRounds: 2, verifyIntegration: [] } } },
+      taskMapping: { "1.1": [{ type: "merged", componentId: "api" }] }, verification: [], completion: { requireAllMerged: true } }));
+  }
+  f.write("components/api/openspec/model-policy.yaml", JSON.stringify({ version: 1, harnesses: { codex: { access: { deny: ["canonical-first", "code-local-decoy"] } } } }));
+  git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Canonical role references");
+  const args = [entry, "model-policy", "--store", f.storeRoot, "--component", "api", "--change", "demo", "--check", "--json"];
+  const checked = spawnSync(process.execPath, args, { cwd: f.code, encoding: "utf8", timeout: 15000 });
+  assert.equal(checked.status, 1, checked.stderr); const result = JSON.parse(checked.stdout);
+  assert.equal(result.roles.length, 6); assert.equal(result.tasks.length, 2);
+  assert.deepEqual(new Set(result.roles.map(role => role.source.featureId)), new Set(["first", "second"]));
+  for (const role of result.roles) {
+    assert.equal(role.source.kind, "coordination-manifest"); assert.equal(role.requested.model, `canonical-${role.source.featureId}`);
+    assert.equal(role.fieldSources.contextWindowTokens, "coordination-manifest");
+    assert.equal(role.allowed, role.source.featureId === "second");
+  }
+  assert.equal(result.roles.some(role => role.requested.model === "code-local-decoy"), false);
+  assert.ok(result.diagnostics.every(d => d.source.featureId === "first"));
 });

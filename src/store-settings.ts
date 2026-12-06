@@ -75,6 +75,11 @@ function manifests(root: string): FeatureManifest[] {
   return result;
 }
 
+/** Canonical branch-tip manifests, with the same authority resolution as settings discovery. */
+export function readCanonicalStoreSettingsManifests(root: string): FeatureManifest[] {
+  return manifests(storeProjectRoot(root));
+}
+
 function documentAt(target: SettingsTarget): SettingsDocument {
   const result: SettingsDocument = { target, explicit: undefined, effective: undefined, sourceDigest: "", errors: [] };
   try {
