@@ -779,6 +779,48 @@ machine-map forms are available in their explicit scopes. Identity/membership
 changes remain inspect-only; use their separate migration workflows.
 Stale settings inventory disables editing until fresh observations arrive.
 
+### Planning & Models
+
+Open the top-level **Planning** tab, Project actions → **Planning & Models**, or
+press `p` in the Store scope picker. A Store policy row opens this same page with
+its shared/component project selected. No change, task or Store is required.
+Choose the project and Codex/Claude with Enter or `s`/`h`; `1`–`5` open Rules,
+Models, Access, Profiles & mappings, and Task & role assignments. Arrow keys
+visit every field; `g` returns to the top. Long fields and evidence wrap and scroll.
+
+Enter edits a typed value, arrows choose known values, and manual model selectors
+remain available offline. List and guidance editors use one item per line and
+Ctrl+S to stage; Ctrl+U clears the editor. Typing never triggers page shortcuts.
+Named collection rows have explicit add/delete actions and editable selector/ID
+fields. Rename/delete never repairs references automatically; repair referencing
+profile IDs, task types and rules in the draft before previewing. Declared capacity
+is metadata; runtime context overrides and observed attempt context are separate.
+Blocked catalog entries remain inspectable and cannot be selected for execution.
+
+Policy previews save one file with the exact reviewed token. Guidance Create
+saves retained content only; Activate previews/saves the runner pointer separately.
+Restore bundled guidance removes that pointer and retains the content file.
+Refresh rereads persisted values and keeps drafts separated by project/harness,
+with task drafts also separated by change and canonical role source. A stale
+save retains its draft and requires a fresh preview. Approved snapshots, satisfied
+tasks and active work are inspect-only.
+
+Select a discovered change to classify/filter unfinished tasks, select tasks and
+apply complete profile tuples. An omitted profile effort/context explicitly clears
+the task override to the harness default. Individual fields accept `:default` for
+effort/context and `:inherit` to remove an override. Implementation harness is
+change-wide; review and repair harnesses are independent. Explain selection shows
+the requested/effective tuple, sources, rules, diagnostics and alternate profiles;
+Check policy inspects affected tasks and roles with canonical Feature context.
+Planning-session recommendations are advice only.
+
+Local Feature role choices are unsaved drafts until the distinct **Review plan
+approval separately** action invokes the existing disclosed approval flow.
+An unmanaged local change explains the managed Feature setup requirement.
+Canonical Store role choices instead preview/save the selected Feature manifest;
+commit/reapproval remains separate. Saving policy, guidance or task settings never
+approves or launches work. Existing attempts and imported assignments retain pins.
+
 ### Manual terminal checklist
 
 Automated Ink tests use synthetic streams. Before relying on a new terminal or

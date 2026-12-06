@@ -2,6 +2,15 @@ import type { readDashboardCatalog } from "./dashboard-action-runner.js";
 import type { DashboardSnapshot } from "./dashboard-types.js";
 import type { CatalogEntry } from "./model-catalog.js";
 import type { SettingsSelection } from "./settings-types.js";
+import type { ModelPolicy } from "./model-policy-types.js";
+
+export function planningCatalogKey(root: string, harness: string, selection: unknown, digest: string, source: unknown = "current"): string {
+  return JSON.stringify([root, harness, selection, digest, source]);
+}
+export function catalogSelectorAllowed(catalog: { policy?: ModelPolicy | null; harness: string } | undefined, selector: string): boolean {
+  const policy = catalog?.policy?.harnesses[catalog.harness as "codex" | "claude"]?.access;
+  return !policy?.deny.includes(selector) && (policy?.mode !== "allowlist" || policy.allow.includes(selector));
+}
 
 export function settingsCatalogKey(root: string, harness: string, selection: SettingsSelection): string {
   return JSON.stringify([root, harness, selection.storeRoot, selection.componentId ?? null]);

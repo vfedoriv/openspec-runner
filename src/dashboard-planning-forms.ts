@@ -1,0 +1,46 @@
+import type { HarnessModelPolicy, ModelProfile, ModelPolicy } from "./model-policy-types.js";
+import type { SettingsField } from "./dashboard-settings.js";
+import type { SettingsPatch } from "./settings-types.js";
+import { evaluateModelPolicy } from "./model-policy.js";
+
+export const planningSections = ["Rules", "Models", "Access", "Profiles & mappings", "Task & role assignments"] as const;
+export type PlanningSection = typeof planningSections[number];
+export const emptyPlanningHarness = (): HarnessModelPolicy => ({ access: { mode: "open", allow: [], deny: [] }, models: [], profiles: [], taskTypes: [], defaults: {}, rules: [] });
+export function planningHarnessForForms(raw: any): HarnessModelPolicy {
+  const empty = emptyPlanningHarness();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return empty;
+  const rows = (name: string) => Array.isArray(raw[name]) ? raw[name].filter((row: unknown) => !!row && typeof row === "object" && !Array.isArray(row)) : [];
+  return { ...empty, ...raw, models: rows("models"), profiles: rows("profiles"), taskTypes: rows("taskTypes"), rules: rows("rules"), defaults: raw.defaults && typeof raw.defaults === "object" && !Array.isArray(raw.defaults) ? raw.defaults : {}, access: { ...empty.access, ...raw.access, allow: Array.isArray(raw.access?.allow) ? raw.access.allow : [], deny: Array.isArray(raw.access?.deny) ? raw.access.deny : [] } };
+}
+export function planningPolicyFields(policy: HarnessModelPolicy, section: PlanningSection): SettingsField[] {
+  const field = (label: string, path: string[], type: SettingsField["type"] = "text", choices?: string[]): SettingsField => ({ label, path, type, choices });
+  if (section === "Access") return [field("Access mode", ["access", "mode"], "enum", ["open", "allowlist"]), field("Allow exact selectors (one per line; empty allows none in allowlist mode)", ["access", "allow"], "list"), field("Deny exact selectors (deny wins)", ["access", "deny"], "list")];
+  if (section === "Models") return policy.models.flatMap((model, i) => [
+    field(`${model.selector} · selector (rename does not rewrite references)`, ["models", String(i), "selector"], "model"),
+    field(`${model.selector} · label`, ["models", String(i), "label"]),
+    field(`${model.selector} · declared capacity (metadata only)`, ["models", String(i), "declaredContextWindowTokens"], "integer"),
+    field(`${model.selector} · allowed runtime efforts`, ["models", String(i), "allowedEfforts"], "list"),
+    field(`${model.selector} · allow harness default effort`, ["models", String(i), "allowDefaultEffort"], "boolean"),
+  ]);
+  if (section !== "Profiles & mappings") return [];
+  return [
+    ...policy.profiles.flatMap((profile, i) => [field(`${profile.id} · profile ID`, ["profiles", String(i), "id"]), field(`${profile.id} · label`, ["profiles", String(i), "label"]), field(`${profile.id} · model`, ["profiles", String(i), "model"], "model"), field(`${profile.id} · effort (blank = harness default)`, ["profiles", String(i), "effort"], "effort"), field(`${profile.id} · runtime context override (blank = harness default)`, ["profiles", String(i), "contextWindowTokens"], "integer")]),
+    ...policy.taskTypes.flatMap((type, i) => [field(`${type.id} · task type ID`, ["taskTypes", String(i), "id"]), field(`${type.id} · label`, ["taskTypes", String(i), "label"])]),
+    ...["implementation", "review", "repair", "planning"].map(role => field(`${role} · default profile`, ["defaults", role], "enum", ["", ...policy.profiles.map(p => p.id)])),
+    ...policy.rules.flatMap((rule, i) => [field(`${rule.id} · rule ID`, ["rules", String(i), "id"]), field(`${rule.id} · role`, ["rules", String(i), "role"], "enum", ["implementation", "review", "repair", "planning"]), field(`${rule.id} · task type`, ["rules", String(i), "taskType"], "enum", ["", ...policy.taskTypes.map(t => t.id)]), field(`${rule.id} · allowed profile IDs`, ["rules", String(i), "allowedProfiles"], "list"), field(`${rule.id} · recommendation`, ["rules", String(i), "recommendedProfile"], "enum", ["", ...policy.profiles.map(p => p.id)]), field(`${rule.id} · reason`, ["rules", String(i), "reason"])]),
+  ];
+}
+export function planningProfilePatch(ids: string[], profile: ModelProfile): SettingsPatch {
+  return { changes: ids.flatMap(id => (["model", "effort", "contextWindowTokens"] as const).map(field => ({ path: ["tasks", id, field], value: profile[field] ?? null }))) };
+}
+export function planningChoiceAllowed(policy: ModelPolicy | null | undefined, harness: "codex" | "claude", model: string): boolean {
+  // Access must be checked independently of default effort/profile requirements.
+  const access = policy?.harnesses[harness]?.access;
+  return !access?.deny.includes(model) && (access?.mode !== "allowlist" || access.allow.includes(model));
+}
+export function planningExplain(policy: ModelPolicy | undefined, harness: "codex" | "claude", role: "implementation" | "review" | "repair", choice: { model: string; effort?: string; contextWindowTokens?: number }, taskType?: string, subject: "task" | "role" = role === "implementation" ? "task" : "role") {
+  return evaluateModelPolicy({ policy, harness, role, subject, taskType, choice });
+}
+export function planningDecisionKey(selection: unknown, harness: string, digest: string, source: unknown, subject: string): string {
+  return JSON.stringify([selection, harness, digest, source, subject]);
+}

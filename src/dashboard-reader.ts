@@ -44,6 +44,7 @@ export function collectDashboard(options: DashboardOptions): DashboardSnapshot {
   const runner = new Runner(options.cwd, undefined, options.execution), repo = runner.repo, collectedAt = new Date().toISOString();
   const snapshot: DashboardSnapshot = {
     version: 1, collectedAt, repository: { ...repo, currentWorktree: repo.root },
+    planningProjects: [{ kind: "local", root: repo.root }],
     ...(options.execution?.store ? { executionSelection: { store: options.execution.store.storeRoot, feature: options.execution.store.featureId, component: options.execution.store.componentId, assignment: options.execution.store.assignmentId, change: options.execution.planningSource.change } } : {}),
     ...(options.store && options.map ? { storeContext: { store: resolve(options.store), map: resolve(options.map) } } : {}),
     features: [], tasks: [], sessions: [], assignments: [], attention: [], errors: [], sources: {},
@@ -53,6 +54,10 @@ export function collectDashboard(options: DashboardOptions): DashboardSnapshot {
     snapshot.sources.settings = { collectedAt, stale: false };
     try {
       const targets = discoverStoreSettings({ storeRoot: settingsRoot, ...(options.map ? { mapPath: options.map } : {}) });
+      for (const target of targets) {
+        const selection = { kind: "store" as const, storeRoot: target.selection.storeRoot, ...(target.selection.componentId ? { componentId: target.selection.componentId } : {}) };
+        if (!snapshot.planningProjects!.some(p => JSON.stringify(p) === JSON.stringify(selection))) snapshot.planningProjects!.push(selection);
+      }
       snapshot.settings = { targets, errors: targets.filter(target => target.kind === "runner" && !target.editable).map(target => `${target.path}: ${target.reason}`), stale: false };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -139,7 +144,7 @@ export function collectDashboard(options: DashboardOptions): DashboardSnapshot {
         else if (attempts.length) reasons.push(`Existing attempt is ${attempts.at(-1)!.phase}; select explicit retry when eligible`);
         for (const dependency of assignment?.dependsOn ?? []) if (!(state ? runner.satisfied(state, dependency) : tasks.find(t => t.id === dependency)?.completed)) reasons.push(`Dependency ${dependency} is not integrated or satisfied`);
         const authoritative = status && "tasks" in status ? status.tasks?.find(t => t.id === task.id)?.ready : false;
-        return { id: `${source}:task:${task.id}`, featureId: source, harness: plan?.agent, task, assignment, ready: !!authoritative && !reasons.length, reasons, attempts };
+        return { id: `${source}:task:${task.id}`, featureId: source, harness: plan?.agent, task, assignment, satisfied, ready: !!authoritative && !reasons.length, reasons, attempts };
       });
       const sessions = [...(state?.attempts ?? []), ...(feature?.jobs ?? [])].map(a => session(source, a));
       for (const current of sessions) {

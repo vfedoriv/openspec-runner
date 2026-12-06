@@ -491,13 +491,13 @@ test("Settings managed roles navigation uses the explicitly opened feature inste
   assert.match(output, /Beta-approved/); assert.doesNotMatch(output, /Alpha-approved|collision-model/);
 });
 
-test("Store is the sixth dashboard view without assignment rows", async () => {
+test("Planning and Store are top-level dashboard views without assignment rows", async () => {
   const { dashboardViews, selectDashboardRows } = await import("../dist/dashboard-view.js");
-  assert.deepEqual(dashboardViews, ["Overview", "Attention", "Features", "Sessions", "Assignments", "Store"]);
+  assert.deepEqual(dashboardViews, ["Overview", "Attention", "Features", "Sessions", "Assignments", "Planning", "Store"]);
   assert.deepEqual(selectDashboardRows(snapshot, "Store", filters), []);
 });
 
-test("Store top tab cycles six views and owns idle shortcuts without a selected Store", async t => {
+test("Store top tab cycles seven views and owns idle shortcuts without a selected Store", async t => {
   const React = await import("react"), { render } = await import("ink"), { DashboardUi } = await import("../dist/dashboard-ui.js"), { PassThrough, Writable } = await import("node:stream");
   const stdin = new PassThrough(); stdin.isTTY = true; stdin.setRawMode = () => stdin;
   let output = "", quits = 0, refreshes = 0;

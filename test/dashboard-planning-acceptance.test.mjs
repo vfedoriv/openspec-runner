@@ -1,0 +1,55 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { git } from "./helpers/store-planning-fixture.mjs";
+import { planningTerminal } from "./helpers/planning-terminal.mjs";
+import { DashboardPlanningPage } from "../dist/dashboard-planning.js";
+import { runDashboardPlanning } from "../dist/dashboard-action-runner.js";
+import { readModelPolicySettings } from "../dist/model-policy-settings.js";
+import { readPlanningSupplement } from "../dist/planning-rules-settings.js";
+
+for (const [kind, harness] of [["local", "codex"], ["local", "claude"], ["shared", "codex"], ["component", "claude"]]) test(`real guarded dashboard ${kind}/${harness} policy and separate guidance saves persist and refresh`, async t => {
+  const root = mkdtempSync(join(tmpdir(), "dashboard-policy-"));
+  git(root, "init", "-b", "main"); git(root, "config", "user.name", "Test"); git(root, "config", "user.email", "test@example.test");
+  const config = "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\n  claude:\n    defaultModel: sonnet\n";
+  mkdirSync(join(root, "openspec")); writeFileSync(join(root, "openspec/runner.yaml"), config);
+  if (kind !== "local") { mkdirSync(join(root, ".openspec-store")); writeFileSync(join(root, ".openspec-store/store.yaml"), "id: team\n"); }
+  const project = kind === "component" ? join(root, "components/api") : root;
+  if (kind === "component") { mkdirSync(join(project, "openspec"), { recursive: true }); writeFileSync(join(project, "openspec/runner.yaml"), config); }
+  const selection = kind === "local" ? { kind: "local", root } : { kind: "store", storeRoot: root, ...(kind === "component" ? { componentId: "api" } : {}) };
+  const snapshot = { version: 1, collectedAt: "one", repository: { root }, planningProjects: [selection], features: [], tasks: [], sessions: [], assignments: [], sources: {}, attention: [], errors: [] };
+  const calls = [], pending = new Set(); let saves = 0; const controller = new AbortController();
+  const runPlanning = async (...args) => { calls.push(structuredClone(args[3])); const operation = runDashboardPlanning(...args); pending.add(operation); try { return await operation; } finally { pending.delete(operation); } };
+  const ui = await planningTerminal(t, DashboardPlanningPage, { snapshot, selection, signal: controller.signal, onClose() {}, onSaved() { saves++; }, runPlanning });
+  t.after(async () => { controller.abort(); await Promise.allSettled([...pending]); rmSync(root, { recursive: true, force: true }); });
+  if (harness === "claude") await ui.key("h");
+  await ui.wait(() => calls.filter(c => c.resource === "policy").length > 0 && !/loading/.test(ui.frame()));
+  await ui.key("2"); await ui.choose(/Add offline model/); await ui.key("offline-custom"); await ui.key("\r");
+  await ui.choose(/declared capacity/); await ui.key("64000"); await ui.key("\r");
+  await ui.choose(/allowed runtime efforts/); await ui.key("high\nlow"); await ui.key("\x13");
+  await ui.key("4"); await ui.choose(/Add profile/); await ui.key("routine"); await ui.key("\r");
+  await ui.choose(/routine · runtime context/); await ui.key("32000"); await ui.key("\r");
+  await ui.choose(/Add task type/); await ui.key("code"); await ui.key("\r");
+  await ui.choose(/Add mapping rule/); await ui.key("coding"); await ui.key("\r");
+  await ui.choose(/coding · task type/); await ui.key("code"); await ui.key("\r");
+  await ui.choose(/coding · recommendation/); await ui.key("routine"); await ui.key("\r");
+  await ui.key("3"); await ui.choose(/Access mode/); await ui.key("\x15"); await ui.key("allowlist"); await ui.key("\r");
+  await ui.choose(/Allow exact selectors/); await ui.key("offline-custom"); await ui.key("\x13");
+  await ui.choose(/Deny exact selectors/); await ui.key("blocked-offline"); await ui.key("\x13");
+  await ui.choose(/Preview policy draft/); await ui.wait(() => /REVIEW ONE FILE/.test(ui.frame()));
+  assert.equal(existsSync(join(project, "openspec/model-policy.yaml")), false);
+  await ui.key("\x1b"); await ui.choose(/Preview policy draft/); await ui.wait(() => /REVIEW ONE FILE/.test(ui.frame())); await ui.key("\r"); await ui.wait(() => saves === 1 && !/saving\/loading/.test(ui.frame()));
+  const policy = readModelPolicySettings(selection).effective.harnesses[harness];
+  assert.equal(policy.models[0].selector, "offline-custom"); assert.equal(policy.models[0].declaredContextWindowTokens, 64000); assert.deepEqual(policy.models[0].allowedEfforts, ["high", "low"]); assert.equal(policy.profiles[0].contextWindowTokens, 32000); assert.equal(policy.rules[0].taskType, "code");
+  await ui.key("1"); await ui.choose(/Create retained supplement/); await ui.key("Project qrgpd advice\nSecond line"); await ui.key("\x13"); await ui.wait(() => /REVIEW ONE FILE/.test(ui.frame())); await ui.key("\r"); await ui.wait(() => saves === 2 && !/saving\/loading/.test(ui.frame()));
+  assert.equal(readPlanningSupplement({ selection, harness }).effective, null);
+  await ui.choose(/Activate separately created/); await ui.key("\r"); await ui.wait(() => /REVIEW ONE FILE/.test(ui.frame())); await ui.key("\r"); await ui.wait(() => saves === 3 && !/saving\/loading/.test(ui.frame()));
+  assert.match(readPlanningSupplement({ selection, harness }).effective, /Project qrgpd advice/);
+  await ui.choose(/Edit project guidance/); await ui.key("\x15"); await ui.key("Edited project guidance"); await ui.key("\x13"); await ui.wait(() => /REVIEW ONE FILE/.test(ui.frame())); await ui.key("\r"); await ui.wait(() => saves === 4 && !/saving\/loading/.test(ui.frame()));
+  assert.equal(readPlanningSupplement({ selection, harness }).effective, "Edited project guidance");
+  await ui.key("r"); await ui.wait(() => pending.size === 0); assert.ok(calls.filter(c => c.operation === "apply").every(c => c.token && !/approve|launch/.test(c.resource)));
+  assert.equal(kind === "component" ? existsSync(join(root, "openspec/model-policy.yaml")) : false, false);
+  assert.match(readFileSync(join(project, "openspec/runner.yaml"), "utf8"), /planningRules:/);
+});

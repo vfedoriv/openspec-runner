@@ -2,7 +2,21 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, statSync, existsSync, readdirSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { spawn } from "node:child_process";
+import { planningCommand, type PlanningScope, type PlanningRequest } from "./dashboard-planning-transport.js";
 import { fileURLToPath } from "node:url";
+
+export async function runDashboardPlanning(root: string, scope: PlanningScope, harness: "codex" | "claude", request: PlanningRequest, signal: AbortSignal): Promise<any> {
+  if (request.resource === "assignments") {
+    if (request.operation && request.operation !== "read" || !request.change || scope.pinned) throw new Error("Choose a current change for assignment inspection");
+    const source = `import { readPlanningAssignments } from ${JSON.stringify(new URL("./dashboard-planning-reader.js", import.meta.url).href)}; const input=JSON.parse(process.argv[1]); console.log(JSON.stringify(readPlanningAssignments(input.selection,input.change)));`;
+    const result = await dashboardChild(process.execPath, ["--input-type=module", "-e", source, JSON.stringify({ selection: scope.selection, change: request.change })], root, signal, false, undefined, true);
+    return JSON.parse(result.stdout);
+  }
+  const command = planningCommand(scope, harness, request);
+  const entry = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
+  const result = await dashboardChild(process.execPath, [entry, ...command.argv], scope.pinned ? root : command.cwd, signal, command.mutation, command.stdin, true);
+  return JSON.parse(result.stdout);
+}
 import { actionsFor, focusReason, previewCommand, projectTarget, type DashboardAction, type PreviewInput } from "./dashboard-actions.js";
 import type { DashboardSnapshot, FeatureSummary } from "./dashboard-types.js";
 import { shellCommand } from "./system.js";
@@ -35,7 +49,8 @@ function runnerPrelude(scope: FeatureSummary["executionScope"], change: string) 
 export async function readDashboardCatalog(root: string, harness: string, signal: AbortSignal, selection?: SettingsSelection) {
   const entry = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
   const output = await dashboardChild(process.execPath, [entry, "models", "--agent", harness, "--catalog", "--json", ...(selection ? ["--store", selection.storeRoot, ...(selection.componentId ? ["--component", selection.componentId] : [])] : [])], root, signal);
-  return JSON.parse(output.stdout).catalog as Awaited<ReturnType<typeof import("./model-catalog.js").modelCatalog>>;
+  const envelope = JSON.parse(output.stdout);
+  return { ...envelope.catalog, policy: envelope.policy } as Awaited<ReturnType<typeof import("./model-catalog.js").modelCatalog>> & { policy?: import("./model-policy-types.js").ModelPolicy | null };
 }
 
 export async function copyDashboardSettings(json: string, root: string, signal: AbortSignal) {
