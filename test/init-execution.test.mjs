@@ -6,10 +6,40 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import { assignmentsFrom, initExecution, tasksFrom } from "../dist/plan.js";
+import { assignmentsFrom, initExecution, loadPlan, tasksFrom } from "../dist/plan.js";
 
 const bin = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
 const markdown = "- [x] 1.10 Done\r\n```\r\n- [ ] 9.9 Example\r\n```\r\n- [ ] 1.1 Next\r\n";
+
+for (const model of [undefined, "explicit-codex-model"]) {
+  test(`fresh Codex CLI init loads a starter plan with ${model ?? "session"} default`, t => {
+    const root = mkdtempSync(join(tmpdir(), "fresh-codex-init-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    assert.equal(spawnSync("git", ["init", "-q"], { cwd: root }).status, 0);
+    const cli = (...args) => {
+      const result = spawnSync(process.execPath, [bin, ...args, "--json"], { cwd: root, encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    cli("init", ...(model ? ["--default-model", model] : []));
+    const configPath = join(root, "openspec", "runner.yaml");
+    const original = readFileSync(configPath, "utf8");
+    const directory = join(root, "openspec", "changes", "demo");
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, "tasks.md"), "- [ ] 1.1 First task\n");
+    const preview = cli("init-execution", "demo", "--dry-run");
+    assert.equal(preview.created, false);
+    assert.equal(cli("init-execution", "demo").created, true);
+    assert.equal(readFileSync(join(directory, "execution.yaml"), "utf8"), preview.yaml);
+    const plan = loadPlan(root, "demo");
+    assert.equal(plan.config.version, 2);
+    assert.equal(plan.config.defaultAgent, "codex");
+    assert.equal(plan.config.agents.codex.defaultModel, model ?? "session");
+    assert.equal(plan.agent, "codex");
+    cli("init", "--default-model", "replacement-model");
+    assert.equal(readFileSync(configPath, "utf8"), original);
+  });
+}
 
 function fixture(t, config = "version: 1\n") {
   const root = mkdtempSync(join(tmpdir(), "starter-execution-"));

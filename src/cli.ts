@@ -107,7 +107,7 @@ export function init(
     const created = copilotDefault
       ? stringify({ version: 2, defaultAgent: chosen, agents: { ...(selected === "all" ? { codex: { defaultModel: "session" }, claude: { defaultModel: "sonnet", permissionMode: "dontAsk", allowedTools: [] } } : {}), [chosen]: { defaultModel } }, maxParallel: 4, worktrees: "auto", terminal: "auto", cleanup: "automatic", setup: [], verifyIntegration: [] })
       : selected === "codex"
-      ? "version: 1\ndefaultModel: session\nmaxParallel: 4\nworktrees: auto\nterminal: auto\ncleanup: automatic\nsetup: []\nverifyIntegration: []\n"
+      ? stringify({ version: 2, defaultAgent: "codex", agents: { codex: { defaultModel: defaultModel ?? "session" } }, maxParallel: 4, worktrees: "auto", terminal: "auto", cleanup: "automatic", setup: [], verifyIntegration: [] })
       : selected === "claude"
         ? "version: 2\ndefaultAgent: claude\nagents:\n  claude:\n    defaultModel: sonnet\n    permissionMode: dontAsk\n    allowedTools: []\nmaxParallel: 4\nworktrees: auto\nterminal: auto\ncleanup: automatic\nsetup: []\nverifyIntegration: []\n"
         : `version: 2\ndefaultAgent: ${defaultAgent ?? "codex"}\nagents:\n  codex:\n    defaultModel: session\n  claude:\n    defaultModel: sonnet\n    permissionMode: dontAsk\n    allowedTools: []\nmaxParallel: 4\nworktrees: auto\nterminal: auto\ncleanup: automatic\nsetup: []\nverifyIntegration: []\n`;
