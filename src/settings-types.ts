@@ -7,10 +7,11 @@ export type SettingsSelection = {
   mapPath?: string;
   agent?: string;
 };
-export type SettingsKind = "runner" | "openspec" | "planning-rules" | "execution" | "coordination" | "metadata" | "machine-map";
+export type PlanningProjectSelection = { kind: "local"; root: string } | { kind: "store"; storeRoot: string; componentId?: string };
+export type SettingsKind = "runner" | "openspec" | "planning-rules" | "model-policy" | "execution" | "coordination" | "metadata" | "machine-map";
 export type SettingsReference = { featureId: string; componentId?: string; change: string };
-export type SettingsTarget = {
-  id: string; selection: SettingsSelection; kind: SettingsKind;
+export type SettingsTarget<S = SettingsSelection> = {
+  id: string; selection: S; kind: SettingsKind;
   path: string; editable: boolean; reason?: string;
   references?: SettingsReference[];
 };
@@ -20,13 +21,13 @@ export type SettingsImpact = {
   featureId: string; componentId?: string; change: string;
   requiresCommit: boolean; requiresReapproval: boolean; blockers: string[];
 };
-export type SettingsPreview = {
-  target: SettingsTarget; token: string; diff: string;
+export type SettingsPreview<S = SettingsSelection> = {
+  target: SettingsTarget<S>; token: string; diff: string;
   changes: SettingsEdit[]; impacts: SettingsImpact[];
   nextSteps: string[]; applied: boolean;
 };
-export type SettingsDocument = {
-  target: SettingsTarget; explicit: unknown; effective: unknown;
+export type SettingsDocument<S = SettingsSelection> = {
+  target: SettingsTarget<S>; explicit: unknown; effective: unknown;
   sourceDigest: string; errors: string[];
   connection?: { store: string; map: string };
   capabilities?: { version?: string; schemas: string[]; reasons: string[]; referenceHealth?: string[] };

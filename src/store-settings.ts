@@ -21,6 +21,7 @@ import { machineMapSource, parseMachineMap, resolveMachineMap } from "./reposito
 import { observeStoreGit, observeStoreRegistration } from "./store-connections.js";
 
 import { samePath } from "./platform-paths.js";
+import { readModelPolicySettings, editModelPolicySettings } from "./model-policy-settings.js";
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const aliasKey = (value: string) => value.normalize("NFC").toLowerCase();
@@ -198,6 +199,9 @@ export function discoverStoreSettings(input: SettingsSelection): SettingsTarget[
     const scope: SettingsSelection = { ...selection, componentId: project.componentId };
     const openspec = project.componentId ? ["components", project.componentId, "openspec"] : ["openspec"];
     const runner = add("runner", unredirectedStorePath(root, ...openspec, "runner.yaml"), scope, references);
+    const policy = add("model-policy", unredirectedStorePath(root, ...openspec, "model-policy.yaml"), scope, references);
+    policy.editable = runner.editable;
+    policy.reason = runner.reason;
     const yaml = unredirectedStorePath(root, ...openspec, "config.yaml"), yml = unredirectedStorePath(root, ...openspec, "config.yml");
     add("openspec", !lstatSync(yaml, { throwIfNoEntry: false }) && lstatSync(yml, { throwIfNoEntry: false }) ? yml : yaml, scope, references);
     if (runner.editable) {
@@ -248,6 +252,10 @@ export function readStoreSettings(target: SettingsTarget): SettingsDocument {
   if (!target || typeof target.id !== "string" || typeof target.kind !== "string") throw new Error("Invalid settings target");
   const resolved = discoverStoreSettings(target.selection).find(candidate => candidate.id === target.id && candidate.kind === target.kind);
   if (!resolved) throw new Error("Settings target no longer exists in the selected Store scope");
+  if (resolved.kind === "model-policy") {
+    const document = readModelPolicySettings({ kind: "store", storeRoot: resolved.selection.storeRoot, componentId: resolved.selection.componentId });
+    return { ...document, target: resolved };
+  }
   if (resolved.kind === "coordination") {
     const result = documentAt(resolved);
     if (result.errors.length) return result;
@@ -273,7 +281,13 @@ export function readStoreSettings(target: SettingsTarget): SettingsDocument {
   return documentAt(resolved);
 }
 
-export function editStoreSettings(target: SettingsTarget, patch: SettingsPatch, confirm?: string): SettingsPreview {
+export function editStoreSettings(target: SettingsTarget, patch: SettingsPatch, confirm?: string, publicationEvidence: () => unknown = () => null): SettingsPreview {
+  if (target.kind === "model-policy") {
+    const resolved = discoverStoreSettings(target.selection).find(candidate => candidate.id === target.id && candidate.kind === "model-policy");
+    if (!resolved?.editable) throw new Error(resolved?.reason ?? "Canonical Store policy unavailable");
+    const result = editModelPolicySettings({ selection: { kind: "store", storeRoot: resolved.selection.storeRoot, componentId: resolved.selection.componentId }, patch, confirm });
+    return { ...result, target: resolved };
+  }
   if (target.kind === "metadata" || target.kind === "machine-map") return editConnectionSettings(target, patch, confirm);
   if (target.kind === "coordination") return editCoordinationSettings(target.selection, patch, confirm);
   if (target.kind === "execution") {
@@ -288,8 +302,8 @@ export function editStoreSettings(target: SettingsTarget, patch: SettingsPatch, 
     const resolved = discoverStoreSettings(target.selection).find(candidate => candidate.id === target.id && candidate.kind === target.kind);
     if (!resolved || resolved.kind !== "runner" || !resolved.editable) throw new Error(resolved?.reason ?? "Runner settings target is unavailable");
     const bytes = readFileSync(resolved.path), parsed = runnerSettingsPatch(bytes, patch);
-    const observed = observeStoreSettings(resolved, parsed.effective);
-    const token = createHash("sha256").update(JSON.stringify([resolved, bytes.toString("base64"), patch, parsed.next, observed])).digest("hex");
+    const observed = observeStoreSettings(resolved, parsed.effective), evidence = publicationEvidence();
+    const token = createHash("sha256").update(JSON.stringify([resolved, bytes.toString("base64"), patch, parsed.next, observed, evidence])).digest("hex");
     if (confirm !== undefined) {
       if (confirm !== token) throw new Error("Settings preview is stale; review again");
       if (observed.pending.length || observed.impacts.some(impact => impact.blockers.length)) throw new Error("Settings save blocked by active assignments, uncertain workers or pending operations");
@@ -297,7 +311,7 @@ export function editStoreSettings(target: SettingsTarget, patch: SettingsPatch, 
       unredirectedStorePath(resolved.selection.storeRoot, relative(resolved.selection.storeRoot, resolved.path));
       if (!readFileSync(resolved.path).equals(bytes)) throw new Error("Settings preview is stale; source bytes changed");
       const freshTarget = discoverStoreSettings(target.selection).find(candidate => candidate.id === resolved.id && candidate.kind === resolved.kind);
-      if (!freshTarget || JSON.stringify(freshTarget) !== JSON.stringify(resolved) || JSON.stringify(observeStoreSettings(freshTarget, parsed.effective)) !== JSON.stringify(observed))
+      if (!freshTarget || JSON.stringify(freshTarget) !== JSON.stringify(resolved) || JSON.stringify(observeStoreSettings(freshTarget, parsed.effective)) !== JSON.stringify(observed) || JSON.stringify(publicationEvidence()) !== JSON.stringify(evidence))
         throw new Error("Settings preview is stale; Store authority changed before publication");
       if (parsed.changes.length) replaceBytes(resolved.path, parsed.nextBytes);
     }
