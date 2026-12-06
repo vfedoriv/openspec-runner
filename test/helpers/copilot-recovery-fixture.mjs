@@ -59,9 +59,9 @@ if(process.argv.includes('--version')) { console.log('fixture'); process.exit(0)
 `);
   let a;
   if (managed) {
-    fixture.approve({ ...featureSettings, review: copilotSettings });
-    a = f.launch("demo", "review");
-  } else a = r.launch("demo", ["1.1"], copilotSettings, undefined, false, undefined, "copilot")[0];
+    (await fixture.approve({ ...featureSettings, review: copilotSettings }));
+    a = (await f.launch("demo", "review"));
+  } else a = (await r.launch("demo", ["1.1"], copilotSettings, undefined, false, undefined, "copilot"))[0];
   const saveLog = join(dir, "supervisor-saves.jsonl");
   const supervisor = spawn(process.execPath, ["--input-type=module", "-e", `
 import {Runner} from ${JSON.stringify(moduleUrl("runner"))};

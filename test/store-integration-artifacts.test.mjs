@@ -12,7 +12,7 @@ import { git } from "./helpers/store-planning-fixture.mjs";
 if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
   test("Store integration artifacts in a standard Windows child", () => {
     try { execFileSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", fileURLToPath(new URL("./helpers/standard-windows-child.ps1", import.meta.url))], {
-      input: JSON.stringify({ node: process.execPath, args: ["--test", fileURLToPath(import.meta.url)] }), encoding: "utf8", windowsHide: true, timeout: 270000,
+      input: JSON.stringify({ node: process.execPath, args: ["--test", fileURLToPath(import.meta.url)] }), encoding: "utf8", windowsHide: true, timeout: 420000,
     }); } catch (error) { throw new Error(error.stdout || error.stderr || error.message); }
   });
 } else {
@@ -20,7 +20,7 @@ if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
     const f = await storeFeatureFixture(t);
     await f.component.import({ ...f.selection, token: f.preview.token });
     const feature = new Feature(f.code, undefined, f.execution), runner = feature.runner;
-    runner.launch("demo", ["1.1"]);
+    (await runner.launch("demo", ["1.1"]));
     const task = runner.read("demo").attempts.at(-1);
     assert.equal((await runner.worker("demo", "1.1", task.id)).exitCode, 0);
     // Obtain the real integration worktree, then reconstruct its interrupted transaction.
@@ -62,8 +62,8 @@ if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
     await exercise("task", taskPending, task.base, taskDone.attempts.at(-1).report.commit, `openspec-runner:${task.id}`,
       () => runner.integrate("demo", [], "continue"), () => runner.read("demo"), state => runner.save(state));
     f.control({ findings: [{ id: "F1", category: "correctness", location: "result.txt:1", impact: "Repair required", correction: "Repair output" }] });
-    const review = feature.launch("demo", "review"); await feature.worker("demo", review.id);
-    const repair = feature.launch("demo", "repair"); await feature.worker("demo", repair.id);
+    const review = (await feature.launch("demo", "review")); await feature.worker("demo", review.id);
+    const repair = (await feature.launch("demo", "repair")); await feature.worker("demo", repair.id);
     const repairPending = feature.read("demo"), execution = runner.read("demo"), before = execution.head;
     repairPending.transaction = { attempt: repair.id, before, marker: `openspec-runner-repair:${repair.id}`, phase: "checking" };
     await exercise("repair", repairPending, before, repairPending.jobs.at(-1).report.commit, repairPending.transaction.marker,

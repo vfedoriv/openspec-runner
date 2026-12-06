@@ -11,7 +11,7 @@ const cli = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url))
 test("store-settings CLI reads, previews bounded stdin, applies exact token and rejects stale previews", t => {
   const root = mkdtempSync(join(tmpdir(), "settings-cli-")); t.after(() => rmSync(root, { recursive: true, force: true }));
   git(root, "init", "-b", "main"); git(root, "config", "user.name", "Test"); git(root, "config", "user.email", "test@example.test");
-  mkdirSync(join(root, "openspec")); const path = join(root, "openspec/runner.yaml"); writeFileSync(path, "version: 1\nmaxParallel: 4\n");
+  mkdirSync(join(root, "openspec")); const path = join(root, "openspec/runner.yaml"); writeFileSync(path, "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\nmaxParallel: 4\n");
   git(root, "add", "."); git(root, "commit", "-m", "Defaults");
   const run = (args, input) => spawnSync(process.execPath, [cli, "store-settings", "--store", root, "--kind", "runner", "--json", ...args], { cwd: root, input, encoding: "utf8", windowsHide: true });
   const read = run([]); assert.equal(read.status, 0, read.stdout + read.stderr); assert.equal(JSON.parse(read.stdout).effective.maxParallel, 4);

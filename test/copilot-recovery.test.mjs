@@ -26,7 +26,7 @@ test("public Linux attempt cancellation retains failed evidence and permits a fr
  assert.ok(a.worker.launcher.exitedAt); assert.equal(a.worker.completion, undefined); assert.ok(a.worker.linuxStop);
  assert.equal(a.session, 'session-'+a.id); assert.ok(existsSync(a.path)); assert.ok(existsSync(a.worker.log));
  x.preview(); assert.throws(() => x.r.integrate('demo',['1.1']), /completed|report|failed|exit/i);
- const replacement = x.r.launch('demo',['1.1'],copilotSettings,undefined,true,undefined,"copilot")[0];
+ const replacement = (await x.r.launch('demo',['1.1'],copilotSettings,undefined,true,undefined,"copilot"))[0];
  assert.notEqual(replacement.id,a.id);
  const before = readFileSync(x.r.path('demo'),'utf8');
  const old = new Runner(a.path);

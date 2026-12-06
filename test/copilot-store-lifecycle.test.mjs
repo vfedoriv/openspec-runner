@@ -9,8 +9,10 @@ import { storeFeatureFixture } from "./helpers/store-feature-fixture.mjs";
 
 if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
   test("Copilot Store lifecycle under a standard Windows token", () => {
+    // CLI passed293s and VS Code reached final review at550s; native cleanup
+    // completed by600s. Keep finite scheduling and restoration headroom.
     const output = execFileSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", fileURLToPath(new URL("./helpers/standard-windows-child.ps1", import.meta.url))], {
-      input: JSON.stringify({ node: process.execPath, args: ["--test", fileURLToPath(import.meta.url)] }), encoding: "utf8", windowsHide: true, timeout: 550000,
+      input: JSON.stringify({ node: process.execPath, args: ["--test", fileURLToPath(import.meta.url)] }), encoding: "utf8", windowsHide: true, timeout: 720000,
     });
     assert.match(output, /Store implementation review and repair/);
   });
@@ -22,7 +24,7 @@ if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
     const entry = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
     const preview = JSON.parse(execFileSync(process.execPath, [entry, "launch", "demo", "--tasks", "1.1", ...runner.storeArgs(), "--dry-run", "--json"], { cwd: f.code, encoding: "utf8" }));
     assert.equal(preview.agent, harness);
-    const attempt = runner.launch("demo", ["1.1"])[0];
+    const attempt = (await runner.launch("demo", ["1.1"]))[0];
     const forged = Buffer.from(JSON.stringify({ ...runner.invocationScope("demo").selection, assignmentId: "stale-assignment" })).toString("base64url");
     assert.throws(() => execFileSync(process.execPath, [entry, "hook", "UserPromptSubmit", "--store-scope", forged], { cwd: attempt.path, input: JSON.stringify({ session_id: "forged", cwd: attempt.path, timestamp: new Date().toISOString(), prompt: "forged" }), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }));
     const result = await runner.worker("demo", "1.1", attempt.id);
@@ -30,13 +32,13 @@ if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
     assert.ok(runner.read("demo").attempts.at(-1).identityConfirmed);
     runner.integrate("demo", ["1.1"]);
     f.control({ findings: [{ id: "F1", category: "correctness", location: "result.txt:1", impact: "Repair required", correction: "Repair output" }] });
-    const review = feature.launch("demo", "review");
+    const review = (await feature.launch("demo", "review"));
     assert.equal((await feature.worker("demo", review.id)).exitCode, 0);
-    const repair = feature.launch("demo", "repair");
+    const repair = (await feature.launch("demo", "repair"));
     assert.equal((await feature.worker("demo", repair.id)).exitCode, 0);
     feature.integrate("demo", repair.id);
     f.control({});
-    const finalReview = feature.launch("demo", "review");
+    const finalReview = (await feature.launch("demo", "review"));
     assert.equal((await feature.worker("demo", finalReview.id)).exitCode, 0);
     assert.equal(feature.submissionEvidence({ change: "demo" }).tasks[0].completed, true);
     assert.equal(existsSync(join(f.code, "openspec")), false);

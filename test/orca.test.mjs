@@ -32,7 +32,7 @@ function fixture(t) {
   return { dir, root, git, base, fake, spec };
 }
 
-test("feature review prepares the actual Orca worktree instead of its planned path", t => {
+test("feature review prepares the actual Orca worktree instead of its planned path", async t => {
   const { dir, root, bin, f, approve } = featureFixture(t);
   installFakeOrca(dir, root, bin);
   const configPath = join(root, "openspec/runner.yaml");
@@ -41,8 +41,8 @@ test("feature review prepares the actual Orca worktree instead of its planned pa
   writeFileSync(configPath, JSON.stringify(config));
   execFileSync("git", ["add", "."], { cwd: root });
   execFileSync("git", ["commit", "-m", "Select Orca worktrees"], { cwd: root });
-  approve();
-  const job = f.launch("demo", "review");
+  (await approve());
+  const job = (await f.launch("demo", "review"));
   assert.ok(job.path.startsWith(join(dir, "orca workspaces")));
   assert.match(job.branch, /^openspec-runner\/demo\/review\//);
   assert.equal(job.setupDone, true);

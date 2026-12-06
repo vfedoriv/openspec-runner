@@ -332,7 +332,7 @@ test("bulk assignment review preserves bytes on Escape and saves only reviewed t
   const directory = join(root, "openspec/changes/demo");
   const path = join(directory, "execution.yaml");
   writeFileSync(join(directory, "tasks.md"), "- [ ] 1.1 First\n- [ ] 1.2 Second\n- [ ] 1.3 Untouched\n");
-  writeFileSync(path, 'version: 1\ntasks:\n  "1.1": {}\n  "1.2": {}\n  "1.3": {model: keep}\n');
+  writeFileSync(path, 'version: 2\ntasks:\n  "1.1": {}\n  "1.2": {}\n  "1.3": {model: keep}\n');
   const bytes = readFileSync(path);
   const snapshot = collectDashboard({ cwd: root });
   const target = snapshot.features[0].id;

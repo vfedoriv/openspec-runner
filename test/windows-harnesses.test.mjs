@@ -58,6 +58,7 @@ for (const id of supported) test(`${id} supervises implementation, review, repai
   const script = `const args=process.argv.slice(2);
     if(args.includes('--version')) console.log('1.0');
     else if(args.includes('--help')) console.log('--mode --new-window --model --trust-folder --prompt --session-id --add-dir --allow-tool --cd --json -p --output-format stream-json --verbose --resume --permission-mode --allowedTools --effort');
+    else if(args.includes('--input-format')) {process.stdin.resume();process.stdin.on('end',()=>process.exit(0));}
     else if(args.includes('--list-extensions')) console.log('GitHub.copilot-chat');
     else if(args[0]==='app-server') {require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.id) console.log(JSON.stringify({id:m.id,result:m.method==='model/list'?{data:[{model:'model',id:'model',defaultReasoningEffort:'high'}],nextCursor:null}:{}}));});}
     else if(args[0]==='exec') {if(args.at(-1)!=='-') throw new Error('Codex must read the registered prompt from stdin');let text='';process.stdin.on('data',c=>text+=c);process.stdin.on('end',()=>{const c=require('node:child_process').spawn(process.execPath,[${JSON.stringify(helper)},text],{stdio:'inherit'});c.on('exit',code=>process.exit(code??1));});}
@@ -71,7 +72,7 @@ for (const id of supported) test(`${id} supervises implementation, review, repai
   feature.start("demo");
   const role = { harness: id, model: "model", ...(id === "codex" ? { effort: "high" } : {}) };
   const settings = { implementation: role, review: role, repair: role };
-  feature.approve("demo", settings, feature.planPreview("demo", settings).token);
+  (await feature.approve("demo", settings, feature.planPreview("demo", settings).token));
   const beforePreview = git("worktree", "list", "--porcelain");
   const preview = JSON.parse(execFileSync(process.execPath, [runnerBin, "launch", "demo", "--tasks", "1.1", "--dry-run", "--json"], { cwd: root, encoding: "utf8" }));
   assert.equal(preview.agent, id);
@@ -80,7 +81,7 @@ for (const id of supported) test(`${id} supervises implementation, review, repai
     const saved=feature.read("demo").jobs.find(j=>j.id===job.id);
     throw new Error(String(error)+"\n"+readFileSync(saved.worker.log,"utf8")+"\n"+(id==='copilot-vscode'?readFileSync(join(bin,'editor.log'),'utf8'):''));
   } };
-  const attempt = runner.launch("demo", ["1.1"])[0];
+  const attempt = (await runner.launch("demo", ["1.1"]))[0];
   const result = await runner.worker("demo", "1.1", attempt.id);
   assert.equal(result.exitCode, 0, readFileSync(result.log, "utf8"));
   const saved = runner.read("demo").attempts[0];
@@ -130,14 +131,14 @@ for (const id of supported) test(`${id} supervises implementation, review, repai
   runner.integrate("demo", ["1.1"]);
   assert.equal(runner.read("demo").attempts[0].phase, "integrated");
   writeFileSync(findings, JSON.stringify([{ id: "bug", category: "correctness", location: "result.txt", impact: "fixture defect", correction: "add repair" }]));
-  const review = feature.launch("demo", "review");
+  const review = (await feature.launch("demo", "review"));
   assert.equal((await runJob(review)).exitCode, 0);
   assert.equal(feature.read("demo").phase, "fixing");
-  const repair = feature.launch("demo", "repair");
+  const repair = (await feature.launch("demo", "repair"));
   assert.equal((await runJob(repair)).exitCode, 0);
   feature.integrate("demo", repair.id);
   writeFileSync(findings, "[]");
-  const final = feature.launch("demo", "review");
+  const final = (await feature.launch("demo", "review"));
   assert.equal((await runJob(final)).exitCode, 0);
   assert.equal(feature.read("demo").phase, "awaiting-final-approval");
   if (stoppedIdentity) {

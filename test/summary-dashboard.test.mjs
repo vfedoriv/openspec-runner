@@ -7,7 +7,7 @@ import { runDashboardAction } from "../dist/dashboard-action-runner.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 test("dashboard exposes a saved summary and exports only the confirmed destination", async t => {
-  const f = featureFixture(t); f.approve(); await f.review(); f.f.approveFinal("demo", f.f.finalPreview("demo").token); f.f.archive("demo");
+  const f = featureFixture(t); (await f.approve()); await f.review(); f.f.approveFinal("demo", f.f.finalPreview("demo").token); f.f.archive("demo");
   const snapshot = collectDashboard({ cwd: f.root });
   const feature = snapshot.features.find(x => x.change === "demo");
   assert.equal(feature.deliverySummary.narrative, "pending");

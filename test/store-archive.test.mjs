@@ -9,8 +9,8 @@ import { executable } from "./helpers/feature-fixture.mjs";
 import { git } from "./helpers/store-planning-fixture.mjs";
 import { CoordinationStore, replayStatus } from "../dist/coordination-state.js";
 
-test("Store archives three component projects and shared planning in one recoverable cumulative chain", t => {
-  const f = deliveredStoreFixture(t);
+test("Store archives three component projects and shared planning in one recoverable cumulative chain", async t => {
+  const f = (await deliveredStoreFixture(t));
   const second = new CoordinationStore({ root: f.storeRoot, featureId: "second" });
   second.writeManifest({ manifest: { ...f.c.store.readManifest(), featureId: "second" }, sharedTasks: [{ id: "1.1", completed: false }], expectedHead: f.head(), operationId: "second-init" });
   const scope = { componentIds: ["api", "web", "worker"], includeStore: true, storeDeliveryBranch: "main" };

@@ -278,7 +278,12 @@ export class Coordination {
         // A completed peer's authoritative code milestone may have advanced its checkout.
         const assignment = snapshot.records.find((record): record is AssignmentRecord => record.kind === "assignment" && record.id === progress.assignmentId);
         if (id !== options.componentId && assignment?.approvalId === approval.id && !progress.requiresReapproval && !progress.dependencyStale &&
-            (code.base === progress.acceptedCommit || code.base === progress.deliveryCommit)) code.base = approval.components[id].base;
+            (code.base === progress.acceptedCommit || code.base === progress.deliveryCommit)) {
+          code.base = approval.components[id].base;
+          // Acceptance can infer new baseline proof for a future approval. An
+          // assignment under this approval retains its original approved proof.
+          code.satisfiedTasks = approval.components[id].satisfiedTasks;
+        }
         return [id, { ...code, planning: { repository: planningSource.repository, openspecRoot: planningSource.openspecRoot, fingerprint: planningSource.fingerprint } }];
       })),
     });

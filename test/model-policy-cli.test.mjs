@@ -221,3 +221,14 @@ test("actual CLI current Store evaluation uses every matching canonical manifest
   assert.equal(result.roles.some(role => role.requested.model === "code-local-decoy"), false);
   assert.ok(result.diagnostics.every(d => d.source.featureId === "first"));
 });
+
+test("CLI rejects incompatible policy edit scope and guidance catalog flags before side effects", t => {
+  const f = fixture(t), patch = join(f.root, "patch.json");
+  writeFileSync(patch, JSON.stringify({ changes: [{ path: ["harnesses", "codex"], value: { profiles: [{ id: "routine", model: "a" }] } }] }));
+  for (const args of [["model-policy", "--file", patch, "--dry-run", "--change", "demo"], ["planning-rules", "--agent", "codex", "--catalog"]]) {
+    const result = f.cli(...args);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(JSON.parse(result.stderr).error, /Use /);
+    assert.equal(existsSync(f.path), false);
+  }
+});

@@ -113,13 +113,13 @@ test("coordination CLI independent clones hand off receipts through acceptance m
     writeFileSync(reviewFile, JSON.stringify({ tuple: q.tuple, token: q.token, reviewedBy: "reviewer", summary: "Inspected exact tuple", findings: [] }));
     f.mutate("review", q, ["--stage", stage, "--file", reviewFile], `${stage}-review`);
   }
-  review("combined");
+  (await review("combined"));
   let status = run(f.root, f.args("status")); assert.equal(status.phase, "ready-for-delivery"); assert.equal(status.delivery.api.commit, null);
   const merge = ["--component", "api", "--delivery-commit", exported.record.result.commit, "--merge-style", "merge", "--pr-url", "https://example.test/pr/1", "--attested-by", "operator"];
   p = f.preview("accept-delivery", merge);
   const deliveredReview = join(f.dir, "delivered-review.json"); writeFileSync(deliveredReview, JSON.stringify({ commit: exported.record.result.commit, reviewedBy: "reviewer", summary: "Inspected exact delivery", findings: [] }));
   f.mutate("accept-delivery", p, [...merge, "--file", deliveredReview]);
-  p = f.preview("merge", merge); f.mutate("merge", p, merge); review("final");
+  p = f.preview("merge", merge); f.mutate("merge", p, merge); (await review("final"));
   p = f.preview("complete"); f.mutate("complete", p, ["--approved-by", "user"]);
   status = run(f.root, f.args("status")); assert.equal(status.phase, "completed"); assert.equal(status.archive, "pending");
   const scope = join(f.dir, "archive-scope.json"); writeFileSync(scope, JSON.stringify({ componentIds: ["api"], includeStore: false }));
@@ -156,8 +156,8 @@ test("coordination and component previews leave every file unchanged and expose 
   assert.equal(run(f.root, f.args("status")).components.api.phase, "planned");
 });
 
-test("coordination CLI read-only record inspection preserves immutable handoff bytes", t => {
-  const f = fixture(t); f.approve(); f.assign();
+test("coordination CLI read-only record inspection preserves immutable handoff bytes", async t => {
+  const f = fixture(t); (await f.approve()); f.assign();
   const args = ["coordination", "inspect", "feature", "--store", f.storeRoot, "--map", f.map, "--kind", "assignment", "--record", "assignment"];
   const before = tree(f.dir), inspected = run(f.root, args);
   assert.equal(inspected.record.id, "assignment"); assert.equal(inspected.record.owner, "alice"); assert.deepEqual(tree(f.dir), before);

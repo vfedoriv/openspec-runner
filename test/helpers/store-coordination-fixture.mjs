@@ -1,3 +1,4 @@
+import { installDiscoveryProviders } from "./provider-discovery.mjs";
 import { mkdirSync, cpSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Coordination } from "../../dist/coordination.js";
@@ -7,6 +8,7 @@ import { storePlanningFixture, git } from "./store-planning-fixture.mjs";
 /** Coordinator-only fixture; portable receipts still carry real code merge evidence. */
 export async function deliveredStoreFixture(t, ids = ["api", "web", "worker"], options = {}) {
   const f = storePlanningFixture(t), roots = {}, components = {};
+  installDiscoveryProviders(t, f.dir);
   const head = () => git(f.storeRoot, "rev-parse", "HEAD");
   for (const [index, id] of ids.entries()) {
     const root = index === 0 ? f.code : join(f.dir, id);

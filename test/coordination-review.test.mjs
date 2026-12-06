@@ -6,13 +6,13 @@ import { coordinationFixture } from "./helpers/coordination-fixture.mjs";
 import { git, blocker } from "./helpers/feature-fixture.mjs";
 import { replayStatus } from "../dist/coordination-state.js";
 
-function configured(t, { dependencies = {}, verification = [] } = {}) {
+async function configured(t, { dependencies = {}, verification = [] } = {}) {
   const f = coordinationFixture(t, { unchecked: false, configureManifest(manifest) {
     for (const [id, deps] of Object.entries(dependencies)) manifest.components[id] = { ...structuredClone(manifest.components.api), dependencies: deps };
     manifest.verification = verification;
   } });
   const manifest = f.manifest;
-  f.approve();
+  (await f.approve());
   const write = record => f.c.store.writeRecord({ record, expectedHead: git(f.storeRoot, "rev-parse", "HEAD") });
   const event = (id, payload) => write({ version: 1, kind: "event", featureId: "feature", id, operationId: `op-${id}`, createdAt: "2026-10-05T12:00:00Z", sequence: Math.max(0, ...f.c.snapshot().records.filter(r => r.kind === "event").map(r => r.sequence)) + 1, ...payload });
   const assign = (componentId, id = `assignment-${componentId}`) => {
@@ -38,8 +38,8 @@ function merge(f, id, receipt, commit = receipt.result.commit) {
   f.event(id, { type: "merged", componentId: receipt.id.replace("receipt-", ""), submissionId: receipt.id, commit: receipt.result.commit, deliveryCommit: commit, deliveryBranch: "main", mergeStyle: "merge", prUrl: "https://example.test/pr/1", attestedBy: "operator" });
 }
 
-test("accepted and merged dependencies issue assignments with exact satisfying commits and diagnostics", t => {
-  const f = configured(t, { dependencies: { web: [{ componentId: "api", milestone: "accepted" }], docs: [{ componentId: "api", milestone: "merged" }] } });
+test("accepted and merged dependencies issue assignments with exact satisfying commits and diagnostics", async t => {
+  const f = (await configured(t, { dependencies: { web: [{ componentId: "api", milestone: "accepted" }], docs: [{ componentId: "api", milestone: "merged" }] } }));
   assert.match(f.c.status().components.web.blocker, /api.*accepted/i);
   assert.throws(() => f.assign("web"), /api.*accepted/i);
   const api = f.submit(f.assign("api")); f.accept(api);
@@ -49,9 +49,9 @@ test("accepted and merged dependencies issue assignments with exact satisfying c
   assert.deepEqual(f.assign("docs").dependencies, [{ componentId: "api", milestone: "merged", commit: api.result.commit }]);
 });
 
-test("assignment preview and mutation reject stale retained merges for accepted and merged dependencies", t => {
+test("assignment preview and mutation reject stale retained merges for accepted and merged dependencies", async t => {
   for (const milestone of ["accepted", "merged"]) {
-    const f = configured(t, { dependencies: { web: [{ componentId: "api", milestone: "accepted" }], docs: [{ componentId: "web", milestone }] } });
+    const f = (await configured(t, { dependencies: { web: [{ componentId: "api", milestone: "accepted" }], docs: [{ componentId: "web", milestone }] } }));
     const api = f.submit(f.assign("api")); f.accept(api);
     const web = f.submit(f.assign("web")); f.accept(web); merge(f, "merge-web", web);
     const input = { contract: f.contract, componentId: "docs", owner: "alice" }, preview = f.c.assignmentPreview(input);
@@ -69,9 +69,9 @@ test("assignment preview and mutation reject stale retained merges for accepted 
   }
 });
 
-test("revocation retries retain immutable sequence and timestamp with original head and reject changed intent", t => {
+test("revocation retries retain immutable sequence and timestamp with original head and reject changed intent", async t => {
   for (const explicitTimestamp of [false, true]) {
-    const f = configured(t); f.assign("api");
+    const f = (await configured(t)); f.assign("api");
     const args = { assignmentId: "assignment-api", reason: "Owner changed", id: "revoke", operationId: "op-revoke", expectedHead: f.c.snapshot().head,
       ...(explicitTimestamp ? { createdAt: "2026-10-05T12:00:00Z" } : {}) };
     const first = f.c.revoke(args), bytes = readFileSync(join(f.storeRoot, first.path), "utf8");
@@ -87,8 +87,8 @@ test("revocation retries retain immutable sequence and timestamp with original h
   }
 });
 
-test("revocation recovers interruption after record commit without duplicate events", t => {
-  const f = configured(t); f.assign("api");
+test("revocation recovers interruption after record commit without duplicate events", async t => {
+  const f = (await configured(t)); f.assign("api");
   const args = { assignmentId: "assignment-api", reason: "Owner changed", id: "revoke", operationId: "op-revoke", expectedHead: f.c.snapshot().head };
   const original = f.c.store.writeRecord.bind(f.c.store);
   f.c.store.writeRecord = options => { original(options); throw new Error("Simulated interruption after commit"); };
@@ -100,8 +100,8 @@ test("revocation recovers interruption after record commit without duplicate eve
   assert.equal(f.c.snapshot().records.filter(r => r.type === "revoked").length, 1);
 });
 
-test("upstream replacement invalidates unmerged downstream transitively and forbids stale acceptance", t => {
-  const f = configured(t, { dependencies: { web: [{ componentId: "api", milestone: "accepted" }], docs: [{ componentId: "web", milestone: "accepted" }] } });
+test("upstream replacement invalidates unmerged downstream transitively and forbids stale acceptance", async t => {
+  const f = (await configured(t, { dependencies: { web: [{ componentId: "api", milestone: "accepted" }], docs: [{ componentId: "web", milestone: "accepted" }] } }));
   const api = f.submit(f.assign("api")); f.accept(api);
   const web = f.submit(f.assign("web")); f.accept(web);
   const docs = f.submit(f.assign("docs")); f.accept(docs);
@@ -117,14 +117,14 @@ test("upstream replacement invalidates unmerged downstream transitively and forb
   assert.equal(status.phase, "implementing");
 });
 
-test("chronological revocation preserves earlier merged historical facts and requires revised plan plus approval", t => {
-  const f = configured(t); const a = f.assign("api"), receipt = f.submit(a); f.accept(receipt); merge(f, "merge-api", receipt);
+test("chronological revocation preserves earlier merged historical facts and requires revised plan plus approval", async t => {
+  const f = (await configured(t)); const a = f.assign("api"), receipt = f.submit(a); f.accept(receipt); merge(f, "merge-api", receipt);
   f.c.revoke({ assignmentId: a.id, reason: "Further implementation", id: "revoke", operationId: "op-revoke", expectedHead: git(f.storeRoot, "rev-parse", "HEAD") });
   assert.equal(f.c.status().components.api.deliveryCommit, receipt.result.commit);
   assert.throws(() => f.assign("api", "replacement"), /revised|plan|approval/i);
-  f.approve("new-approval"); assert.throws(() => f.assign("api", "replacement"), /revised|plan/i);
+  (await f.approve("new-approval")); assert.throws(() => f.assign("api", "replacement"), /revised|plan/i);
   writeFileSync(join(f.root, "openspec/changes/demo/tasks.md"), "- [x] 1.1 Produce revised output\n"); git(f.root, "add", "."); git(f.root, "commit", "-m", "Revised component plan");
-  f.approve("revised-approval");
+  (await f.approve("revised-approval"));
   const current = f.c.status().components.api;
   assert.equal(current.deliveryCommit, undefined); assert.equal(current.mergedHistory[0].deliveryCommit, receipt.result.commit);
   const replacement = f.assign("api", "replacement"); f.accept(f.submit(replacement, "receipt-replacement"));
@@ -133,9 +133,9 @@ test("chronological revocation preserves earlier merged historical facts and req
   assert.equal(f.c.reviewPreview({ stage: "combined" }).tuple.api, replacement.base);
 });
 
-test("combined review previews are read-only and bind all exact checkouts, explicit findings and readiness", t => {
+test("combined review previews are read-only and bind all exact checkouts, explicit findings and readiness", async t => {
   const command = ["node", "-e", "const cp=require('node:child_process'),fs=require('node:fs'); const paths=JSON.parse(process.env.OPENSPEC_RUNNER_CHECKOUTS); if(Object.keys(paths).join(',')!=='api,web') process.exit(2); for(const path of Object.values(paths)) if(cp.execFileSync('git',['rev-parse','HEAD'],{cwd:path,encoding:'utf8'}).trim()!==process.env.EXPECTED_REVIEW_COMMIT) process.exit(3); if(process.cwd()!==paths.web) process.exit(4); console.log('all exact checkouts verified');"];
-  const f = configured(t, { dependencies: { web: [] }, verification: [{ componentId: "web", command }] });
+  const f = (await configured(t, { dependencies: { web: [] }, verification: [{ componentId: "web", command }] }));
   assert.throws(() => f.c.reviewPreview({ stage: "combined" }), /accepted/i);
   for (const id of ["web", "api"]) f.accept(f.submit(f.assign(id)));
   process.env.EXPECTED_REVIEW_COMMIT = git(f.root, "rev-parse", "HEAD"); t.after(() => delete process.env.EXPECTED_REVIEW_COMMIT);
@@ -155,9 +155,9 @@ test("combined review previews are read-only and bind all exact checkouts, expli
   assert.equal(f.c.status().phase, "verifying"); assert.match(f.c.status().blocker, /review|finding/i);
 });
 
-test("review rejects stale tokens and current context drift, and recovers committed events without repeating checks", t => {
+test("review rejects stale tokens and current context drift, and recovers committed events without repeating checks", async t => {
   const command = ["node", "-e", "require('node:fs').appendFileSync(process.env.REVIEW_COUNTER,'checked\\n'); console.log('checked exact tuple');"];
-  const f = configured(t, { verification: [{ componentId: "api", command }] }); f.accept(f.submit(f.assign("api"))); const args = f.reviewArgs();
+  const f = (await configured(t, { verification: [{ componentId: "api", command }] })); f.accept(f.submit(f.assign("api"))); const args = f.reviewArgs();
   const counter = join(f.dir, "review-counter"); process.env.REVIEW_COUNTER = counter; t.after(() => delete process.env.REVIEW_COUNTER);
   assert.throws(() => f.c.recordReview({ ...args, token: "bad" }), /token/i);
   const original = f.c.store.writeRecord.bind(f.c.store); let interrupted = false;
@@ -171,9 +171,9 @@ test("review rejects stale tokens and current context drift, and recovers commit
   assert.throws(() => f.c.reviewPreview({ stage: "combined" }), /context|contract|drift/i);
 });
 
-test("review checks detect sibling checkout changes and ambiguous interruptions do not replay commands", t => {
+test("review checks detect sibling checkout changes and ambiguous interruptions do not replay commands", async t => {
   const command = ["node", "-e", "const fs=require('node:fs'); const paths=JSON.parse(process.env.OPENSPEC_RUNNER_CHECKOUTS); if(process.env.FAIL_TUPLE) fs.writeFileSync(paths.api+'/output.txt','changed sibling'); console.log('checked sibling');"];
-  const f = configured(t, { dependencies: { web: [] }, verification: [{ componentId: "web", command }] });
+  const f = (await configured(t, { dependencies: { web: [] }, verification: [{ componentId: "web", command }] }));
   for (const id of ["api", "web"]) f.accept(f.submit(f.assign(id)));
   f.c.recordReview(f.reviewArgs("passing-review")); assert.equal(f.c.status().phase, "ready-for-delivery");
   process.env.FAIL_TUPLE = "1"; t.after(() => delete process.env.FAIL_TUPLE);
@@ -187,8 +187,8 @@ test("review checks detect sibling checkout changes and ambiguous interruptions 
   assert.throws(() => f.c.recordReview(args), /ambiguous|interrupted/i);
 });
 
-test("merged downstream history survives upstream replacement while readiness requires renewed plans", t => {
-  const f = configured(t, { dependencies: { web: [{ componentId: "api", milestone: "accepted" }], docs: [{ componentId: "web", milestone: "accepted" }] } });
+test("merged downstream history survives upstream replacement while readiness requires renewed plans", async t => {
+  const f = (await configured(t, { dependencies: { web: [{ componentId: "api", milestone: "accepted" }], docs: [{ componentId: "web", milestone: "accepted" }] } }));
   const api = f.submit(f.assign("api")); f.accept(api);
   const web = f.submit(f.assign("web")); f.accept(web); merge(f, "merge-web", web);
   const docs = f.submit(f.assign("docs")); f.accept(docs);
@@ -201,15 +201,15 @@ test("merged downstream history survives upstream replacement while readiness re
   assert.equal(status.phase, "implementing"); assert.match(status.components.web.nextAction, /plan.*approval/i);
 });
 
-test("renewed contract approval invalidates final review and completion authority without erasing merged history", t => {
-  const f = configured(t); const receipt = f.submit(f.assign("api")); f.accept(receipt); merge(f, "merge-api", receipt);
+test("renewed contract approval invalidates final review and completion authority without erasing merged history", async t => {
+  const f = (await configured(t)); const receipt = f.submit(f.assign("api")); f.accept(receipt); merge(f, "merge-api", receipt);
   f.c.recordReview(f.reviewArgs("final-review", [], "final"));
   assert.equal(f.c.status().phase, "awaiting-final-approval");
   const completion = f.c.completionPreview({});
   f.c.complete({ id: "complete", operationId: "op-complete", expectedHead: completion.head, token: completion.token, approvedBy: "operator" });
   assert.equal(f.c.status().phase, "completed");
   writeFileSync(join(f.storeRoot, "AGENTS.md"), "Changed approved shared context\n"); git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Changed shared context");
-  f.approve("renewed-approval");
+  (await f.approve("renewed-approval"));
   const status = f.c.status();
   assert.equal(status.approvalId, "renewed-approval");
   assert.ok(!["ready-for-delivery", "awaiting-merges", "awaiting-final-approval", "completed"].includes(status.phase));

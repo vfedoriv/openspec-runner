@@ -101,7 +101,7 @@ async function execute(root) {
     feature.approve(change, settings, feature.planPreview(change, settings).token);
   }
   const work = async retry => {
-    const [attempt] = runner.launch(change, [task], undefined, "HEAD", retry);
+    const [attempt] = await runner.launch(change, [task], undefined, "HEAD", retry);
     attempts.push(attemptEvidence(attempt)); save();
     let attachment;
     let monitorError;

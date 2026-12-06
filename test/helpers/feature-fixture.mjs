@@ -56,6 +56,7 @@ if (args[0] === 'archive') {
   const worker = `
 const fs = require('node:fs'), cp = require('node:child_process');
 if (process.argv.includes('--help')) { console.log('-p --output-format stream-json --verbose --model --session-id --resume --permission-mode --add-dir --allowedTools --effort (low, medium, high) --cd'); process.exit(0); }
+if (process.argv.includes('--input-format')) { process.stdin.resume(); process.stdin.on('end', () => process.exit(0)); return; }
 if (process.argv.includes('--version')) { console.log('test-cli'); process.exit(0); }
 if (process.argv[2] === 'app-server') {
   require('node:readline').createInterface({ input: process.stdin }).on('line', line => {

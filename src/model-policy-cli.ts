@@ -138,7 +138,7 @@ function decisions(context: ReturnType<typeof inspection>) {
 }
 export async function modelPolicyCommand(args: string[], cwd: string): Promise<unknown> {
   const { values, positionals } = parseArgs({ args, options, allowPositionals: true });
-  if (positionals.length || values.agent || values.file && (values.check || !values["dry-run"] === !values.confirm) ||
+  if (positionals.length || values.agent || values.file && (values.change || values.check || !values["dry-run"] === !values.confirm) ||
       !values.file && (values["dry-run"] || values.confirm) || values.check && !values.change)
     throw new Error("Use model-policy [scope] [--file PATCH (--dry-run | --confirm TOKEN) | --change CHANGE --check] --json");
   // Editing must permit semantic repairs without loading a rejected change plan.
@@ -188,7 +188,7 @@ export async function planningSupplementCommand(args: string[], cwd: string): Pr
 /** The policy/context envelope is shared by guidance and catalog inspection. */
 export async function planningContextCommand(kind: "catalog" | "guidance", args: string[], cwd: string) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { ...options, catalog: { type: "boolean" } } });
-  if (positionals.length || values.file || values.check || values.confirm || values["dry-run"] || kind === "guidance" && !values.agent)
+  if (positionals.length || values.file || values.check || values.confirm || values["dry-run"] || kind === "guidance" && (!values.agent || values.catalog))
     throw new Error("Use models --catalog | planning-rules --agent ID [scope] [--change CHANGE] --json");
   const context = inspection(values, cwd, values.change);
   const root = project(context.selection);

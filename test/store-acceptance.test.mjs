@@ -1,3 +1,4 @@
+import { installDiscoveryProviders } from "./helpers/provider-discovery.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -5,8 +6,10 @@ import { join } from "node:path";
 import { Coordination } from "../dist/coordination.js";
 import { storePlanningFixture, git } from "./helpers/store-planning-fixture.mjs";
 
-test("Store acceptance independently checks code and recovers atomic progress before tuple delivery", t => {
-  const f = storePlanningFixture(t), head = () => git(f.storeRoot, "rev-parse", "HEAD");
+test("Store acceptance independently checks code and recovers atomic progress before tuple delivery", async t => {
+  const f = storePlanningFixture(t);
+  installDiscoveryProviders(t, f.dir);
+  const head = () => git(f.storeRoot, "rev-parse", "HEAD");
   git(f.code, "config", "openspec-runner.repository", "api");
   const checks = [["node", "-e", "if(process.env.STORE_ACCEPT_FAIL) process.exit(1); console.log('Code independently verified')"]];
   f.write("components/api/openspec/runner.yaml", JSON.stringify({ version: 2, defaultAgent: "codex", agents: { codex: { defaultModel: "api" } }, verifyIntegration: checks }));
@@ -21,7 +24,7 @@ test("Store acceptance independently checks code and recovers atomic progress be
       settings: { implementation: role, tasks: {}, review: role, repair: role, maxFixRounds: 2, setup: [], verifyIntegration: checks } } },
     taskMapping: { "1.1": [{ type: "merged", componentId: "api" }] }, verification: [], completion: { requireAllMerged: true } };
   c.init({ contract, manifest, expectedHead: head(), operationId: "init" });
-  c.approve({ contract, id: "approval", operationId: "approval", expectedHead: head(), token: c.approvalPreview({ contract }).token, approvedBy: "user" });
+  (await c.approve({ contract, id: "approval", operationId: "approval", expectedHead: head(), token: c.approvalPreview({ contract }).token, approvedBy: "user" }));
   const request = { contract, componentId: "api", owner: "owner" };
   c.assign({ ...request, id: "assignment", operationId: "assignment", expectedHead: head(), token: c.assignmentPreview(request).token });
   const assignment = c.snapshot().records.find(record => record.kind === "assignment");

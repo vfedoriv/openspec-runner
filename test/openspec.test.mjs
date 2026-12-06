@@ -76,10 +76,10 @@ test(
     git("add", ".");
     git("commit", "-m", "plan");
     const r = new Runner(root),
-      a = r.launch("runner-acceptance", ["1.1"], {
+      a = (await r.launch("runner-acceptance", ["1.1"], {
         model: "test-model",
-        reasoningEffort: "low",
-      })[0],
+        effort: "low",
+      }))[0],
       w = new Runner(a.path);
     w.begin("runner-acceptance", "1.1", a.id, "acceptance");
     writeFileSync(join(a.path, "output.txt"), "acceptance\n");
@@ -112,7 +112,7 @@ test(
     feature.start("runner-acceptance", true);
     const role = { harness: "codex", model: "test-model", effort: "high" };
     const settings = { implementation: role, review: role, repair: role };
-    feature.approve("runner-acceptance", settings, feature.planPreview("runner-acceptance", settings).token);
+    (await feature.approve("runner-acceptance", settings, feature.planPreview("runner-acceptance", settings).token));
     const fakeBin = mkdtempSync(join(tmpdir(), "openspec reviewer "));
     const previousPath = process.env.PATH;
     t.after(() => { process.env.PATH = previousPath; rmSync(fakeBin, { recursive: true, force: true }); });
@@ -130,7 +130,7 @@ if (process.argv.includes('--help')) { console.log('--add-dir --model --cd'); pr
 `);
     chmodSync(codex, 0o755);
     process.env.PATH = fakeBin + (process.platform === "win32" ? ";" : ":") + previousPath;
-    const review = feature.launch("runner-acceptance", "review");
+    const review = (await feature.launch("runner-acceptance", "review"));
     assert.equal((await feature.worker("runner-acceptance", review.id)).exitCode, 0);
     feature.approveFinal("runner-acceptance", feature.finalPreview("runner-acceptance").token);
     const archived = feature.archive("runner-acceptance");

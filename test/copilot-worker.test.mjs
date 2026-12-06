@@ -7,7 +7,7 @@ test("Store launch rejects hosts without scoped write-denial support before disp
   const harness = getHarness("copilot"), original = harness.capabilities;
   harness.capabilities = async () => ({ supported: true, features: { storeReadPermissions: false }, reasons: [] });
   try {
-    await assert.rejects(superviseWorker({ agent: "copilot", path: process.cwd(), settings: { model: "auto" } }, process.cwd(), "prompt", () => {}, undefined, {}), /Store workers require --deny-tool/);
+    await assert.rejects(superviseWorker({ modelPolicy: null, agent: "copilot", path: process.cwd(), settings: { model: "auto" } }, process.cwd(), "prompt", () => {}, undefined, {}), /Store workers require --deny-tool/);
   } finally { harness.capabilities = original; }
 });
 test("editor launcher success cannot finish a worker before report and stop", () => {

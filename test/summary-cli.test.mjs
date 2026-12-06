@@ -10,7 +10,7 @@ test("summary CLI reads and exports archived evidence without starting an agent"
   const f = featureFixture(t);
   writeFileSync(join(f.root, "openspec/changes/demo/proposal.md"), `Explain results from ${f.root}`);
   git(f.root, "add", "."); git(f.root, "commit", "-m", "Describe feature");
-  f.approve(); await f.review(); f.f.approveFinal("demo", f.f.finalPreview("demo").token); f.f.archive("demo");
+  (await f.approve()); await f.review(); f.f.approveFinal("demo", f.f.finalPreview("demo").token); f.f.archive("demo");
   const run = args => spawnSync(process.execPath, [cli, "summary", "demo", ...args, "--json"], { cwd: f.root, encoding: "utf8" });
   const read = run([]); assert.equal(read.status, 0, read.stderr);
   assert.equal(JSON.parse(read.stdout).available, true);

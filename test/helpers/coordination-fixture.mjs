@@ -28,11 +28,11 @@ export function coordinationFixture(t, options = {}) {
   const manifest = { version: 1, featureId: "feature", storeId: "team", sharedChange: "shared", coordinationBranch: "coordination", components: { api: { repository: "api", change: "demo", deliveryBranch: "main", dependencies: [], settings: { ...featureSettings, tasks: {}, verifyIntegration: options.checks ?? [], setup: [] } } }, taskMapping: { "1.1": [{ type: "merged", componentId: "api" }] }, verification: [], completion: { requireAllMerged: true } };
   options.configureManifest?.(manifest);
   c.init({ manifest, contract, expectedHead: git(storeRoot, "rev-parse", "HEAD"), operationId: "init" });
-  const approve = (id = "approval", extra = {}) => {
+  const approve = async (id = "approval", extra = {}) => {
     const p = c.approvalPreview({ contract });
-    c.approve({ contract, token: p.token, approvedBy: "user", id, operationId: `op-${id}`, expectedHead: git(storeRoot, "rev-parse", "HEAD"), ...extra }); return p;
+    (await c.approve({ contract, token: p.token, approvedBy: "user", id, operationId: `op-${id}`, expectedHead: git(storeRoot, "rev-parse", "HEAD"), ...extra })); return p;
   };
   const assign = () => { const p = c.assignmentPreview({ componentId: "api", owner: "alice", contract }); return c.assign({ componentId: "api", owner: "alice", contract, token: p.token, id: "assignment", operationId: "op-assignment", expectedHead: git(storeRoot, "rev-parse", "HEAD") }); };
-  const imported = () => { approve(); assign(); const component = new Component({ root: f.root, repository: "api" }); const input = { storeRoot, featureId: "feature", assignmentId: "assignment", owner: "alice" }; return { component, input }; };
+  const imported = async () => { (await approve()); assign(); const component = new Component({ root: f.root, repository: "api" }); const input = { storeRoot, featureId: "feature", assignmentId: "assignment", owner: "alice" }; return { component, input }; };
   return { ...f, c, storeRoot, contract, manifest, approve, assign, imported };
 }

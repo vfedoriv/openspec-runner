@@ -64,7 +64,7 @@ test("committed manifests cross-reference a canonical project once and retain un
 
 test("discovery resolves stale side-branch declarations to current coordination references", t => {
   const f = fixture(t);
-  f.write("components/old/openspec/runner.yaml", "version: 1\n");
+  f.write("components/old/openspec/runner.yaml", "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\n");
   f.write("runner/features/product/manifest.yaml", JSON.stringify(manifest("product", "old")));
   git(f.root, "add", "."); git(f.root, "commit", "-m", "Old project reference");
   git(f.root, "branch", "stale-planning");
@@ -187,7 +187,7 @@ test("runner settings preview/apply preserves source and removes defaults withou
 });
 
 test("runner settings strictly reject invalid patches and stale exact previews", t => {
-  const f = fixture(t); f.write("openspec/runner.yaml", "version: 1\nmaxParallel: 4\n");
+  const f = fixture(t); f.write("openspec/runner.yaml", "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\nmaxParallel: 4\n");
   git(f.root, "add", "."); git(f.root, "commit", "-m", "Defaults");
   const target = settings.discoverStoreSettings({ storeRoot: f.root }).find(x => x.kind === "runner");
   for (const change of [
@@ -198,7 +198,7 @@ test("runner settings strictly reject invalid patches and stale exact previews",
   ]) assert.throws(() => settings.editStoreSettings(target, { changes: [change] }));
   const patch = { changes: [{ path: ["maxParallel"], value: 2 }] };
   const preview = settings.editStoreSettings(target, patch);
-  f.write("openspec/runner.yaml", "version: 1\nmaxParallel: 4 # external editor\n");
+  f.write("openspec/runner.yaml", "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\nmaxParallel: 4 # external editor\n");
   assert.throws(() => settings.editStoreSettings(target, patch, preview.token), /stale/i);
   assert.match(readFileSync(target.path, "utf8"), /external editor/);
 });
@@ -217,7 +217,7 @@ test("runner settings validates adapter options without probing sessions", t => 
 });
 
 test("runner settings preview explains exact old and new values and restore-default", t => {
-  const f = fixture(t); f.write("openspec/runner.yaml", "version: 1\nmaxParallel: 2\n");
+  const f = fixture(t); f.write("openspec/runner.yaml", "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\nmaxParallel: 2\n");
   const target = settings.discoverStoreSettings({ storeRoot: f.root }).find(x => x.kind === "runner");
   const result = settings.editStoreSettings(target, { changes: [{ path: ["maxParallel"], remove: true }] });
   assert.match(result.diff, /- maxParallel: 2/);
@@ -232,7 +232,7 @@ test("runner settings preserves existing ineffective Codex policy fields and blo
 });
 
 test("runner settings bind HEAD and block pre-event intents and revoked-but-running scoped workers", t => {
-  const f = fixture(t); f.write("openspec/runner.yaml", "version: 1\nmaxParallel: 4\n");
+  const f = fixture(t); f.write("openspec/runner.yaml", "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\nmaxParallel: 4\n");
   git(f.root, "add", "."); git(f.root, "commit", "-m", "Defaults");
   const target = settings.discoverStoreSettings({ storeRoot: f.root }).find(x => x.kind === "runner"), patch = { changes: [{ path: ["maxParallel"], value: 2 }] };
   const before = readFileSync(target.path), preview = settings.editStoreSettings(target, patch);
@@ -263,7 +263,7 @@ test("runner patch parser rejects alias duplicate and oversized sources and vali
 });
 
 test("runner preview reports every shared reference and permits ordered checks/setup drafts with warnings", t => {
-  const f = fixture(t); f.write("openspec/runner.yaml", "version: 1\nmaxParallel: 4\n"); f.write("components/api/openspec/runner.yaml", "version: 1\nmaxParallel: 4\n");
+  const f = fixture(t); f.write("openspec/runner.yaml", "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\nmaxParallel: 4\n"); f.write("components/api/openspec/runner.yaml", "version: 1\nmaxParallel: 4\n");
   for (const feature of ["first", "second"]) f.write(`runner/features/${feature}/manifest.yaml`, JSON.stringify(manifest(feature)));
   git(f.root, "add", "."); git(f.root, "commit", "-m", "Shared references");
   const shared = settings.discoverStoreSettings({ storeRoot: f.root }).find(x => x.kind === "runner" && !x.selection.componentId);
@@ -281,7 +281,7 @@ test("runner preview reports every shared reference and permits ordered checks/s
 });
 
 test("expected malformed runtime evidence blocks while arbitrary context and worktree JSON are ignored", t => {
-  const f = fixture(t); f.write("openspec/runner.yaml", "version: 1\nmaxParallel: 4\n");
+  const f = fixture(t); f.write("openspec/runner.yaml", "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\nmaxParallel: 4\n");
   const target = settings.discoverStoreSettings({ storeRoot: f.root }).find(x => x.kind === "runner"), patch = { changes: [{ path: ["maxParallel"], value: 2 }] };
   f.write(".openspec-runner/owner/contexts/user.json", "not JSON"); f.write(".openspec-runner/owner/worktrees/user.json", "not JSON");
   f.write(".git/openspec-runner/archive-checkouts/operation/user.json", "not JSON");
@@ -292,7 +292,7 @@ test("expected malformed runtime evidence blocks while arbitrary context and wor
 
 
 test("runner settings rejects same-commit branch switches and ignores repository identity metadata", t => {
-  const f = fixture(t); f.write("openspec/runner.yaml", "version: 1\nmaxParallel: 4\n");
+  const f = fixture(t); f.write("openspec/runner.yaml", "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\nmaxParallel: 4\n");
   git(f.root, "add", "."); git(f.root, "commit", "-m", "Defaults"); git(f.root, "branch", "same-commit");
   const target = settings.discoverStoreSettings({ storeRoot: f.root }).find(x => x.kind === "runner"), patch = { changes: [{ path: ["maxParallel"], value: 2 }] };
   const preview = settings.editStoreSettings(target, patch); git(f.root, "checkout", "same-commit");
@@ -304,7 +304,7 @@ test("runner settings rejects same-commit branch switches and ignores repository
 });
 
 test("repository identity metadata is not decoded as runner change state", t => {
-  const f = fixture(t); f.write("openspec/runner.yaml", "version: 1\nmaxParallel: 4\n");
+  const f = fixture(t); f.write("openspec/runner.yaml", "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\nmaxParallel: 4\n");
   f.write(".git/openspec-runner/repository.json", JSON.stringify({ version: 1, repository: "contracts" }));
   const target = settings.discoverStoreSettings({ storeRoot: f.root }).find(x => x.kind === "runner"), patch = { changes: [{ path: ["maxParallel"], value: 2 }] };
   assert.doesNotThrow(() => settings.editStoreSettings(target, patch));

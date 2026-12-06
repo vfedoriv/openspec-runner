@@ -82,7 +82,12 @@ if(args[0]==='app-server') {
  if(role!=='review') { fs.writeFileSync('result.txt',role==='repair'?'repaired\\n':'implemented\\n'); cp.execFileSync('git',['add','result.txt']); cp.execFileSync('git',['commit','-m',role||'Implement']); commit=cp.execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(); }
  if(role) feature.report('demo',attempt.id,{attempt:attempt.id,session,outcome:'completed',head:attempt.base,fingerprint:attempt.fingerprint,summary:'Checked Store component',verification:['fixture verified'],...(role==='review'?{findings:control.findings||[]}:{commit})});
  else runner.report('demo',attempt.task,attempt.id,{attempt:attempt.id,task:attempt.task,session,outcome:'completed',commit,summary:'Implemented Store component',verification:['fixture verified']});
- if(${JSON.stringify(harness)}.startsWith('copilot')) hook('Stop');
+ if(${JSON.stringify(harness)}.startsWith('copilot')) {
+  const reportPath=require('node:path').join(runner.repo.stateDir,'reports',attempt.id+'.json');
+  const deadline=Date.now()+1000;
+  while(Date.now()<fs.statSync(reportPath).mtimeMs) { if(Date.now()>deadline)throw Error('Report filesystem timestamp did not settle'); await new Promise(resolve=>setTimeout(resolve,1)); }
+  hook('Stop');
+ }
 })().catch(error=>{console.error(error.stack);process.exitCode=1;});
 `);
   git(f.code, "config", "openspec-runner.repository", "api");

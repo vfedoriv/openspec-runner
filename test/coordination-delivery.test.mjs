@@ -8,9 +8,12 @@ import { git, executable } from "./helpers/feature-fixture.mjs";
 import { execFileSync } from "node:child_process";
 import { replayStatus } from "../dist/coordination-state.js";
 
-function delivery(t, finalMapping = false, options = {}) {
+async function delivery(t, finalMapping = false, options = {}) {
   const f = coordinationFixture(t, { ...options, unchecked: false, configureManifest(m) { if (finalMapping) m.taskMapping["1.1"] = [{ type: "final-verification" }]; } });
-  options.beforeApprove?.(f); f.approve(); options.beforeAssign?.(f); f.assign();
+  await options.beforeApprove?.(f);
+  await f.approve();
+  await options.beforeAssign?.(f);
+  f.assign();
   const a = f.c.snapshot().records.find(r => r.kind === "assignment");
   const submit = (commit, id = "receipt") => {
     const receipt = { version: 1, kind: "submission", featureId: "feature", id, operationId: `op-${id}`, createdAt: "2026-10-05T12:00:00Z", assignmentId: a.id, owner: a.owner, repository: a.repository, change: a.change, outcome: "completed", base: a.base, planFingerprint: a.planFingerprint, contractFingerprint: a.contract.fingerprint, result: { branch: "main", commit }, tasks: [{ id: "1.1", completed: true }], review: { commit, findings: [] }, verification: (options.checks ?? []).map(command => ({ command, exitCode: 0, evidence: "Claimed component verification" })) };
@@ -25,21 +28,41 @@ function delivery(t, finalMapping = false, options = {}) {
   return { ...f, a, submit, review, merge, complete };
 }
 
-function nestedDelivery(t) {
+nativeTest("delivery joins asynchronous preparation hooks before publishing assignment", async t => {
+  const phases = [];
+  let renewal;
+  try {
+    const f = await delivery(t, false, {
+      async beforeApprove() { await Promise.resolve(); phases.push("before-approve"); },
+      beforeAssign(f) {
+        assert.deepEqual(phases, ["before-approve"]);
+        renewal = f.approve("renewed").then(() => { phases.push("before-assign"); });
+        // Keep the RED run joined even if the historical helper ignores it.
+        renewal.catch(() => {});
+        return renewal;
+      },
+    });
+    await renewal;
+    assert.deepEqual(phases, ["before-approve", "before-assign"]);
+    assert.equal(f.a.approvalId, "renewed");
+  } finally { await renewal?.catch(() => {}); }
+});
+
+async function nestedDelivery(t) {
   const prefix = "plans/team space";
-  const f = delivery(t, false, { beforeApprove(f) {
+  const f = (await delivery(t, false, { beforeApprove(f) {
     mkdirSync(join(f.storeRoot, prefix), { recursive: true });
     renameSync(join(f.storeRoot, "openspec"), join(f.storeRoot, prefix, "openspec"));
     f.contract.context.changeRoot = join(f.storeRoot, prefix, "openspec/changes/shared");
     git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Nested shared plan");
-  } });
+  } }));
   f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
   git(f.storeRoot, "branch", "contracts-main");
   return { ...f, prefix, scope: { componentIds: [], includeStore: true, storeDeliveryBranch: "contracts-main" } };
 }
 
-nativeTest("nested Store archival prepares and delivers only the approved OpenSpec root", t => {
-  const f = nestedDelivery(t), { scope } = f;
+nativeTest("nested Store archival prepares and delivers only the approved OpenSpec root", async t => {
+  const f = (await nestedDelivery(t)), { scope } = f;
   let p = f.c.archivePreview({ scope });
   assert.equal(p.targets._store.openspecRoot, `${f.prefix}/openspec`);
   f.c.approveArchive({ scope, token: p.token, approvedBy: "user", expectedHead: p.head, id: "archive-approval", operationId: "op-archive-approval" });
@@ -56,8 +79,8 @@ nativeTest("nested Store archival prepares and delivers only the approved OpenSp
   assert.equal(f.getControl().archiveCalls, 1);
 });
 
-nativeTest("nested Store archive recovery adopts inspected output without rerunning OpenSpec", t => {
-  const f = nestedDelivery(t), { scope } = f; let p = f.c.archivePreview({ scope });
+nativeTest("nested Store archive recovery adopts inspected output without rerunning OpenSpec", async t => {
+  const f = (await nestedDelivery(t)), { scope } = f; let p = f.c.archivePreview({ scope });
   f.c.approveArchive({ scope, token: p.token, approvedBy: "user", expectedHead: p.head, id: "archive-approval", operationId: "op-archive-approval" });
   p = f.c.archivePreview({ scope }); const args = { scope, token: p.token, expectedHead: p.head, id: "archive", operationId: "op-archive" };
   f.control({ archiveCrash: true }); assert.throws(() => f.c.prepareArchive(args), /archive/i);
@@ -67,16 +90,16 @@ nativeTest("nested Store archive recovery adopts inspected output without rerunn
   assert.equal(f.c.status().archive, "prepared");
 });
 
-nativeTest("nested Store archive rejects output outside its approved tree", t => {
-  const f = nestedDelivery(t), { scope } = f; let p = f.c.archivePreview({ scope });
+nativeTest("nested Store archive rejects output outside its approved tree", async t => {
+  const f = (await nestedDelivery(t)), { scope } = f; let p = f.c.archivePreview({ scope });
   f.c.approveArchive({ scope, token: p.token, approvedBy: "user", expectedHead: p.head, id: "archive-approval", operationId: "op-archive-approval" });
   p = f.c.archivePreview({ scope }); f.control({ archiveExtraFile: true });
   assert.throws(() => f.c.prepareArchive({ scope, token: p.token, expectedHead: p.head, id: "archive", operationId: "op-archive" }), /scope|unexpected/i);
   assert.equal(f.c.snapshot().records.filter(r => r.type === "archive-prepared").length, 0);
 });
 
-test("delivery changed-path evidence preserves leading whitespace filenames", t => {
-  const f = delivery(t);
+test("delivery changed-path evidence preserves leading whitespace filenames", async t => {
+  const f = (await delivery(t));
   writeFileSync(join(f.root, " output.txt"), "accepted\n"); git(f.root, "add", "."); git(f.root, "commit", "-m", "Accepted whitespace path");
   f.submit(git(f.root, "rev-parse", "HEAD")); f.review("combined");
   writeFileSync(join(f.root, " output.txt"), "different delivered blob\n"); git(f.root, "commit", "-am", "Changed whitespace path");
@@ -86,8 +109,8 @@ test("delivery changed-path evidence preserves leading whitespace filenames", t 
   assert.throws(() => f.merge(commit), /fresh|snapshot|accept/i);
 });
 
-test("portable archive replay rejects independently forged paths and consent bases", t => {
-  const f = delivery(t); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
+test("portable archive replay rejects independently forged paths and consent bases", async t => {
+  const f = (await delivery(t)); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
   const scope = { componentIds: ["api"], includeStore: false }, p = f.c.archivePreview({ scope });
   f.c.approveArchive({ scope, token: p.token, approvedBy: "user", expectedHead: p.head, id: "archive-approval", operationId: "op-archive-approval" });
   const snapshot = f.c.snapshot(), completion = snapshot.records.find(r => r.type === "completed"), seq = Math.max(...snapshot.records.filter(r => r.kind === "event").map(r => r.sequence)) + 1;
@@ -106,9 +129,9 @@ test("portable archive replay rejects independently forged paths and consent bas
   }
 });
 
-test("shared milestones and Store archive preserve all approved non-checkbox bytes", t => {
+test("shared milestones and Store archive preserve all approved non-checkbox bytes", async t => {
   const source = "\n  - [ ] 1.1 Deliver API\n\n```md\n- [ ] 9.9 Example only\n```\n\n\n";
-  const f = delivery(t, true, { beforeApprove(f) { writeFileSync(join(f.storeRoot, "openspec/changes/shared/tasks.md"), source); git(f.storeRoot, "commit", "-am", "Approve exact whitespace and fences"); } });
+  const f = (await delivery(t, true, { beforeApprove(f) { writeFileSync(join(f.storeRoot, "openspec/changes/shared/tasks.md"), source); git(f.storeRoot, "commit", "-am", "Approve exact whitespace and fences"); } }));
   f.submit(f.a.base); f.review("combined"); f.merge(f.a.base);
   assert.equal(readFileSync(join(f.storeRoot, "openspec/changes/shared/tasks.md"), "utf8"), source);
   f.review("final"); const expected = source.replace("[ ] 1.1", "[x] 1.1");
@@ -122,8 +145,8 @@ test("shared milestones and Store archive preserve all approved non-checkbox byt
   assert.equal(execFileSync("git", ["show", `${record.commit}:openspec/changes/archive/2026-09-20-shared/tasks.md`], { cwd: f.storeRoot, encoding: "utf8" }), expected);
 });
 
-test("merge verifies reachable normal and attested squash results, permits unrelated paths, updates only mapped tasks", t => {
-  const f = delivery(t); writeFileSync(join(f.root, "output.txt"), "accepted\n"); unlinkSync(join(f.root, "openspec/changes/demo/execution.yaml"));
+test("merge verifies reachable normal and attested squash results, permits unrelated paths, updates only mapped tasks", async t => {
+  const f = (await delivery(t)); writeFileSync(join(f.root, "output.txt"), "accepted\n"); unlinkSync(join(f.root, "openspec/changes/demo/execution.yaml"));
   git(f.root, "add", "."); git(f.root, "commit", "-m", "Result"); const commit = git(f.root, "rev-parse", "HEAD");
   // Deleting planning files is not permitted by acceptance; restore the approved one before receipt.
   git(f.root, "checkout", f.a.base, "--", "openspec/changes/demo/execution.yaml"); git(f.root, "commit", "-m", "Restore planning"); const result = git(f.root, "rev-parse", "HEAD"); f.submit(result); f.review("combined");
@@ -137,23 +160,23 @@ test("merge verifies reachable normal and attested squash results, permits unrel
   assert.equal(f.c.status().components.api.deliveryCommit, squashed); assert.equal(readFileSync(join(f.storeRoot, "openspec/changes/shared/tasks.md"), "utf8"), "- [x] 1.1 Deliver API\n");
 });
 
-test("delivery mismatch requires fresh exact snapshot review and independent acceptance", t => {
-  const f = delivery(t); writeFileSync(join(f.root, "output.txt"), "accepted\n"); git(f.root, "add", "."); git(f.root, "commit", "-m", "Accepted"); f.submit(git(f.root, "rev-parse", "HEAD")); f.review("combined");
+test("delivery mismatch requires fresh exact snapshot review and independent acceptance", async t => {
+  const f = (await delivery(t)); writeFileSync(join(f.root, "output.txt"), "accepted\n"); git(f.root, "add", "."); git(f.root, "commit", "-m", "Accepted"); f.submit(git(f.root, "rev-parse", "HEAD")); f.review("combined");
   writeFileSync(join(f.root, "output.txt"), "delivered\n"); git(f.root, "commit", "-am", "Delivered difference"); const commit = git(f.root, "rev-parse", "HEAD");
   assert.throws(() => f.merge(commit), /snapshot|fresh|accept/i);
   f.submit(commit, "delivered-receipt"); f.review("combined"); f.merge(commit); assert.equal(f.c.status().components.api.deliveryCommit, commit);
 });
 
-test("completion binds latest final review and explicit consent; final milestones and archives remain separate", t => {
-  const f = delivery(t, true); f.submit(f.a.base); f.review("combined"); assert.throws(() => f.c.completionPreview({}), /merged|final/i); f.merge(f.a.base);
+test("completion binds latest final review and explicit consent; final milestones and archives remain separate", async t => {
+  const f = (await delivery(t, true)); f.submit(f.a.base); f.review("combined"); assert.throws(() => f.c.completionPreview({}), /merged|final/i); f.merge(f.a.base);
   assert.equal(readFileSync(join(f.storeRoot, "openspec/changes/shared/tasks.md"), "utf8"), "- [ ] 1.1 Deliver API\n"); f.review("final");
   assert.equal(readFileSync(join(f.storeRoot, "openspec/changes/shared/tasks.md"), "utf8"), "- [x] 1.1 Deliver API\n");
   const p = f.c.completionPreview({}); assert.throws(() => f.c.complete({ token: p.token, approvedBy: "", expectedHead: p.head, id: "complete", operationId: "op-complete" }), /consent|explicit/i);
   const args = f.complete(); assert.equal(f.c.complete(args).created, false); assert.equal(f.c.status().phase, "completed"); assert.equal(f.c.status().archive, "pending");
 });
 
-test("approved postmerge archive prepares OpenSpec commits and requires canonical content delivery for every target", t => {
-  const f = delivery(t); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
+test("approved postmerge archive prepares OpenSpec commits and requires canonical content delivery for every target", async t => {
+  const f = (await delivery(t)); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
   git(f.storeRoot, "branch", "contracts-main");
   const scope = { componentIds: ["api"], includeStore: true, storeDeliveryBranch: "contracts-main" };
   assert.throws(() => f.c.archivePreview({ scope: { ...scope, storeDeliveryBranch: undefined } }), /branch|Store/i);
@@ -173,8 +196,8 @@ test("approved postmerge archive prepares OpenSpec commits and requires canonica
   assert.equal(f.c.status().archive, "archived");
 });
 
-test("rewritten delivered snapshot revalidation does not require assigned-base ancestry", t => {
-  const f = delivery(t); writeFileSync(join(f.root, "output.txt"), "accepted output\n"); git(f.root, "commit", "-am", "Accepted output"); f.submit(git(f.root, "rev-parse", "HEAD")); f.review("combined");
+test("rewritten delivered snapshot revalidation does not require assigned-base ancestry", async t => {
+  const f = (await delivery(t)); writeFileSync(join(f.root, "output.txt"), "accepted output\n"); git(f.root, "commit", "-am", "Accepted output"); f.submit(git(f.root, "rev-parse", "HEAD")); f.review("combined");
   git(f.root, "checkout", "--orphan", "rewritten");
   writeFileSync(join(f.root, "output.txt"), "rewritten delivery\n"); git(f.root, "add", "."); git(f.root, "commit", "-m", "Rewritten snapshot");
   const commit = git(f.root, "rev-parse", "HEAD"); git(f.root, "branch", "-f", "main", commit);
@@ -186,8 +209,8 @@ test("rewritten delivered snapshot revalidation does not require assigned-base a
   f.merge(commit, { mergeStyle: "rebase" }); assert.equal(f.c.status().components.api.deliveryCommit, commit);
 });
 
-test("archive interruption retains evidence and never blindly reruns; recovery checks scope", t => {
-  const f = delivery(t); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
+test("archive interruption retains evidence and never blindly reruns; recovery checks scope", async t => {
+  const f = (await delivery(t)); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
   const scope = { componentIds: ["api"], includeStore: false };
   let p = f.c.archivePreview({ scope }); f.c.approveArchive({ scope, token: p.token, approvedBy: "user", expectedHead: p.head, id: "archive-approval", operationId: "op-archive-approval" });
   p = f.c.archivePreview({ scope }); const args = { scope, token: p.token, expectedHead: p.head, id: "archive", operationId: "op-archive" };
@@ -199,8 +222,8 @@ test("archive interruption retains evidence and never blindly reruns; recovery c
   const receipt = f.c.inspectArchivePreparation({ operationId: "op-archive" }); assert.ok(receipt.targets.api.reason); assert.equal(f.c.status().archive, "pending");
 });
 
-test("archive preparation rejects unrelated scope even when OpenSpec exits successfully", t => {
-  const f = delivery(t); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
+test("archive preparation rejects unrelated scope even when OpenSpec exits successfully", async t => {
+  const f = (await delivery(t)); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
   const scope = { componentIds: ["api"], includeStore: false };
   let p = f.c.archivePreview({ scope }); f.c.approveArchive({ scope, token: p.token, approvedBy: "user", expectedHead: p.head, id: "archive-approval", operationId: "op-archive-approval" });
   p = f.c.archivePreview({ scope }); f.control({ archiveExtraFile: true });
@@ -208,16 +231,16 @@ test("archive preparation rejects unrelated scope even when OpenSpec exits succe
   assert.equal(f.c.snapshot().records.filter(r => r.type === "archive-prepared").length, 0);
 });
 
-test("changed deletion state on delivery requires fresh independent checks and review", t => {
-  const f = delivery(t); unlinkSync(join(f.root, "output.txt")); git(f.root, "commit", "-am", "Accepted deletion"); f.submit(git(f.root, "rev-parse", "HEAD")); f.review("combined");
+test("changed deletion state on delivery requires fresh independent checks and review", async t => {
+  const f = (await delivery(t)); unlinkSync(join(f.root, "output.txt")); git(f.root, "commit", "-am", "Accepted deletion"); f.submit(git(f.root, "rev-parse", "HEAD")); f.review("combined");
   git(f.root, "checkout", f.a.base, "--", "output.txt"); git(f.root, "commit", "-am", "Delivered restored path");
   const commit = git(f.root, "rev-parse", "HEAD"); const p = f.c.mergePreview({ componentId: "api", deliveryCommit: commit, mergeStyle: "merge", prUrl: "https://example.test/pr/1", attestedBy: "operator" });
   assert.deepEqual(p.mismatches, ["output.txt"]); assert.throws(() => f.merge(commit), /fresh|snapshot|accept/i);
 });
 
-test("delivered acceptance reruns approved checks independently and retains failing evidence", t => {
+test("delivered acceptance reruns approved checks independently and retains failing evidence", async t => {
   const check = ["node", "-e", "if(require('node:fs').readFileSync('output.txt','utf8').includes('bad')) process.exit(7)"];
-  const f = delivery(t, false, { checks: [check] }); writeFileSync(join(f.root, "output.txt"), "accepted\n"); git(f.root, "commit", "-am", "Accepted"); f.submit(git(f.root, "rev-parse", "HEAD")); f.review("combined");
+  const f = (await delivery(t, false, { checks: [check] })); writeFileSync(join(f.root, "output.txt"), "accepted\n"); git(f.root, "commit", "-am", "Accepted"); f.submit(git(f.root, "rev-parse", "HEAD")); f.review("combined");
   writeFileSync(join(f.root, "output.txt"), "bad delivered\n"); git(f.root, "commit", "-am", "Delivered difference"); const commit = git(f.root, "rev-parse", "HEAD");
   const input = { componentId: "api", deliveryCommit: commit, mergeStyle: "merge", prUrl: "https://example.test/pr/1", attestedBy: "operator" }, p = f.c.deliveryAcceptancePreview(input);
   const args = { ...input, token: p.token, expectedHead: p.head, id: "delivery-accept", operationId: "op-delivery-accept", review: { commit, reviewedBy: "reviewer", summary: "Reviewed delivered result", findings: [] } };
@@ -228,8 +251,8 @@ test("delivered acceptance reruns approved checks independently and retains fail
   assert.equal(f.c.snapshot().records.filter(r => r.type === "delivery-accepted").length, 0); assert.throws(() => f.merge(commit), /fresh|snapshot|accept/i);
 });
 
-test("new merged tuple invalidates completion consent and requires latest final review", t => {
-  const f = delivery(t, true); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final");
+test("new merged tuple invalidates completion consent and requires latest final review", async t => {
+  const f = (await delivery(t, true)); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final");
   const oldPreview = f.c.completionPreview({}); f.complete();
   writeFileSync(join(f.root, "unrelated.txt"), "later canonical\n"); git(f.root, "add", "."); git(f.root, "commit", "-m", "Later delivered snapshot");
   const input = { componentId: "api", deliveryCommit: git(f.root, "rev-parse", "HEAD"), mergeStyle: "merge", prUrl: "https://example.test/pr/2", attestedBy: "operator" }, p = f.c.mergePreview(input);
@@ -241,8 +264,8 @@ test("new merged tuple invalidates completion consent and requires latest final 
   assert.throws(() => f.c.completionPreview({}), /final|review/i);
 });
 
-test("explicit inspected archive recovery resumes produced result without rerunning OpenSpec", t => {
-  const f = delivery(t); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
+test("explicit inspected archive recovery resumes produced result without rerunning OpenSpec", async t => {
+  const f = (await delivery(t)); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
   const scope = { componentIds: ["api"], includeStore: false }; let p = f.c.archivePreview({ scope });
   f.c.approveArchive({ scope, token: p.token, approvedBy: "user", expectedHead: p.head, id: "archive-approval", operationId: "op-archive-approval" });
   p = f.c.archivePreview({ scope }); const args = { scope, token: p.token, expectedHead: p.head, id: "archive", operationId: "op-archive" };
@@ -259,15 +282,15 @@ test("explicit inspected archive recovery resumes produced result without rerunn
   assert.equal(f.c.status().archive, "archived"); assert.equal(f.c.prepareArchive(args)[0].created, false);
 });
 
-test("portable archive records cannot grant unapproved scope or falsely claim delivery", t => {
-  const f = delivery(t); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
+test("portable archive records cannot grant unapproved scope or falsely claim delivery", async t => {
+  const f = (await delivery(t)); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
   const completed = f.c.snapshot().records.find(r => r.type === "completed");
   const record = { version: 1, kind: "event", featureId: "feature", id: "forged", operationId: "op-forged", createdAt: "2026-10-05T12:00:00Z", sequence: 99, type: "archive-prepared", componentId: "api", commit: f.a.base, base: f.a.base, branch: "main", paths: ["openspec/specs/demo/spec.md"], completionEventId: completed.id, snapshotToken: "f".repeat(64), evidence: "Claimed archive" };
   assert.throws(() => f.c.store.writeRecord({ record, expectedHead: git(f.storeRoot, "rev-parse", "HEAD") }), /approval|scope|consent/i);
 });
 
-test("atomic merge task update recovers one exact record after interrupted ref update", t => {
-  const f = delivery(t); f.submit(f.a.base); f.review("combined");
+test("atomic merge task update recovers one exact record after interrupted ref update", async t => {
+  const f = (await delivery(t)); f.submit(f.a.base); f.review("combined");
   const input = { componentId: "api", deliveryCommit: f.a.base, mergeStyle: "merge", prUrl: "https://example.test/pr/1", attestedBy: "operator" }, p = f.c.mergePreview(input);
   const args = { ...input, token: p.token, expectedHead: p.head, id: "merge", operationId: "op-merge" }, persist = f.c.store.writeRecord.bind(f.c.store);
   let once = true; f.c.store.writeRecord = options => { const result = persist(options); if (options.record.type === "merged" && once) { once = false; throw new Error("simulated interruption after ref update"); } return result; };
@@ -277,8 +300,8 @@ test("atomic merge task update recovers one exact record after interrupted ref u
   assert.equal(git(f.storeRoot, "rev-parse", "HEAD"), head);
 });
 
-test("completion can consent to unchanged component archive scope and canonical delivery rejects mismatch", t => {
-  const f = delivery(t); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final");
+test("completion can consent to unchanged component archive scope and canonical delivery rejects mismatch", async t => {
+  const f = (await delivery(t)); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final");
   const scope = { componentIds: ["api"], includeStore: false }; f.complete(scope);
   const p = f.c.archivePreview({ scope }); f.c.prepareArchive({ scope, token: p.token, expectedHead: p.head, id: "archive", operationId: "op-archive" });
   const prepared = f.c.snapshot().records.find(r => r.type === "archive-prepared"); assert.equal(git(f.root, "rev-parse", prepared.preparedBranch), prepared.commit);
@@ -289,8 +312,8 @@ test("completion can consent to unchanged component archive scope and canonical 
   assert.equal(f.c.status().archive, "prepared"); assert.equal(f.c.status().phase, "completed");
 });
 
-test("archive recovery rejects altered planning bytes rather than normalizing them", t => {
-  const f = delivery(t); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
+test("archive recovery rejects altered planning bytes rather than normalizing them", async t => {
+  const f = (await delivery(t)); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
   const scope = { componentIds: ["api"], includeStore: false }; let p = f.c.archivePreview({ scope });
   f.c.approveArchive({ scope, token: p.token, approvedBy: "user", expectedHead: p.head, id: "archive-approval", operationId: "op-archive-approval" });
   p = f.c.archivePreview({ scope }); f.control({ archiveCrash: true }); assert.throws(() => f.c.prepareArchive({ scope, token: p.token, expectedHead: p.head, id: "archive", operationId: "op-archive" }), /archive/i);
@@ -299,15 +322,15 @@ test("archive recovery rejects altered planning bytes rather than normalizing th
   assert.throws(() => f.c.recoverArchivePreparation({ operationId: "op-archive", targetId: "api", attestedBy: "operator" }), /bytes|source|planning/i);
 });
 
-test("shared final milestones follow authoritative approval history rather than approval timestamps", t => {
-  const f = delivery(t, true, { beforeAssign(f) { f.approve("renewed", { createdAt: "2000-01-01T00:00:00Z" }); } });
+test("shared final milestones follow authoritative approval history rather than approval timestamps", async t => {
+  const f = (await delivery(t, true, { async beforeAssign(f) { (await f.approve("renewed", { createdAt: "2000-01-01T00:00:00Z" })); } }));
   f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final");
   assert.equal(f.c.status().phase, "awaiting-final-approval");
   assert.equal(readFileSync(join(f.storeRoot, "openspec/changes/shared/tasks.md"), "utf8"), "- [x] 1.1 Deliver API\n");
 });
 
-test("same Store canonical and coordination branch supports approved archive and preserves unaffected guidance", t => {
-  const f = delivery(t); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
+test("same Store canonical and coordination branch supports approved archive and preserves unaffected guidance", async t => {
+  const f = (await delivery(t)); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
   const scope = { componentIds: [], includeStore: true, storeDeliveryBranch: "coordination" }; let p = f.c.archivePreview({ scope });
   f.c.approveArchive({ scope, token: p.token, approvedBy: "user", expectedHead: p.head, id: "archive-approval", operationId: "op-archive-approval" });
   p = f.c.archivePreview({ scope }); f.c.prepareArchive({ scope, token: p.token, expectedHead: p.head, id: "archive", operationId: "op-archive" });
@@ -319,8 +342,8 @@ test("same Store canonical and coordination branch supports approved archive and
   assert.equal(f.c.status().phase, "awaiting-approval"); assert.match(f.c.status().blocker, /context|drift|guidance|contract/i);
 });
 
-test("archive commit recovery binds produced blob tree rather than only changed paths", t => {
-  const f = delivery(t); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
+test("archive commit recovery binds produced blob tree rather than only changed paths", async t => {
+  const f = (await delivery(t)); f.submit(f.a.base); f.review("combined"); f.merge(f.a.base); f.review("final"); f.complete();
   const scope = { componentIds: ["api"], includeStore: false }; let p = f.c.archivePreview({ scope });
   f.c.approveArchive({ scope, token: p.token, approvedBy: "user", expectedHead: p.head, id: "archive-approval", operationId: "op-archive-approval" });
   p = f.c.archivePreview({ scope }); const args = { scope, token: p.token, expectedHead: p.head, id: "archive", operationId: "op-archive" };

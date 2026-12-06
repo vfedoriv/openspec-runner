@@ -36,7 +36,7 @@ test("Store setup creates configuration exclusively in declared Store projects",
   execFileSync(process.execPath, starterArgs, { cwd: f.code, encoding: "utf8" }); assert.equal(existsSync(executionPath), true);
   const rules = execFileSync(process.execPath, [cli, "planning-rules", "--agent", "codex", "--store", f.storeRoot, "--component", "api", "--json"], { cwd: f.code, encoding: "utf8" });
   assert.match(rules, /codex/i);
-  const patch = join(f.dir, "settings.json"); writeFileSync(patch, JSON.stringify({ tasks: [{ id: "1.1", model: "override", effort: "low" }] }));
+  const patch = join(f.dir, "settings.json"); writeFileSync(patch, JSON.stringify({ changes: [{ path: ["tasks", "1.1", "model"], value: "override" }, { path: ["tasks", "1.1", "effort"], value: "low" }] }));
   const settingsArgs = [cli, "execution-settings", "demo", "--store", f.storeRoot, "--component", "api", "--file", patch, "--json"];
   const settings = JSON.parse(execFileSync(process.execPath, [...settingsArgs, "--dry-run"], { cwd: f.code, encoding: "utf8" }));
   assert.equal(settings.applied, false); assert.doesNotMatch(readFileSync(executionPath, "utf8"), /override/);
@@ -54,6 +54,6 @@ test("Store setup creates configuration exclusively in declared Store projects",
   assert.equal(diagnosis.checks.find(check => check.id === "config").status, "ready");
   assert.equal(diagnosis.planningRoot, join(f.storeRoot, "components/api"));
   const outside = join(f.dir, "outside"); cpSync(join(f.storeRoot, "components/api"), outside, { recursive: true });
-  assert.throws(() => editExecutionSettings("demo", { tasks: [{ id: "1.1", model: "other" }] }, undefined, f.storeRoot, outside), /Store.*root|planning.*root/i);
+  assert.throws(() => editExecutionSettings("demo", { changes: [{ path: ["tasks", "1.1", "model"], value: "other" }] }, undefined, f.storeRoot, outside), /Store.*root|planning.*root/i);
   assert.equal(existsSync(join(f.code, "openspec")), false);
 });

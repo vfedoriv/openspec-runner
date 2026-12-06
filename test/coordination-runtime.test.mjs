@@ -28,8 +28,8 @@ function secondFeature(f) {
   return new CoordinationStore({ root: f.storeRoot, featureId: "second" });
 }
 
-test("real Git coordinator operations isolate identical IDs across features and retain retry identity", t => {
-  const f = deliveredStoreFixture(t, ["api"]), a = f.c.store;
+test("real Git coordinator operations isolate identical IDs across features and retain retry identity", async t => {
+  const f = (await deliveredStoreFixture(t, ["api"])), a = f.c.store;
   const b = secondFeature(f);
   const input = { id: "same", operationId: "same", expectedHead: f.head() };
   const run = (store, value) => coordinationOperation({ store, input, action: "archive", initialize: () => ({ value }), execute: ({ journal }) => journal.data.value });
@@ -51,8 +51,8 @@ test("real Git coordinator operations isolate identical IDs across features and 
   assert.notEqual(archiveJournalPath({ store: a, operationId: "same" }), archiveJournalPath({ store: b, operationId: "same" }));
 });
 
-test("unscoped v2 legacy journal blocks execution and archive inspection without adopting data", t => {
-  const f = deliveredStoreFixture(t, ["api"]), path = join(f.storeRoot, ".git/openspec-runner/archive/legacy.json");
+test("unscoped v2 legacy journal blocks execution and archive inspection without adopting data", async t => {
+  const f = (await deliveredStoreFixture(t, ["api"])), path = join(f.storeRoot, ".git/openspec-runner/archive/legacy.json");
   mkdirSync(join(path, ".."), { recursive: true }); writeFileSync(path, JSON.stringify({ input: { id: "legacy", operationId: "legacy", expectedHead: f.head() }, expectedHead: f.head(), data: { unknownOwner: true } }));
   const input = { id: "legacy", operationId: "legacy", expectedHead: f.head() };
   assert.throws(() => coordinationOperation({ store: f.c.store, input, action: "archive", initialize: () => assert.fail("must not initialize"), execute: () => assert.fail("must not execute") }), /legacy.*journal.*reconcil/i);
@@ -62,8 +62,8 @@ test("unscoped v2 legacy journal blocks execution and archive inspection without
   assert.ok(readFileSync(path, "utf8").includes("unknownOwner"));
 });
 
-test("v1 runtime roots remain unchanged and v2 IDs are validated", t => {
-  const f = deliveredStoreFixture(t, ["api"]), store = f.c.store;
+test("v1 runtime roots remain unchanged and v2 IDs are validated", async t => {
+  const f = (await deliveredStoreFixture(t, ["api"])), store = f.c.store;
   const legacy = { root: store.root, featureId: "Feature", readManifest: () => ({ version: 1 }) };
   assert.equal(coordinationJournalPath({ store: legacy, area: "review", operationId: "Operation" }), join(f.storeRoot, ".git/openspec-runner/review/Operation.json"));
   assert.equal(coordinationRuntimePath({ store: legacy, area: "archive-checkouts", operationId: "Operation", componentId: "API", legacyRoot: f.code }), join(f.code, ".git/openspec-runner/archive-checkouts/Operation/API"));
@@ -71,8 +71,8 @@ test("v1 runtime roots remain unchanged and v2 IDs are validated", t => {
   for (const extra of [{ area: "../escape" }, { componentId: "../escape" }, { store: { ...legacy, featureId: "../escape" } }]) assert.throws(() => coordinationRuntimePath({ store, area: "review", operationId: "safe", ...extra }), /ID|unsafe/i);
 });
 
-test("tuple coordinator executes identical review IDs in each feature checkout and preserves interruption guards", t => {
-  const f = deliveredStoreFixture(t, ["api"]), second = secondFeature(f), counter = join(f.dir, "review-checkouts.txt");
+test("tuple coordinator executes identical review IDs in each feature checkout and preserves interruption guards", async t => {
+  const f = (await deliveredStoreFixture(t, ["api"])), second = secondFeature(f), counter = join(f.dir, "review-checkouts.txt");
   const preview = f.c.reviewPreview({ stage: "combined" });
   preview.verification = [{ componentId: "api", command: ["node", "-e", `require('node:fs').appendFileSync(${JSON.stringify(counter)}, process.cwd()+'\\n'); console.log('Verified exact feature checkout')`] }];
   const review = { tuple: preview.tuple, token: preview.token, reviewedBy: "operator", summary: "Reviewed exact tuple", findings: [] };
@@ -88,8 +88,8 @@ test("tuple coordinator executes identical review IDs in each feature checkout a
   assert.equal(readFileSync(counter, "utf8").trim().split("\n").length, 2);
 });
 
-test("long coordinator execution releases settings guard while its durable intent blocks settings", t => {
-  const f = deliveredStoreFixture(t, ["api"]), store = f.c.store;
+test("long coordinator execution releases settings guard while its durable intent blocks settings", async t => {
+  const f = (await deliveredStoreFixture(t, ["api"])), store = f.c.store;
   const input = { id: "phase-check", operationId: "phase-check", expectedHead: f.head() };
   const { withStoreSettingsMutation } = mutation;
   const path = coordinationJournalPath({ store, area: "archive", operationId: input.operationId });
@@ -111,8 +111,8 @@ test("long coordinator execution releases settings guard while its durable inten
 });
 
 
-test("quiescent runner checks/setup draft can be saved before ordered manifest consistency is restored", t => {
-  const f = deliveredStoreFixture(t, ["api"]), target = discoverStoreSettings({ storeRoot: f.storeRoot, componentId: "api" }).find(target => target.kind === "runner");
+test("quiescent runner checks/setup draft can be saved before ordered manifest consistency is restored", async t => {
+  const f = (await deliveredStoreFixture(t, ["api"])), target = discoverStoreSettings({ storeRoot: f.storeRoot, componentId: "api" }).find(target => target.kind === "runner");
   const setup = [["node", "-e", "console.log('draft setup')"]], patch = { changes: [{ path: ["setup"], value: setup }] };
   const preview = editStoreSettings(target, patch);
   assert.ok(preview.nextSteps.some(step => /setup.*disagrees/.test(step)));

@@ -19,16 +19,36 @@ if (!Number.isSafeInteger(timeout) || timeout <= 0) throw new Error("OPENSPEC_TE
 // lower contention; concurrent child deadlines of 270s/590s expired. These finite
 // file budgets exceed their child deadlines to preserve diagnostics and cleanup.
 // The Copilot Store fixture runs implementation/review/repair for both surfaces.
+// Current-contract runner/feature suites now await provider preflight at each
+// approval and launch; observed focused runs reached 300s while still completing
+// lifecycle assertions. Keep finite file budgets for those sequential suites.
+// Component native cases took297s before added peer/payload drift coverage.
+// Copilot and Store-only native children progressed to cleanup by600s/1335s;
+// their named budgets retain finite scheduling and outer diagnostic margins.
+// Named integration budgets use full1 case totals and the measured ~1.49x
+// Windows timing ratio, plus finite scheduling and native-cleanup margins.
+// Global/default file timeout and explicit timeout overrides remain unchanged.
 const integrationTimeouts = new Map([
-  [fileURLToPath(new URL("../store-execution.test.mjs", import.meta.url)), 420000],
-  [fileURLToPath(new URL("../store-only-multi-repo.test.mjs", import.meta.url)), 900000],
-  [fileURLToPath(new URL("../copilot-store-lifecycle.test.mjs", import.meta.url)), 600000],
+  [fileURLToPath(new URL("../coordination-delivery.test.mjs", import.meta.url)), 600000],
+  [fileURLToPath(new URL("../coordination-runtime.test.mjs", import.meta.url)), 480000],
+  [fileURLToPath(new URL("../coordination-settings.test.mjs", import.meta.url)), 360000],
+  [fileURLToPath(new URL("../store-integration-artifacts.test.mjs", import.meta.url)), 480000],
+  [fileURLToPath(new URL("../component.test.mjs", import.meta.url)), 540000],
+  [fileURLToPath(new URL("../store-settings-acceptance.test.mjs", import.meta.url)), 720000],
+  [fileURLToPath(new URL("../runner.test.mjs", import.meta.url)), 600000],
+  [fileURLToPath(new URL("../feature.test.mjs", import.meta.url)), 600000],
+  [fileURLToPath(new URL("../store-execution.test.mjs", import.meta.url)), 600000],
+  [fileURLToPath(new URL("../store-only-multi-repo.test.mjs", import.meta.url)), 1620000],
+  [fileURLToPath(new URL("../copilot-store-lifecycle.test.mjs", import.meta.url)), 780000],
 ]);
 const fileSet = new Set(files), timers = new Map();
 const controller = new AbortController();
 const abort = () => { process.exitCode = 1; controller.abort(new Error("Test run interrupted")); };
 process.once("SIGINT", abort); process.once("SIGTERM", abort);
-const stream = run({ files, concurrency: 4, signal: controller.signal });
+// Native Windows process/Git work improved at two files in the bounded
+// comparison; keep POSIX throughput and per-test concurrency scenarios intact.
+const concurrency = process.platform === "win32" ? 2 : 4;
+const stream = run({ files, concurrency, signal: controller.signal });
 // Consume queued events too: Node 22 can emit its first file-start before run()
 // returns, so attaching an EventEmitter listener would miss that watchdog.
 async function* monitored(source) {
