@@ -800,8 +800,12 @@ Blocked catalog entries remain inspectable and cannot be selected for execution.
 Policy previews save one file with the exact reviewed token. Guidance Create
 saves retained content only; Activate previews/saves the runner pointer separately.
 Restore bundled guidance removes that pointer and retains the content file.
-Refresh rereads persisted values and keeps drafts separated by project/harness,
-with task drafts also separated by change and canonical role source. A stale
+Refresh rereads persisted values and keeps policy drafts separated by project/harness.
+Task drafts follow the selected project's change-wide implementation harness,
+independently of the policy harness being browsed; role drafts also retain their
+canonical source. Explicit task/role capability refreshes use their own harness.
+Known unsupported context overrides show their reason, while saved tuples remain
+inspectable. A stale
 save retains its draft and requires a fresh preview. Approved snapshots, satisfied
 tasks and active work are inspect-only.
 

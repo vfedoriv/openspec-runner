@@ -1,4 +1,5 @@
-import type { HarnessModelPolicy, ModelProfile, ModelPolicy } from "./model-policy-types.js";
+import type { HarnessModelPolicy, ModelProfile, ModelPolicy, ModelCapabilitySnapshot } from "./model-policy-types.js";
+import type { ModelCatalog } from "./model-catalog.js";
 import type { SettingsField } from "./dashboard-settings.js";
 import type { SettingsPatch } from "./settings-types.js";
 import { evaluateModelPolicy } from "./model-policy.js";
@@ -38,8 +39,19 @@ export function planningChoiceAllowed(policy: ModelPolicy | null | undefined, ha
   const access = policy?.harnesses[harness]?.access;
   return !access?.deny.includes(model) && (access?.mode !== "allowlist" || access.allow.includes(model));
 }
-export function planningExplain(policy: ModelPolicy | undefined, harness: "codex" | "claude", role: "implementation" | "review" | "repair", choice: { model: string; effort?: string; contextWindowTokens?: number }, taskType?: string, subject: "task" | "role" = role === "implementation" ? "task" : "role") {
-  return evaluateModelPolicy({ policy, harness, role, subject, taskType, choice });
+export function planningCapabilitySnapshot(evidence: { catalog: ModelCatalog; capabilities: { contextWindow?: { status?: string } } } | undefined): ModelCapabilitySnapshot | undefined {
+  if (!evidence) return undefined;
+  const status = evidence.capabilities?.contextWindow?.status;
+  return {
+    status: evidence.catalog.status === "unavailable" && !["supported", "unsupported"].includes(status ?? "") ? "unavailable" : "available",
+    fresh: true,
+    exhaustive: evidence.catalog.status === "available" && evidence.catalog.exhaustive === true,
+    models: evidence.catalog.entries.filter(entry => entry.provenance.includes("discovered")).map(entry => ({ selector: entry.selector, allowedEfforts: entry.effortSupport === "unsupported" ? [] : entry.efforts, maxContextWindowTokens: entry.discoveredContextWindowTokens })),
+    ...(status === "supported" ? { contextOverrideSupported: true } : status === "unsupported" ? { contextOverrideSupported: false } : {}),
+  };
+}
+export function planningExplain(policy: ModelPolicy | undefined, harness: "codex" | "claude", role: "implementation" | "review" | "repair", choice: { model: string; effort?: string; contextWindowTokens?: number }, taskType?: string, subject: "task" | "role" = role === "implementation" ? "task" : "role", capabilities?: ModelCapabilitySnapshot) {
+  return evaluateModelPolicy({ policy, harness, role, subject, taskType, choice, capabilities });
 }
 export function planningDecisionKey(selection: unknown, harness: string, digest: string, source: unknown, subject: string): string {
   return JSON.stringify([selection, harness, digest, source, subject]);

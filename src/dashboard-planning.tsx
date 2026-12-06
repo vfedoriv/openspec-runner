@@ -6,11 +6,12 @@ import type { HarnessModelPolicy, ModelPolicy, PolicyDecision } from "./model-po
 import type { SettingsEdit, SettingsPatch, SettingsPreview, PlanningProjectSelection } from "./settings-types.js";
 import type { SettingsField } from "./dashboard-settings.js";
 import type { ModelCatalog } from "./model-catalog.js";
+import { samePath } from "./platform-paths.js";
 import { dashboardFrame, dashboardLayout, wrapDashboardText } from "./dashboard-layout.js";
 import { safeText } from "./dashboard-view.js";
 import { runDashboardPlanning } from "./dashboard-action-runner.js";
 import { planningScopes, type PlanningScope, type PlanningRequest } from "./dashboard-planning-transport.js";
-import { emptyPlanningHarness, planningHarnessForForms, planningSections, planningPolicyFields, planningProfilePatch, planningChoiceAllowed, planningExplain, planningDecisionKey } from "./dashboard-planning-forms.js";
+import { emptyPlanningHarness, planningHarnessForForms, planningSections, planningPolicyFields, planningProfilePatch, planningChoiceAllowed, planningExplain, planningCapabilitySnapshot, planningDecisionKey } from "./dashboard-planning-forms.js";
 
 type Row = { label: string; field?: SettingsField; value?: unknown; run?: () => void; readonly?: boolean };
 type Choice = { harness: string; model: string; effort?: string; contextWindowTokens?: number };
@@ -39,18 +40,19 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
   const [scopeIndex, setScopeIndex] = useState(() => Math.max(0, scopes.findIndex(s => (!selection || JSON.stringify(s.selection) === JSON.stringify(selection)) && (!source || Boolean(s.pinned) === (source === "pinned")))));
   const scope = scopes[Math.min(scopeIndex, scopes.length - 1)];
   const [harness, setHarness] = useState<"codex" | "claude">("codex");
+  const projectIdentity = JSON.stringify([scope.selection, scope.pinned]);
   const identity = JSON.stringify([scope.selection, scope.pinned, harness]);
   const [drafts, setDrafts] = useState<Record<string, ScopedDraft>>({});
   const draft = drafts[identity] ?? { changed: [], execution: [] };
   const updateDraft = (fn: (d: ScopedDraft) => ScopedDraft) => setDrafts(previous => ({ ...previous, [identity]: fn(previous[identity] ?? { changed: [], execution: [] }) }));
   const [section, setSection] = useState(0), [index, setIndex] = useState(0), [offset, setOffset] = useState(0);
   const [policyEnvelope, setPolicyEnvelope] = useState<any>(), [guidance, setGuidance] = useState<any>(), [supplement, setSupplement] = useState<any>();
-  const [catalog, setCatalog] = useState<ModelCatalog>(), [capabilities, setCapabilities] = useState<any>();
+  const [catalogEvidence, setCatalogEvidence] = useState<Record<string, { catalog: ModelCatalog; capabilities: any }>>({});
   const [recommendations, setRecommendations] = useState<any>(), [change, setChange] = useState("");
   const [assignmentRows, setAssignmentRows] = useState<any[]>(), [assignmentHarness, setAssignmentHarness] = useState<string>();
   const [roleSource, setRoleSource] = useState<string>("");
-  const taskIdentity = JSON.stringify([identity, change]);
-  const roleIdentity = JSON.stringify([identity, change, roleSource]);
+  const taskIdentity = JSON.stringify([projectIdentity, change]);
+  const roleIdentity = JSON.stringify([projectIdentity, change, roleSource]);
   const taskDraft = drafts[taskIdentity] ?? { changed: [], execution: [] };
   const roleDraftState = drafts[roleIdentity];
   const updateTaskDraft = (fn: (d: ScopedDraft) => ScopedDraft) => setDrafts(previous => ({ ...previous, [taskIdentity]: fn(previous[taskIdentity] ?? { changed: [], execution: [] }) }));
@@ -69,7 +71,14 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
   const explicitHarness = policyEnvelope?.document?.explicit?.harnesses?.[harness];
   const current = effectivePolicy?.harnesses[harness] ?? planningHarnessForForms(explicitHarness);
   const policy = draft.policy ?? current;
-  const futurePolicy: ModelPolicy = { version: 1, harnesses: { ...effectivePolicy?.harnesses, [harness]: policy } };
+  const futurePolicy: ModelPolicy = { version: 1, harnesses: { ...effectivePolicy?.harnesses } };
+  for (const agent of ["codex", "claude"] as const) {
+    const scoped = drafts[JSON.stringify([scope.selection, scope.pinned, agent])]?.policy;
+    if (scoped) futurePolicy.harnesses[agent] = scoped;
+  }
+  const evidenceKey = (agent: string) => JSON.stringify([projectIdentity, agent, policyEnvelope?.document?.sourceDigest ?? policyEnvelope?.modelPolicy?.digest ?? "absent"]);
+  const evidenceFor = (agent: string) => catalogEvidence[evidenceKey(agent)];
+  const catalog = evidenceFor(harness)?.catalog, capabilities = evidenceFor(harness)?.capabilities;
   const pinned = !!scope.pinned;
   const editable = !pinned && policyEnvelope?.document?.target?.editable === true;
   const readOnlyReason = pinned ? "Approved snapshot is inspect-only; choose the current canonical project for future settings" : policyEnvelope?.document?.target?.reason ?? "Set up the selected planning project before editing";
@@ -78,18 +87,34 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
     ...snapshot.settings?.targets.filter(t => t.kind === "execution" && scope.selection.kind === "store" && t.selection.storeRoot === scope.selection.storeRoot && t.selection.componentId === scope.selection.componentId).map(t => t.selection.change).filter((v): v is string => !!v) ?? [],
     ...(scope.pinned ? [scope.pinned.change] : []),
   ])];
-  const feature = snapshot.features.find(f => f.change === change && f.origin === "local");
+  const feature = snapshot.features.find(f => {
+    if (f.change !== change || f.origin !== "local") return false;
+    if (scope.pinned) return f.executionScope?.store === (scope.selection.kind === "store" ? scope.selection.storeRoot : undefined) && f.executionScope?.feature === scope.pinned.feature && f.executionScope?.component === scope.pinned.component && f.executionScope?.assignment === scope.pinned.assignment;
+    return scope.selection.kind === "local" && !f.executionScope && samePath(scope.selection.root, snapshot.repository.root) && (!f.state?.planningRoot || samePath(f.state.planningRoot, scope.selection.root));
+  });
   const tasks = assignmentRows?.map(row => {
     const runtime = snapshot.tasks.find(t => t.featureId === feature?.id && t.task.id === row.task.id);
     return { ...row, satisfied: runtime?.satisfied ?? row.satisfied, id: runtime?.id ?? `${identity}:${change}:${row.task.id}`, featureId: feature?.id ?? change, harness: assignmentHarness, attempts: runtime?.attempts ?? [] };
   }) ?? snapshot.tasks.filter(t => t.featureId === feature?.id);
+  const configuredTaskHarness = assignmentRows ? assignmentHarness : tasks[0]?.harness;
+  const agentEdit = taskDraft.execution.find(e => e.path.length === 1 && e.path[0] === "agent");
+  const implementationHarness: string | undefined = agentEdit && !agentEdit.remove ? String(agentEdit.value) : configuredTaskHarness;
+  const taskHarness: "codex" | "claude" | undefined = implementationHarness === "codex" || implementationHarness === "claude" ? implementationHarness : undefined;
+  const taskPolicy: HarnessModelPolicy = taskHarness ? futurePolicy.harnesses[taskHarness] ?? emptyPlanningHarness() : emptyPlanningHarness();
+  const taskEvidence = taskHarness ? evidenceFor(taskHarness) : undefined;
+  const taskAssignment = (task: any) => {
+    const assignment = { ...task.assignment };
+    for (const e of taskDraft.execution.filter(e => e.path[0] === "tasks" && e.path[1] === task.task.id)) { if (e.remove) delete assignment[e.path[2]]; else assignment[e.path[2]] = e.value; }
+    return assignment;
+  };
+  const contextReason = (agent: string) => evidenceFor(agent)?.capabilities?.contextWindow?.status === "unsupported" ? evidenceFor(agent)!.capabilities.contextWindow.reason || `${agent} does not support runtime context overrides` : undefined;
   const active = pinned || !!feature?.state?.delegated || feature?.phase === "completed" || snapshot.sessions.some(s => s.featureId === feature?.id && ["preparing", "running", "launching", "manual"].includes(s.phase));
   const begin = (label: string, initial: unknown, commit: (text: string) => void, multiline = false, choices?: string[]) => { const value = initial === undefined ? "" : Array.isArray(initial) ? initial.join("\n") : String(initial); setEditor({ label, text: value, commit, multiline, choices }); setText(value); setCursor(value.length); setNotice(""); };
-  const perform = async (request: PlanningRequest, save = false) => {
+  const perform = async (request: PlanningRequest, save = false, requestHarness = harness) => {
     if (busyRef.current || signal.aborted) return;
     busyRef.current = true; setBusy(true); const own = generation.current;
     try {
-      const result = await runPlanning(snapshot.repository.root, scope, harness, request, signal);
+      const result = await runPlanning(snapshot.repository.root, scope, requestHarness, request, signal);
       if (generation.current !== own || signal.aborted) return;
       if (request.operation === "preview") { setPreview({ result, request }); setOffset(0); }
       else if (save) {
@@ -97,7 +122,7 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
         if (request.resource === "policy") updateDraft(d => ({ ...d, policy: undefined, changed: [] }));
         if (request.resource === "execution") updateTaskDraft(d => ({ ...d, execution: [] }));
         setNotice("Saved one file. Commit, repair affected drafts and renew approval separately. Running attempts retain pinned settings."); onSaved(); await load(own, true);
-      } else if (request.resource === "catalog") { setCatalog(result.catalog); setCapabilities(result.capabilities); }
+      } else if (request.resource === "catalog") { setCatalogEvidence(previous => ({ ...previous, [evidenceKey(requestHarness)]: { catalog: result.catalog, capabilities: result.capabilities } })); }
       else if (request.resource === "recommendations") { setRecommendations(result); decisions.current.clear(); setEvidence(["Policy against change · affected task and role assignments (read-only)", ...result.tasks.flatMap((r: any) => [`Task ${r.task} · ${sourceLabel(r.source)}`, ...decisionLines(r)]), ...result.roles.flatMap((r: any) => [`Role ${r.role} · ${sourceLabel(r.source)}`, ...decisionLines(r)]), "Planning recommendation is advice only; it does not control this session", ...decisionLines(result.planning)]); setOffset(0); }
       else if (request.resource === "coordination") setEvidence(["Canonical role settings", ...Object.entries(result.explicit?.components ?? {}).flatMap(([id, c]: [string, any]) => [`Component ${id}`, ...Object.entries(c.settings ?? {}).map(([r, v]) => `${r}: ${JSON.stringify(v)}`)])]);
     } catch (error) { if (generation.current === own && !signal.aborted) { setNotice(safeText((error as Error).message)); if (request.operation === "apply") setPreview(undefined); } }
@@ -122,9 +147,10 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
     if (errors.length) setNotice(errors.map(r => safeText(r.reason?.message ?? r.reason)).join("; "));
   };
   useEffect(() => {
-    const own = ++generation.current; setPolicyEnvelope(undefined); setGuidance(undefined); setSupplement(undefined); setCatalog(undefined); setCapabilities(undefined); setRecommendations(undefined); setAssignmentRows(undefined); setRoleSource(""); decisions.current.clear(); setPreview(undefined); setEditor(undefined); setEvidence(undefined); setChange(scope.pinned?.change ?? ""); setSelectedTasks([]); setFilter(""); setIndex(0); setOffset(0); setNotice(""); void load(own);
+    const own = ++generation.current; setPolicyEnvelope(undefined); setGuidance(undefined); setSupplement(undefined); setRecommendations(undefined); decisions.current.clear(); setPreview(undefined); setEditor(undefined); setEvidence(undefined); setIndex(0); setOffset(0); setNotice(""); void load(own);
     return () => { generation.current++; };
   }, [identity, signal]);
+  useEffect(() => { setChange(scope.pinned?.change ?? ""); setAssignmentRows(undefined); setAssignmentHarness(undefined); setRoleSource(""); setCanonicalDocuments({}); setSelectedTasks([]); setFilter(""); }, [projectIdentity]);
   useEffect(() => { if (!busyRef.current) void load(); }, [snapshot.collectedAt]);
   useEffect(() => {
     if (!recommendations || scope.selection.kind !== "store" || pinned) return;
@@ -144,7 +170,7 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
       if (alive && !signal.aborted) { setAssignmentRows(result.tasks); setAssignmentHarness(result.harness); }
     }).catch(error => { if (alive) setNotice(safeText(error.message)); });
     return () => { alive = false; };
-  }, [identity, change, snapshot.collectedAt]);
+  }, [projectIdentity, change, snapshot.collectedAt]);
   const stagePolicy = (path: string[], value: unknown, remove = false) => {
     if (!editable) { setNotice(readOnlyReason); return; }
     const next = structuredClone(policy) as any; let parent = next;
@@ -155,10 +181,18 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
   const stageExecution = (edits: SettingsEdit[]) => {
     if (active || !editable) { setNotice(active ? "Active, completed or pinned work is inspect-only; use the canonical coordinator after work is quiescent" : readOnlyReason); return; }
     if (edits.some(e => e.path[0] === "tasks" && tasks.some(t => t.task.id === e.path[1] && (t.task.completed || t.satisfied || t.attempts.at(-1)?.phase === "integrated")))) { setNotice("Satisfied/completed tasks are inspect-only; refresh unfinished selections"); return; }
+    const switchedHarness = edits.find(e => e.path.length === 1 && e.path[0] === "agent" && !e.remove && e.value !== implementationHarness);
+    if (switchedHarness) {
+      const unfinished = tasks.filter(t => !t.task.completed && !t.satisfied && t.attempts.at(-1)?.phase !== "integrated");
+      edits = [...edits, ...unfinished.flatMap(t => ["model", "effort", "contextWindowTokens"].map(field => ({ path: ["tasks", t.task.id, field], remove: true as const })))];
+      const nextTypes = futurePolicy.harnesses[switchedHarness.value as "codex" | "claude"]?.taskTypes ?? [];
+      edits.push(...unfinished.filter(t => taskAssignment(t).taskType && !nextTypes.some(type => type.id === taskAssignment(t).taskType)).map(t => ({ path: ["tasks", t.task.id, "taskType"], remove: true as const })));
+      decisions.current.clear(); setSelectedTasks([]); setFilter("");
+    }
     updateTaskDraft(d => ({ ...d, execution: [...d.execution.filter(old => !edits.some(e => JSON.stringify(e.path) === JSON.stringify(old.path))), ...edits] }));
   };
-  const profileChoices = policy.profiles.map(p => p.id);
-  const chooseProfile = (ids: string[]) => begin("Apply complete profile tuple to selected unfinished tasks", "", id => { const p = policy.profiles.find(p => p.id === id); if (!p) throw new Error("Choose a profile ID"); if (!planningChoiceAllowed(futurePolicy, harness, p.model)) throw new Error("Profile model is blocked by access policy"); stageExecution(planningProfilePatch(ids, p).changes); }, false, profileChoices);
+  const profileChoices = taskPolicy.profiles.map(p => p.id);
+  const chooseProfile = (ids: string[]) => begin(`Apply complete profile tuple to selected unfinished tasks · ${taskHarness ?? "unknown harness"}`, "", id => { const p = taskPolicy.profiles.find(p => p.id === id); if (!p || !taskHarness) throw new Error("Choose a profile ID for the implementation harness"); if (!planningChoiceAllowed(futurePolicy, taskHarness, p.model)) throw new Error("Profile model is blocked by access policy"); if (p.contextWindowTokens && contextReason(taskHarness)) throw new Error(contextReason(taskHarness)); stageExecution(planningProfilePatch(ids, p).changes); }, false, profileChoices);
   const inspect = (lines: string[]) => { setEvidence(lines); setOffset(0); };
   const rows: Row[] = [
     { label: `Project: ${scope.label} · ${scope.selection.kind === "local" ? scope.selection.root : scope.selection.storeRoot}`, run: () => { setScopeIndex((scopeIndex + 1) % scopes.length); } },
@@ -198,39 +232,44 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
   if (selectedSection === "Task & role assignments") {
     action(`Change: ${change || "none selected"}`, () => begin("Choose discovered change", change, name => { if (!changes.includes(name)) throw new Error("Choose a discovered change"); setChange(name); setRecommendations(undefined); decisions.current.clear(); setSelectedTasks([]); }, false, changes));
     if (!changes.length) action("No discovered changes/tasks · create an OpenSpec task list; navigation does not initialize projects", () => {});
-    action(`Task type filter: ${filter || "all"}`, () => begin("Filter task type (blank = all)", filter, value => setFilter(value), false, ["", ...policy.taskTypes.map(t => t.id)]));
-    action(`Select all unfinished visible tasks (${selectedTasks.length} selected)`, () => setSelectedTasks(tasks.filter(t => !t.task.completed && !t.satisfied && (!filter || t.assignment?.taskType === filter)).map(t => t.task.id)), active);
+    action(`Task type filter: ${filter || "all"}`, () => begin("Filter task type (blank = all)", filter, value => { if (value && !taskPolicy.taskTypes.some(t => t.id === value)) throw new Error("Choose a task type for the implementation harness"); setFilter(value); }, false, ["", ...taskPolicy.taskTypes.map(t => t.id)]));
+    action(`Select all unfinished visible tasks (${selectedTasks.length} selected)`, () => setSelectedTasks(tasks.filter(t => !t.task.completed && !t.satisfied && (!filter || taskAssignment(t).taskType === filter)).map(t => t.task.id)), active);
     action("Bulk apply complete profile tuple · model + effort + context", () => { if (!selectedTasks.length) { setNotice("Select unfinished tasks first"); return; } chooseProfile(selectedTasks); }, active || !editable);
-    action("Implementation harness (change-wide)", () => begin("Implementation harness for the entire change", tasks[0]?.harness ?? harness, value => stageExecution([{ path: ["agent"], value }]), false, ["codex", "claude"]), active || !editable);
-    for (const task of tasks.filter(t => !filter || t.assignment?.taskType === filter)) {
+    action("Implementation harness (change-wide)", () => begin("Implementation harness for the entire change", taskHarness, value => { if (!["codex", "claude"].includes(value)) throw new Error("Choose Codex or Claude for the entire change"); stageExecution([{ path: ["agent"], value }]); }, false, ["codex", "claude"]), active || !editable);
+    action(`Refresh implementation capability evidence · ${taskHarness ?? "unknown"}`, () => { if (taskHarness) void perform({ resource: "catalog", change }, false, taskHarness); }, !taskHarness);
+    for (const task of tasks.filter(t => !filter || taskAssignment(t).taskType === filter)) {
       const readonly = active || task.task.completed || task.satisfied || task.attempts.at(-1)?.phase === "integrated";
-      action(`${selectedTasks.includes(task.task.id) ? "[x]" : "[ ]"} ${task.task.id} ${task.task.description} · type ${task.assignment?.taskType ?? "unclassified"} ${readonly ? "· inspect-only" : ""}`, () => readonly ? inspect(["Completed/active/pinned task · retained values", ...decisionLines(recommendations?.tasks?.find((r: any) => r.task === task.task.id)), ...task.attempts.map((a: any) => `Attempt ${a.id} observed context: ${display((a as any).observedContextWindowTokens)} · requested ${display(a.settings.contextWindowTokens)}`)]) : setSelectedTasks(ids => ids.includes(task.task.id) ? ids.filter(id => id !== task.task.id) : [...ids, task.task.id]));
+      action(`${selectedTasks.includes(task.task.id) ? "[x]" : "[ ]"} ${task.task.id} ${task.task.description} · type ${taskAssignment(task).taskType ?? "unclassified"} ${readonly ? "· inspect-only" : ""}`, () => readonly ? inspect(["Completed/active/pinned task · retained values", ...decisionLines(recommendations?.tasks?.find((r: any) => r.task === task.task.id)), ...task.attempts.map((a: any) => `Attempt ${a.id} observed context: ${display((a as any).observedContextWindowTokens)} · requested ${display(a.settings.contextWindowTokens)}`)]) : setSelectedTasks(ids => ids.includes(task.task.id) ? ids.filter(id => id !== task.task.id) : [...ids, task.task.id]));
       for (const key of ["taskType", "model", "effort", "contextWindowTokens", "dependsOn", "parallel"] as const) {
         const edit = taskDraft.execution.find(e => e.path[1] === task.task.id && e.path[2] === key);
         const value = edit ? edit.remove ? undefined : edit.value : task.assignment?.[key];
         action(`${task.task.id} · ${key}: ${display(value)}`, () => begin(`${task.task.id} ${key} · :inherit removes override; :default clears effort/context`, value, input => {
-          if (key === "model" && !planningChoiceAllowed(futurePolicy, harness, input)) throw new Error("Model is blocked by access policy");
+          if (!taskHarness) throw new Error("Choose a supported implementation harness first");
+          if (key === "model" && input && input !== ":inherit" && !planningChoiceAllowed(futurePolicy, taskHarness, input)) throw new Error("Model is blocked by access policy");
           if (key === "contextWindowTokens" && ![":inherit", ":default", ""].includes(input) && (!Number.isSafeInteger(Number(input)) || Number(input) < 1)) throw new Error("Enter positive runtime context tokens");
-          if (key === "contextWindowTokens" && input && !input.startsWith(":") && capabilities?.contextWindow?.status === "unsupported") throw new Error(capabilities.contextWindow.reason);
+          if (key === "contextWindowTokens" && input && !input.startsWith(":") && contextReason(taskHarness)) throw new Error(contextReason(taskHarness));
+          if (key === "taskType" && input && input !== ":inherit" && !taskPolicy.taskTypes.some(t => t.id === input)) throw new Error("Choose a task type for the implementation harness");
           if (key === "parallel" && !["true", "false", ":inherit", ""].includes(input)) throw new Error("Choose true or false");
           const extra = key === "model" ? [{ path: ["tasks", task.task.id, "effort"], remove: true as const }, { path: ["tasks", task.task.id, "contextWindowTokens"], remove: true as const }] : [];
           stageExecution([...extra, { path: ["tasks", task.task.id, key], ...(input === ":inherit" || !input ? { remove: true as const } : { value: input === ":default" ? null : key === "contextWindowTokens" ? Number(input) : key === "parallel" ? input === "true" : key === "dependsOn" ? input.split(/[,\n]/).map(v => v.trim()).filter(Boolean) : input }) }]);
-        }, key === "dependsOn", key === "parallel" ? ["true", "false", ":inherit"] : key === "taskType" ? ["", ...policy.taskTypes.map(t => t.id)] : key === "model" ? catalog?.entries.filter(e => planningChoiceAllowed(futurePolicy, harness, e.selector)).map(e => e.selector) : undefined), readonly || !editable);
+        }, key === "dependsOn", key === "parallel" ? ["true", "false", ":inherit"] : key === "taskType" ? ["", ...taskPolicy.taskTypes.map(t => t.id)] : key === "model" && taskHarness ? [...new Set([...(taskPolicy.models ?? []).map(m => m.selector), ...(taskEvidence?.catalog.entries ?? []).map(e => e.selector)])].filter(selector => planningChoiceAllowed(futurePolicy, taskHarness, selector)) : undefined), readonly || !editable);
       }
       action(`${task.task.id} · apply profile`, () => chooseProfile([task.task.id]), readonly || !editable);
       action(`${task.task.id} · explain selection`, () => {
-        const assignment = { ...task.assignment } as any; for (const e of taskDraft.execution.filter(e => e.path[1] === task.task.id)) { if (e.remove) delete assignment[e.path[2]]; else assignment[e.path[2]] = e.value; }
+        if (!taskHarness) { inspect(["Implementation harness is unresolved; choose it change-wide before explaining future task settings."]); return; }
+        const assignment = taskAssignment(task);
         const choice = { model: assignment.model ?? "", effort: assignment.effort ?? undefined, contextWindowTokens: assignment.contextWindowTokens ?? undefined };
-        const key = planningDecisionKey(scope.selection, harness, JSON.stringify(futurePolicy), { feature: task.featureId }, task.task.id);
-        const decision = planningExplain(futurePolicy, harness, "implementation", choice, assignment.taskType); decisions.current.set(key, decision);
-        inspect([`Task ${task.task.id} · draft versus approved/runtime values`, ...decisionLines(decision), `Approved: ${JSON.stringify(feature?.state?.approval?.tasks[task.task.id] ?? null)}`, `Runtime observed context is separate from declared capacity and requested override.`]);
+        const key = planningDecisionKey(scope.selection, taskHarness, JSON.stringify(futurePolicy), { feature: task.featureId }, task.task.id);
+        const decision = planningExplain(futurePolicy, taskHarness, "implementation", choice, assignment.taskType, "task", planningCapabilitySnapshot(taskEvidence)); decisions.current.set(key, decision);
+        inspect([`Task ${task.task.id} · ${taskHarness} · draft versus approved/runtime values`, ...decisionLines(decision), ...(contextReason(taskHarness) ? [`Runtime context support: ${contextReason(taskHarness)}`] : []), `Approved: ${JSON.stringify(feature?.state?.approval?.tasks[task.task.id] ?? null)}`, `Runtime observed context is separate from declared capacity and requested override.`]);
       });
     }
     const canonicalRoles = (recommendations?.roles ?? []).filter((r: any) => r.source?.kind === "coordination-manifest" && (!roleSource || JSON.stringify(r.source) === roleSource));
     const activeRoleSource = roleSource || (canonicalRoles[0] ? JSON.stringify(canonicalRoles[0].source) : "");
     const canonicalSeed: any = {};
     for (const row of canonicalRoles) if (!canonicalSeed[row.role]) canonicalSeed[row.role] = canonicalDocuments[row.source.featureId]?.explicit?.components?.[row.source.componentId]?.settings?.[row.role];
-    const roleDraft = roleDraftState?.roles ?? roleSeed(scope.selection.kind === "store" ? canonicalSeed : feature?.state?.approval, tasks[0]?.harness ?? harness);
+    const roleDraft = structuredClone(roleDraftState?.roles ?? roleSeed(scope.selection.kind === "store" ? canonicalSeed : feature?.state?.approval, taskHarness ?? ""));
+    if (agentEdit && taskHarness && roleDraft.implementation.harness !== taskHarness) roleDraft.implementation = { harness: taskHarness, model: "" };
     if (scope.selection.kind === "store") action(`Canonical role source: ${activeRoleSource ? sourceLabel(JSON.parse(activeRoleSource)) : "check policy first"}`, () => {
       const refs = [...new Map((recommendations?.roles ?? []).filter((r: any) => r.source.kind === "coordination-manifest").map((r: any) => [sourceLabel(r.source), r.source])).entries()] as [string, any][];
       begin("Choose canonical Feature role source", activeRoleSource ? sourceLabel(JSON.parse(activeRoleSource)) : "", value => { const ref = refs.find(([label]) => label === value)?.[1]; if (!ref) throw new Error("Choose an observed canonical Feature source"); setRoleSource(JSON.stringify(ref)); }, false, refs.map(([label]) => label));
@@ -238,17 +277,19 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
     for (const role of ["implementation", "review", "repair"] as const) {
       const roleHarness = roleDraft[role].harness as "codex" | "claude";
       const roleProfiles = futurePolicy.harnesses[roleHarness]?.profiles ?? [];
-      action(`${role} · future role draft (approved values separate)`, () => inspect([scope.selection.kind === "local" ? "Local role draft remains unsaved until separate explicit plan approval." : "Canonical role draft requires a reviewed manifest save, commit and separate reapproval.", `Draft: ${JSON.stringify(roleDraft[role])}`, `Approved: ${JSON.stringify(feature?.state?.approval?.[role] ?? null)}`, ...decisionLines(planningExplain(futurePolicy, roleDraft[role].harness as "codex" | "claude", role, roleDraft[role], undefined, "role"))]));
-      for (const key of ["harness", "model", "effort", "contextWindowTokens"] as const) action(`${role} · ${key}: ${display(roleDraft[role][key])}`, () => begin(`${role} ${key}`, roleDraft[role][key], value => {
+      action(`${role} · refresh capability evidence · ${roleHarness || "unknown"}`, () => { if (roleHarness === "codex" || roleHarness === "claude") void perform({ resource: "catalog", change: change || undefined }, false, roleHarness); }, !["codex", "claude"].includes(roleHarness));
+      action(`${role} · future role draft (approved values separate)`, () => inspect([scope.selection.kind === "local" ? "Local role draft remains unsaved until separate explicit plan approval." : "Canonical role draft requires a reviewed manifest save, commit and separate reapproval.", `Draft: ${JSON.stringify(roleDraft[role])}`, `Approved: ${JSON.stringify(feature?.state?.approval?.[role] ?? null)}`, ...(contextReason(roleHarness) ? [`Runtime context support: ${contextReason(roleHarness)}`] : []), ...decisionLines(planningExplain(futurePolicy, roleHarness, role, roleDraft[role], undefined, "role", planningCapabilitySnapshot(evidenceFor(roleHarness))))]));
+      for (const key of ["harness", "model", "effort", "contextWindowTokens"] as const) action(`${role} · ${key}: ${display(roleDraft[role][key])}`, () => begin(`${role} ${key}${key === "contextWindowTokens" && contextReason(roleHarness) ? ` · ${contextReason(roleHarness)}` : ""}`, roleDraft[role][key], value => {
         if (role === "implementation" && key === "harness") { stageExecution([{ path: ["agent"], value }]); }
-        if (key === "model" && !planningChoiceAllowed(futurePolicy, roleDraft[role].harness as "codex" | "claude", value)) throw new Error("Model is blocked by policy");
+        if (key === "model" && value && !planningChoiceAllowed(futurePolicy, roleDraft[role].harness as "codex" | "claude", value)) throw new Error("Model is blocked by policy");
         if (key === "contextWindowTokens" && value && (!Number.isSafeInteger(Number(value)) || Number(value) < 1)) throw new Error("Enter positive runtime context tokens");
+        if (key === "contextWindowTokens" && value && contextReason(roleHarness)) throw new Error(contextReason(roleHarness));
         const next = structuredClone(roleDraft) as any; if (!value) delete next[role][key]; else next[role][key] = key === "contextWindowTokens" ? Number(value) : value;
         if (key === "model" && value !== roleDraft[role].model) { delete next[role].effort; delete next[role].contextWindowTokens; }
         if (key === "harness" && value !== roleDraft[role].harness) { next[role].model = ""; delete next[role].effort; delete next[role].contextWindowTokens; }
         updateRoleDraft(next);
-      }, false, key === "harness" ? ["codex", "claude"] : key === "model" ? [...new Set([...(futurePolicy.harnesses[roleHarness]?.models ?? []).map(m => m.selector), ...(catalog?.harness === roleHarness ? catalog.entries.map(e => e.selector) : [])])].filter(selector => planningChoiceAllowed(futurePolicy, roleHarness, selector)) : undefined), active || !editable);
-      action(`${role} · apply complete profile tuple to future role draft`, () => begin(`${role} profile ID`, "", id => { const p = roleProfiles.find(p => p.id === id); if (!p || !planningChoiceAllowed(futurePolicy, roleHarness, p.model)) throw new Error("Choose an allowed profile for the selected role harness"); const next = structuredClone(roleDraft); next[role] = { harness: roleDraft[role].harness, model: p.model, ...(p.effort ? { effort: p.effort } : {}), ...(p.contextWindowTokens ? { contextWindowTokens: p.contextWindowTokens } : {}) }; updateRoleDraft(next); }, false, roleProfiles.map(p => p.id)), active || !editable);
+      }, false, key === "harness" ? ["codex", "claude"] : key === "model" ? [...new Set([...(futurePolicy.harnesses[roleHarness]?.models ?? []).map(m => m.selector), ...(evidenceFor(roleHarness)?.catalog.entries ?? []).map(e => e.selector)])].filter(selector => planningChoiceAllowed(futurePolicy, roleHarness, selector)) : undefined), active || !editable);
+      action(`${role} · apply complete profile tuple to future role draft`, () => begin(`${role} profile ID`, "", id => { const p = roleProfiles.find(p => p.id === id); if (!p || !planningChoiceAllowed(futurePolicy, roleHarness, p.model)) throw new Error("Choose an allowed profile for the selected role harness"); if (p.contextWindowTokens && contextReason(roleHarness)) throw new Error(contextReason(roleHarness)); const next = structuredClone(roleDraft); next[role] = { harness: roleDraft[role].harness, model: p.model, ...(p.effort ? { effort: p.effort } : {}), ...(p.contextWindowTokens ? { contextWindowTokens: p.contextWindowTokens } : {}) }; updateRoleDraft(next); }, false, roleProfiles.map(p => p.id)), active || !editable);
     }
     if (scope.selection.kind === "local") action("Review plan approval separately (persists local role draft; explicitly approves)", () => { if (!feature?.state || !onReviewApproval) { setNotice("Adopt/set up a managed local Feature before reviewing plan approval"); return; } onReviewApproval(feature.id, roleDraft); }, active);
     if (scope.selection.kind === "store") {
