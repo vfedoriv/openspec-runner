@@ -1,11 +1,12 @@
 # Model policy release verification — 2026-12-07
 
-Current reviewed implementation: `6436df1` (catalog retention repair), following
-`53a07e6` (planning explanations, catalog scope/provenance and rule encoding fixes).
-All reported UI review findings are closed by scoped review. Release verification
-is still pending: the latest Linux full gate failed once, its exact lock-owner
-condition remains unresolved, and the required final Windows rerun has not run.
-The earlier passing Windows result applies only to `0fd243f`.
+Current tested implementation: `1cf88dd` (reviewed test-only Claude fixture
+acknowledgment), following `6436df1` (catalog retention) and `53a07e6` (planning
+explanations, catalog scope/provenance and rule encoding). All reported UI review
+findings are closed. The latest Linux full gate passed for `1cf88dd`; the required
+final Windows rerun remains pending. The earlier `6436df1` Linux failure remains
+recorded with its exact original lock-owner condition unresolved. Overall release
+verification is not complete.
 
 ## Final review fixes and verification status
 
@@ -39,7 +40,8 @@ semantics were unchanged by these review fixes.
 | --- | --- | --- | --- |
 | Historical Windows `pnpm test` | `0fd243f` | Exit 0; 1,009 tests, 799 pass, 0 fail/cancel, 210 existing skips; 2,485,597.9528 ms | Passed before both final fix waves; does not verify the current implementation |
 | Historical post-fix Linux `pnpm test` | `53a07e6` | Exit 0; 1,068 tests, 990 pass, 0 fail/cancel, 78 existing skips; about 345.3 s | Passed before retention repair |
-| Latest Linux `pnpm test` | `6436df1` | Exit 1; 1,080 tests, 1,001 pass, 1 fail, 0 cancel, 78 existing skips; 350,804.152824 ms | Final Linux gate remains red |
+| Historical failed Linux `pnpm test` | `6436df1` | Exit 1; 1,080 tests, 1,001 pass, 1 fail, 0 cancel, 78 existing skips; 350,804.152824 ms | Failure preserved; original lock-owner condition unresolved |
+| Latest Linux `pnpm test` | `1cf88dd` | Exit 0; 1,083 tests, 1,005 pass, 0 fail/cancel, 78 existing skips; 357,454.123799 ms | Passed for the reviewed fixture-handshake snapshot |
 | Required final Windows `pnpm test` | Final candidate | Pending | Historical Windows success cannot substitute for this rerun |
 
 The historical Windows gate included a fresh build and native Copilot Store,
@@ -51,9 +53,9 @@ HEAD/hash comparison showed no drift. A bounded read-only audit found no matchin
 live test/native processes or fresh native fixture roots in that run's audited
 set. This is historical, scoped cleanup evidence, not a current global inventory.
 
-### Latest Linux failure and bounded diagnostics
+### Historical Linux failure and bounded diagnostics
 
-The current full gate reused the owned Kiri runtime below, with a fresh TypeScript
+The failed `6436df1` full gate reused the owned Kiri runtime below, with a fresh TypeScript
 build and no concurrent heavy Windows run. All 323 tracked files matched before
 and after the run, with no primary/copy drift. The command was:
 
@@ -87,12 +89,60 @@ a live supervisor, complete valid owner JSON and successful acquisition after
 20–21 ms. Neither run reproduced the begin error, empty owner reads or the
 3,000 ms deadline. Instrumentation was restored; no production source, lock guard,
 timeout, skip or retry behavior changed during diagnosis. Those two successes do
-not replace the failed full gate or prove its cause. Further fixture work and
-full-platform results remain pending; no final completion is claimed.
+not replace the failed full gate or prove its cause. The subsequent test-only join
+and new Linux gate below establish a separate result without diagnosing that
+original lock-owner condition.
 
 The latest 78 Linux skips exactly match the prior inventory: 50 coherent-provenance/
 pidfd capability cases, 24 Windows/PowerShell/native-terminal cases and four optional
 installed-tool smokes. No new skip or relaxed guard was introduced.
+
+### Reviewed fixture acknowledgment and latest Linux gate
+
+Commit `1cf88dd` changes only three test files. The synthetic Claude still emits
+its actual system/session event, then joins its durable acknowledgment before the
+single existing `begin` call. The helper requires the matching current attempt,
+harness, task/role, worktree, session, live wrapper PID and stable worker token,
+ready state, persisted `observedSession` and `identityConfirmed`, and observer-lock
+absence. A watcher is armed before the first check and closes with its timer on
+every settled path. A bounded 3,000 ms acknowledgment deadline matches the existing
+lock-wait budget. The join adds no sleep, retry of `begin`, swallowed API error, lock
+removal, new skip, deadline increase or production workaround. Production admission
+and the original lifecycle/report/identity/integration assertions remain intact.
+
+A controlled RED demonstrated premature `begin` with reserved intent alone
+(one failed test, 107.010781 ms). GREEN checks require no begin for reserved-only
+intent, unconfirmed observation or an unreleased observer lock, then exactly one
+begin after release. Mismatched session/current worker and locked-timeout cases
+reject with diagnostics. Kiri helper tests passed 3/3 (128.271391 ms), its actual
+fake-Claude lifecycle case passed 1/1 (4,871.098399 ms runner time), and Windows
+helper tests passed 3/3 (105.3328 ms). Fresh build and diff checks passed. Independent
+narrow review approved this test-only scope with no important findings. This
+corrects an independently proven missing fixture join; it does not establish the
+original failed gate's exact cause.
+
+After that review, exactly one full Linux `pnpm test` ran for `1cf88dd`:
+
+```sh
+wsl -d kiri --cd /tmp/openspec-task9a-kiri.XXIHFpbF/repo --exec /bin/sh /tmp/openspec-task9a-kiri.XXIHFpbF/run-as-user.sh sh /tmp/openspec-task9a-kiri.XXIHFpbF/final-handshake-full.sh
+```
+
+The durable exit was 0 after the included TypeScript build: 1,083 tests,
+1,005 passed, zero failures/cancellations, 78 existing skips, 357,454.123799 ms.
+It ran from 17:09:33 to 17:15:35 UTC (362 seconds wall time including build).
+All 325 tracked files on both the primary checkout and Kiri copy matched the
+pre-run SHA256 manifest before and after execution, with zero drift; the tested
+HEAD remained `1cf88dd3f76930f32413d419dd01dbc4eaf3feea` and the checkout was clean.
+The acknowledgment helper and retained lifecycle assertions ran in this full gate.
+The skip names exactly match the previous inventory: no additions or removals.
+The 50 native cancellation cases remain unverified because Kiri lacks machine
+identity; a green applicable suite does not turn those skips into passes.
+
+Normal applicable fixture cleanup hooks completed without a reported cleanup-hook
+failure or cancellation. No manual cleanup or independent orphan/process inventory
+was performed. No provider call, environment change or concurrent heavy Windows
+run occurred. This verifies the changed Linux snapshot; the required final Windows
+rerun and overall completion remain pending.
 
 ## Historical Task9B automated and package checks
 
@@ -223,7 +273,7 @@ Four later ordinary fixture roots remain deferred without deletion attempts:
 Retained Linux runtime/cache/source/log prefixes:
 `/tmp/openspec-task9a-linux.S8A2lAXH` (Ubuntu, includes kernel-blocked owned child),
 and `/tmp/openspec-task9a-kiri.XXIHFpbF` (Kiri, reused focused checks).
-The latest full-gate log, exit and timing records remain under
+The failed `6436df1` full-gate log, exit and timing records remain under
 `/tmp/openspec-task9a-kiri.XXIHFpbF/final-retention-full/`; the snapshot manifest
 is `/tmp/openspec-task9a-kiri.XXIHFpbF/final-retention-parity.json` and the tested
 head is recorded in `final-retention-head.txt` in that prefix. Diagnostic logs,
@@ -232,6 +282,14 @@ raw lock-event records and restored instrumentation backup remain under
 transient lock contents were removed by its normal cleanup; that path is failure
 location evidence, not a retained lock to delete. No manual lock removal or
 independent final orphan inventory was performed in the Linux gate/diagnostics.
+
+The successful `1cf88dd` full-gate log, exit, UTC/epoch timestamps and complete
+skip inventory remain under
+`/tmp/openspec-task9a-kiri.XXIHFpbF/final-handshake-full/`. Its manifest is
+`/tmp/openspec-task9a-kiri.XXIHFpbF/final-handshake-parity.json`, with the tested
+HEAD in `final-handshake-head.txt` in that prefix. The full log SHA256 is
+`0144096acd6b64a1ccef3afdb19be05bb1c31d0255f71c927bb194ca18e4b593`.
+Earlier failed-gate and diagnostic evidence remains retained alongside it.
 
 No protected resource removal, dependency/global runtime installation, source
 copyback from generated output, service or namespace changes occurred in Task9B
@@ -319,3 +377,15 @@ instead of duplicating the long native focused run. The recorded cost was a poss
 full-gate diagnostic cycle, offset by avoiding duplicate native execution. Later
 measured Windows scheduling produced the final named budgets in item 13. Timed-out
 runs remained failures even when cleanup was subsequently observed.
+
+19. After the bounded investigation, synchronize only the independently proven
+    unjoined synthetic Claude startup: actual matching saved `observedSession`,
+    `identityConfirmed`, current worker binding and observer-lock completion must
+    precede exactly one `begin`. Preserve production guards and keep the original
+    full-gate lock-owner cause unresolved. Recorded cost if wrong: three test-only
+    files and one reviewed verification cycle, with no production workaround.
+    The recorded verification cost includes two prior diagnostics totaling
+    10,125.605937 ms, controlled RED 107.010781 ms, Kiri helper GREEN 128.271391 ms,
+    fake-Claude lifecycle GREEN 4,871.098399 ms and Windows helper GREEN 105.3328 ms;
+    build was not separately timed. No provider calls occurred and no dollar or
+    token-cost measurement is claimed.
