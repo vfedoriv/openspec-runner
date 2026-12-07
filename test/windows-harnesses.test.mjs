@@ -35,6 +35,7 @@ for (const id of supported) test(`${id} supervises implementation, review, repai
   const featureModule = new URL("../dist/feature.js", import.meta.url).href;
   const runnerBin = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
   const helper = join(bin, "worker.mjs");
+  const claudeSync = new URL("./helpers/claude-fixture-sync.mjs", import.meta.url).href;
   const findings = join(bin, "findings.json"); writeFileSync(findings, "[]");
   writeFileSync(helper, `import { Runner } from ${JSON.stringify(runnerModule)}; import {Feature} from ${JSON.stringify(featureModule)};
     import { execFileSync, spawn } from 'node:child_process'; import {writeFileSync,readFileSync} from 'node:fs';
@@ -46,6 +47,11 @@ for (const id of supported) test(`${id} supervises implementation, review, repai
     if(harness==='codex') process.env.CODEX_THREAD_ID=session;
     if(harness==='claude') { if(process.env.CODEX_THREAD_ID) throw new Error('Codex identity leaked'); console.log(JSON.stringify({type:'system',session_id:session})); }
     const r=new Runner(process.cwd()), role=prompt.match(/Role: (review|repair)/)?.[1], f=new Feature(process.cwd());
+    if(harness==='claude') {
+      const {waitForClaudeObservation}=await import(${JSON.stringify(claudeSync)});
+      await waitForClaudeObservation({read:()=>role?f.read('demo').jobs.filter(j=>j.role===role).at(-1):r.read('demo').attempts.filter(a=>a.task==='1.1').at(-1),
+        lockPath:r.repo.stateDir+'/lock.json',attemptId:attempt,session,role,task:role?undefined:'1.1',cwd:process.cwd(),workerPid:process.ppid});
+    }
     if(role) f.begin('demo',attempt,harness==='claude'?session:undefined); else r.begin('demo','1.1',attempt,harness==='claude'?session:undefined);
     if(role!=='review') { const path=role==='repair'?'repair.txt':'result.txt';writeFileSync(path,'done'); execFileSync('git',['add',path]); execFileSync('git',['commit','-m','worker result']); }
     const commit=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
