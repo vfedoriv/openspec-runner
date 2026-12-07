@@ -114,7 +114,7 @@ test("assignment editor rejects a valid imported binding without dashboard Store
   const path = join(directory, "execution.yaml");
   const bytes = readFileSync(path);
   const entries = readdirSync(directory).sort();
-  const patch = { tasks: [{ id: "1.1", model: "new" }] };
+  const patch = { changes: [{ path: ["tasks", "1.1", "model"], value: "new" }] };
   const reviewed = editExecutionSettings("demo", patch, undefined, f.root);
   const { component, input } = (await f.imported());
   const preview = await component.inspect(input);
@@ -133,7 +133,8 @@ test("retirement preserves evidence and lets a different assignment reuse the cl
   const binding = await component.import({ ...input, token: preview.token });
   const integration = f.f.runner.read("demo").integration;
   const execution = f.f.runner.read("demo");
-  execution.attempts.push({ id: "old-attempt", task: "1.1", phase: "failed", agent: "codex", batch: "old-batch", terminal: {}, error: "Preparation failed before launch" });
+  execution.attempts.push({ id: "old-attempt", task: "1.1", phase: "failed", agent: "codex", batch: "old-batch", terminal: {}, error: "Preparation failed before launch",
+    settings: structuredClone(f.f.read("demo").approval.tasks["1.1"]), modelPolicy: structuredClone(f.f.read("demo").approval.modelPolicy) });
   execution.batches.push({ id: "old-batch", harness: "codex", attempts: ["old-attempt"] }); f.f.runner.save(execution);
   const args = { change: "demo", assignmentId: "assignment", owner: "alice", reason: "Replace assignment" };
   const before = readFileSync(join(f.f.repo.stateDir, "features/demo.json"), "utf8");
@@ -169,7 +170,8 @@ test("retirement rejects active workers, uncertain termination, and pending inte
   r.transaction = { phase: "merging" }; f.f.runner.save(r);
   assert.throws(() => component.retirementPreview(args), /integration|transaction/i);
   delete r.transaction;
-  r.attempts = [{ id: "old", task: "1.1", agent: "codex", batch: "old", phase: "running", terminal: {} }];
+  r.attempts = [{ id: "old", task: "1.1", agent: "codex", batch: "old", phase: "running", terminal: {},
+    settings: structuredClone(f.f.read("demo").approval.tasks["1.1"]), modelPolicy: structuredClone(f.f.read("demo").approval.modelPolicy) }];
   r.batches = [{ id: "old", harness: "codex", attempts: ["old"] }]; f.f.runner.save(r);
   assert.throws(() => component.retirementPreview(args), /active/i);
   r.attempts[0].phase = "failed"; r.attempts[0].worker = { exitedAt: new Date().toISOString(), terminationUncertain: true }; f.f.runner.save(r);
@@ -272,6 +274,7 @@ test("late task reports cannot change active state during interrupted retirement
   await component.import({ ...input, token: p.token });
   const state = f.f.runner.read("demo");
   state.attempts = [{ id: "late-report", task: "1.1", phase: "failed", agent: "codex", batch: "old", path: state.integration.path,
+    settings: structuredClone(f.f.read("demo").approval.tasks["1.1"]), modelPolicy: structuredClone(f.f.read("demo").approval.modelPolicy),
     terminal: {}, session: "old-session", worker: { exitedAt: new Date().toISOString(), exitCode: 1 } }];
   state.batches = [{ id: "old", harness: "codex", attempts: ["late-report"] }]; f.f.runner.save(state);
   const args = { change: "demo", assignmentId: "assignment", owner: "alice", reason: "Retire stopped worker" }, rp = component.retirementPreview(args);

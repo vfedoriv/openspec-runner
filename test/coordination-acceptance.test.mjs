@@ -321,6 +321,7 @@ test("real supervised task integration exports canonical completed tasks and cha
   executable(codex, `
 if(process.argv.includes('--help')) { console.log('--cd --add-dir --model'); process.exit(0); }
 if(process.argv.includes('--version')) { console.log('test-cli'); process.exit(0); }
+if(process.argv[2]==='app-server') { require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const request=JSON.parse(line);if(request.id)console.log(JSON.stringify({id:request.id,error:{message:'Fixture has no catalog'}}));}); return; }
 (async()=>{
 const fs=require('node:fs'), cp=require('node:child_process');
 const {Runner}=await import(${JSON.stringify(new URL("../dist/runner.js", import.meta.url).href)});

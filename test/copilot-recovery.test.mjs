@@ -129,7 +129,10 @@ test("unprepared historical Linux roots remain blocked after disappearing", { sk
  await x.reconcile();assert.throws(x.preview,/stopped|active|worker|attempt/i);
  assert.equal(x.current().worker.linuxStop,undefined);assert.equal(x.current().worker.completion,undefined);
  assert.equal(x.current().worker.launcher.exitedAt,undefined);
- const before=readFileSync(x.r.path('demo'),'utf8');assert.throws(x.prepare,/roots disappeared|Python 3.*pidfd/i);
+ const before=readFileSync(x.r.path('demo'),'utf8');
+ // A host without coherent provenance cannot establish the exact binding needed
+ // to reach the disappeared-root check; it must refuse before any signal too.
+ assert.throws(x.prepare,a.worker.linuxIdentity ? /roots disappeared|Python 3.*pidfd/i : /Copilot cancellation lacks exact session\/report\/root-stop binding/);
  assert.equal(readFileSync(x.r.path('demo'),'utf8'),before);
 });
 

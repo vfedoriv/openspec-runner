@@ -75,7 +75,8 @@ test("coordination isolates conflicting and missing branch declarations", t => {
   git(f.storeRoot, "checkout", "-b", "other");
   commitManifest(f, "feature", "other");
   const s = f.collect();
-  assert.deepEqual(s.errors.map(x => x.source).sort(), ["shared:feature", "shared:missing"]);
+  assert.deepEqual(s.errors.map(x => x.source).sort(), ["settings", "shared:feature", "shared:missing"]);
+  assert.match(s.errors.find(x => x.source === "settings").message, /conflict|missing.*branch/i);
   assert.match(s.errors.find(x => x.source === "shared:feature").message, /conflict/i);
   assert.equal(s.features.find(x => x.id === "local:demo")?.origin, "local");
 });
@@ -142,7 +143,10 @@ test("coordination invalid map and store do not hide local data or mutate bindin
   const path = join(repository(f.root).stateDir, "components/demo.json"), before = readFileSync(path, "utf8");
   for (const extra of [{ store: join(f.dir, "missing") }, { map: join(f.dir, "missing-map") }, { map: undefined }]) {
     const s = f.collect(extra);
-    assert.equal(s.errors.find(x => x.source === "coordination")?.stale, false);
+    if (Object.hasOwn(extra, "map") && extra.map === undefined) {
+      assert.equal(s.errors.some(x => x.source === "coordination"), false);
+      assert.equal(s.sources.coordination, undefined);
+    } else assert.equal(s.errors.find(x => x.source === "coordination")?.stale, false);
     assert.ok(s.features.some(x => x.id === "local:demo"));
     assert.equal(s.assignments[0].inspectedRevision, undefined);
   }
@@ -157,7 +161,8 @@ test("coordination keeps unrelated features out and isolates malformed committed
   const s = f.collect();
   assert.equal(s.features.some(x => x.id === "shared:peer-feature"), false);
   assert.equal(s.features.some(x => x.id === "shared:feature"), true);
-  assert.deepEqual(s.errors.map(x => x.source), ["shared:broken"]);
+  assert.deepEqual(s.errors.map(x => x.source), ["settings", "shared:broken"]);
+  assert.ok(s.errors.find(x => x.source === "settings").message);
   assert.equal(s.sessions.length, 0);
 });
 
@@ -216,7 +221,8 @@ test("coordination snapshot never writes files refs checks or worker tools", asy
 const cp = require('node:child_process'), fs = require('node:fs');
 const args = process.argv.slice(2), command = args[0] === '-c' ? args[2] : args[0];
 const historyRead = command === 'log' && JSON.stringify(args) === ${JSON.stringify(JSON.stringify(historyArgs))};
-if ((!historyRead && !['rev-parse','config','remote','rev-list','ls-tree','cat-file','merge-base'].includes(command)) ||
+const refsRead = JSON.stringify(args) === ${JSON.stringify(JSON.stringify(["-c", `core.hooksPath=${gitHooksPath()}`, "for-each-ref", "--format=%(refname)%00%(objectname)", "refs/heads"]))};
+if ((!historyRead && !refsRead && !['rev-parse','config','remote','rev-list','ls-tree','cat-file','merge-base'].includes(command)) ||
     (command === 'config' && !args.includes('--get')) || (command === 'remote' && !args.includes('get-url'))) {
   console.error('Forbidden Git operation ' + command); process.exit(2);
 }

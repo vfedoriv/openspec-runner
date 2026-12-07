@@ -44,7 +44,9 @@ test("timeout and unobserved requested cancellation cannot pass", async () => {
   }
 });
 
-test("shared real fixture initializes explicit Copilot model without Codex configuration", async () => {
+test("shared real fixture initializes explicit Copilot model without Codex configuration", async t => {
+  const { featureFixture } = await import("./helpers/feature-fixture.mjs");
+  featureFixture(t);
   const { fixture } = await import("./live/acceptance-fixture.mjs");
   const root = mkdtempSync(join(tmpdir(), "lifecycle-fixture-"));
   fixture(root, "auto", { agent: "copilot" });
@@ -62,7 +64,14 @@ test("invalid-model acceptance requires model rejection rather than unrelated st
   assert.equal(isModelRejection("The model runner-invalid-model-never-exists does not exist"), true);
 });
 
-test("hooks-disabled scenario accepts exact early launch rejection without any worker", async () => {
+test("hooks-disabled scenario accepts exact early launch rejection without any worker", async t => {
+  const { featureFixture, executable } = await import("./helpers/feature-fixture.mjs");
+  const f = featureFixture(t);
+  executable(join(f.bin, "copilot"), `
+if(process.argv.includes('--version')) { console.log('fixture 1.0.0'); process.exit(0); }
+if(process.argv.includes('--help')) { console.log('--model --trust-folder --prompt --add-dir --allow-tool'); process.exit(0); }
+throw new Error('Hooks-disabled fixture must never invoke a worker');
+`);
   const { runLifecycle } = await import("./live/lifecycle-acceptance.mjs");
   const result = await runLifecycle({ agent: "copilot", scenario: "hooks-disabled", model: "auto", infer: true, timeoutMs: 30000 });
   if (process.platform !== "linux") {
@@ -120,7 +129,9 @@ test("planner rejects unsupported selectors, Codex substitution, and invented ef
   }
 });
 
-test("repair acceptance fixture plants an independently reviewable LF policy defect", async () => {
+test("repair acceptance fixture plants an independently reviewable LF policy defect", async t => {
+  const { featureFixture } = await import("./helpers/feature-fixture.mjs");
+  featureFixture(t);
   const { fixture } = await import("./live/acceptance-fixture.mjs");
   const { existsSync } = await import("node:fs");
   const root = mkdtempSync(join(tmpdir(), "lifecycle-repair-fixture-"));

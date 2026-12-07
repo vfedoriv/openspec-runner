@@ -10,6 +10,12 @@ const moduleUrl = name => new URL(`../../dist/${name}.js`, import.meta.url).href
 export async function recoveryFixture(t, managed = false, options = {}) {
   const fixture = featureFixture(t, { unchecked: !managed });
   const { root, bin, dir, r, f } = fixture;
+  if (!managed) {
+    const config = JSON.parse(readFileSync(join(root, "openspec/runner.yaml"), "utf8"));
+    config.defaultAgent = "copilot";
+    config.agents = { copilot: { defaultModel: "auto" } };
+    writeFileSync(join(root, "openspec/runner.yaml"), JSON.stringify(config));
+  }
   mkdirSync(join(root, ".github/hooks"), { recursive: true });
   writeFileSync(join(root, ".github/hooks/openspec-runner.json"), JSON.stringify({ hooks: { UserPromptSubmit: [], Stop: [] } }));
   git(root, "add", "."); git(root, "commit", "-m", "Install fixture hooks");
