@@ -6,6 +6,7 @@ Start with the guide for the workflow you want to use.
 
 | Guide | Audience | Availability |
 |---|---|---|
+| [Model policy guide](model-policy-guide.md) | Planners choosing task/role tuples | Current v2 and checked examples |
 | [User guide](user-guide.md) | People installing the runner and executing changes in one repository | Current CLI |
 | [Dashboard guide](dashboard-guide.md) | People monitoring features, sessions, and shared assignments in the terminal | Current CLI |
 | [Team workflow](team-workflow.md) | Users, coordinators, and component owners | Roles, approval steps, process diagrams, and status explanations |

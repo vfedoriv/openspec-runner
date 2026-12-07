@@ -821,6 +821,8 @@ Planning-session recommendations are advice only.
 Local Feature role choices are unsaved drafts until the distinct **Review plan
 approval separately** action invokes the existing disclosed approval flow.
 An unmanaged local change explains the managed Feature setup requirement.
+Local role drafts survive refresh and remain separate from approved roles. They
+have no persistence file and require the separate approval action.
 Canonical Store role choices instead preview/save the selected Feature manifest;
 commit/reapproval remains separate. Saving policy, guidance or task settings never
 approves or launches work. Existing attempts and imported assignments retain pins.
@@ -976,3 +978,6 @@ launch. Explicitly retire the old local assignment, then inspect the replacement
 for a fresh token, import it, and review `launch ... --dry-run --json`. Retirement retains
 old binding/context evidence and resource history; do not remove sealed snapshots
 or worktrees by hand to force a replacement through.
+
+See the [model policy guide](model-policy-guide.md) for CLI scoping, access and
+mapping precedence, catalog provenance and current-v2 regeneration.

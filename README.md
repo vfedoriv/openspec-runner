@@ -9,7 +9,7 @@ approval through isolated implementation, whole-feature review, bounded repairs,
 final approval, OpenSpec archival, and completion on a retained integration
 branch.
 
-Use repository-local `openspec/` for the single-repository workflow. Features spanning code repositories use the [Store-only workflow](docs/store-only-workflow.md): shared and component planning, configuration, progress, runtime and archives stay in the Store; code repositories contain implementation and tests. Existing version-1 linked histories remain compatible.
+Use repository-local `openspec/` for the single-repository workflow. Features spanning code repositories use the [Store-only workflow](docs/store-only-workflow.md): shared and component planning, configuration, progress, runtime and archives stay in the Store; code repositories contain implementation and tests. Unsupported prior linked contracts require regeneration and renewed approval; retain old histories without automatic deletion.
 
 Local `init` installs eight project-local agent skills. Store-backed workers use bundled skill paths and need no installation in code repositories:
 
@@ -590,8 +590,8 @@ the feature marked completed. Completion does not merge into main or publish
 a pull request. Branches, reports, and the integration worktree remain available.
 
 Lifecycle state is versioned separately beneath
-`<git-common-dir>/openspec-runner/features/`; existing version-1/version-2 task
-state remains compatible. Approvals and reports live outside fingerprinted
+`<git-common-dir>/openspec-runner/features/`; unsupported prior task/approval
+contracts require regeneration and renewed approval. Approvals and reports live outside fingerprinted
 planning files. `status` includes the lifecycle, task readiness, findings,
 blocking errors, and next action, even before artifacts exist or after archival.
 
@@ -815,8 +815,11 @@ the user.
 `init` creates:
 
 ```yaml
-version: 1
-defaultModel: session
+version: 2
+defaultAgent: codex
+agents:
+  codex:
+    defaultModel: session
 maxParallel: 4
 worktrees: auto
 terminal: auto
@@ -827,8 +830,8 @@ verifyIntegration: []
 
 | Field | Meaning |
 |---|---|
-| `version` | Configuration schema version: `1` for Codex-compatible settings or `2` for registered harness configuration |
-| `defaultModel` | `session` to inherit the coordinating Codex session, or an explicit model identifier |
+| `version` | Current configuration schema version: `2`; unsupported prior executable contracts require regeneration and reapproval |
+| `agents.codex.defaultModel` | `session` for explicit Codex calling-session resolution, or a catalog-checked identifier; managed approval requires a concrete model |
 | `maxParallel` | Repository-wide maximum active/reserved task attempts |
 | `worktrees` | `auto` uses compatible Worktrunk when available, otherwise Git; explicit `git`, `worktrunk`, and `orca` are supported |
 | `terminal` | `auto` uses Orca when `ORCA_TERMINAL_HANDLE` is present, then Herdr inside Herdr, otherwise returns manual commands; explicit `orca`, `herdr`, and `manual` are supported |
@@ -839,8 +842,11 @@ verifyIntegration: []
 For example:
 
 ```yaml
-version: 1
-defaultModel: session
+version: 2
+defaultAgent: codex
+agents:
+  codex:
+    defaultModel: session
 maxParallel: 3
 worktrees: auto
 terminal: auto
@@ -856,7 +862,8 @@ Commands are argument arrays, not shell strings. Keep `setup` idempotent because
 recovery can explicitly rerun unfinished setup. Integration checks must not leave
 unexplained unstaged or untracked files.
 
-New projects can select a harness with version 2:
+Select a harness with version 2. Model names below are illustrative only; verify
+the exact selector and supported tuple in this project before approval:
 
 ```yaml
 version: 2
@@ -901,13 +908,14 @@ still requires explicit role settings.
 Place `execution.yaml` beside the change's `tasks.md`:
 
 ```yaml
-version: 1
+version: 2
+agent: codex
 tasks:
   "1.1":
     parallel: true
   "1.2":
     model: session
-    reasoningEffort: high
+    effort: high
     parallel: true
   "2.1":
     dependsOn: ["1.1", "1.2"]
@@ -917,7 +925,9 @@ tasks:
 | Field | Meaning |
 |---|---|
 | `model` | Model identifier, or `session`; omission also inherits the launch session |
-| `reasoningEffort` | Optional effort supported by the selected model |
+| `effort` | Explicit supported Codex effort, or intentional Claude CLI default by omission |
+| `taskType` | Explicit declared classification required by typed implementation rules |
+| `contextWindowTokens` | Optional supported runtime context override; separate from declared capacity |
 | `dependsOn` | Task numbers that must be integrated before launch |
 | `parallel` | Whether the task may overlap other explicitly parallel tasks; omission is `false` |
 
@@ -940,9 +950,10 @@ tasks:
     parallel: true
 ```
 
-Task-level `agent` fields are rejected. Version-1 files remain Codex-compatible
-and are normalized as Codex at runtime; old and new schemas are never silently
-translated between harnesses.
+Task-level `agent` fields are rejected. Unsupported prior execution contracts
+require regeneration and renewed approval. Use `effort`, never `reasoningEffort`.
+Current approval/import/attempt contracts explicitly retain `modelPolicy` and
+`satisfiedTasks` pins; no automatic migration or deletion occurs.
 
 ### Managed feature approval settings
 
@@ -1834,3 +1845,11 @@ planning saves. Machine default selection does not switch an open dashboard.
 
 The [verification record](docs/verification/2026-11-28-store-dashboard-settings.md)
 separates automated disposable-fixture evidence from physical terminal checks.
+
+## Model policy and planning
+
+Use the dedicated Planning & Models page for access, catalogs, profiles, task
+mappings, guidance and task/role tuples before separate approval. The
+[model policy guide](docs/model-policy-guide.md) documents CLI scopes, capability
+limits, checked examples and current-v2 regeneration/reapproval requirements.
+Existing attempts/imports retain approved pins after policy edits.

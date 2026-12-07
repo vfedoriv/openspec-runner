@@ -161,8 +161,11 @@ through runner-generated prompts.
 The default project configuration is suitable for Codex batches:
 
 ```yaml
-version: 1
-defaultModel: session
+version: 2
+defaultAgent: codex
+agents:
+  codex:
+    defaultModel: session
 maxParallel: 4
 worktrees: auto
 terminal: auto
@@ -179,7 +182,8 @@ Checks must leave the integration checkout in a state the runner can verify.
 Put task assignments beside `tasks.md`:
 
 ```yaml
-version: 1
+version: 2
+agent: codex
 tasks:
   "1.1":
     parallel: true
@@ -427,3 +431,11 @@ For detailed diagnostics and all supported flags, use the
 [current CLI reference](../README.md#cli-reference).
 
 Copilot CLI (`copilot`) and VS Code Copilot (`copilot-vscode`) can execute runner-managed workers. See the [Copilot setup and verification guide](COPILOT_SUPPORT_VERIFICATION.md) for model selection, native hooks, completion evidence, and recovery.
+
+## Model policy and planning
+
+Use the dedicated Planning & Models page for access, catalogs, profiles, task
+mappings, guidance and task/role tuples before separate approval. The
+[model policy guide](model-policy-guide.md) documents CLI scopes, capability
+limits, checked examples and current-v2 regeneration/reapproval requirements.
+Existing attempts/imports retain approved pins after policy edits.

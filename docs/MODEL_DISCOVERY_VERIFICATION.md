@@ -1,5 +1,9 @@
 # Model discovery and dashboard assignment verification
 
+Current release evidence: [2026-12-07 verification](verification/2026-12-07-model-policy.md).
+See the [model policy guide](model-policy-guide.md) for current contracts.
+The observations below are historical and do not establish current capability.
+
 This record preserves the Windows and Linux observations from the former
 2026-11-14 dashboard testing plan. Results are historical and version-specific;
 fixture passes do not establish live provider compatibility.
