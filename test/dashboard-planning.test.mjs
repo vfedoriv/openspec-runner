@@ -1,5 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+test("bundled planning rule separators are valid UTF-8", () => {
+  for (const harness of ["codex", "claude"]) {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(new URL(`../harnesses/${harness}/planning-rules.md`, import.meta.url)));
+    assert.equal(text.includes("\ufffd"), false);
+  }
+});
 
 test("Planning is a top-level destination without a selected change or Store", async () => {
   const { dashboardViews } = await import("../dist/dashboard-view.js");

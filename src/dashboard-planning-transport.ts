@@ -30,7 +30,7 @@ export function planningCommand(scope: PlanningScope, harness: "codex" | "claude
     case "assignments": throw new Error("Assignments use the read-only module transport");
     case "policy": argv = ["model-policy", ...scopeArgs, ...pinned]; break;
     case "guidance": argv = ["planning-rules", "--agent", harness, ...scopeArgs, ...pinned]; break;
-    case "catalog": argv = ["models", "--agent", harness, "--catalog", ...scopeArgs, ...pinned]; break;
+    case "catalog": argv = ["models", "--agent", harness, "--catalog", ...scopeArgs, ...pinned, ...(!scope.pinned && request.change ? ["--change", request.change] : [])]; break;
     case "supplement":
       if (scope.pinned) throw new Error("Inspect pinned guidance in Rules; supplement publication uses current scope only");
       argv = ["planning-supplement", "--agent", harness, ...scopeArgs];

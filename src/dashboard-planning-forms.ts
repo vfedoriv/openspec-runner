@@ -50,7 +50,7 @@ export function planningCapabilitySnapshot(evidence: { catalog: ModelCatalog; ca
     ...(status === "supported" ? { contextOverrideSupported: true } : status === "unsupported" ? { contextOverrideSupported: false } : {}),
   };
 }
-export function planningExplain(policy: ModelPolicy | undefined, harness: "codex" | "claude", role: "implementation" | "review" | "repair", choice: { model: string; effort?: string; contextWindowTokens?: number }, taskType?: string, subject: "task" | "role" = role === "implementation" ? "task" : "role", capabilities?: ModelCapabilitySnapshot) {
+export function planningExplain(policy: ModelPolicy | undefined, harness: "codex" | "claude", role: "implementation" | "review" | "repair", choice: { model: string; effort?: string; contextWindowTokens?: number } | undefined, taskType?: string, subject: "task" | "role" = role === "implementation" ? "task" : "role", capabilities?: ModelCapabilitySnapshot) {
   return evaluateModelPolicy({ policy, harness, role, subject, taskType, choice, capabilities });
 }
 export function planningDecisionKey(selection: unknown, harness: string, digest: string, source: unknown, subject: string): string {

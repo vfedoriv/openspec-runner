@@ -21,6 +21,7 @@ import { readComponentBinding } from "./component-state.js";
 import { loadSourcePlan } from "./planning-source.js";
 import type { PlanningProjectSelection, SettingsPatch } from "./settings-types.js";
 import type { ModelPolicy, ModelPolicyRole } from "./model-policy-types.js";
+import { resolvePlanningTaskChoice } from "./planning-choice.js";
 
 /** Bounded JSON transport shared by the local planning editors. */
 export function readPlanningInput(path: string, cwd: string): unknown {
@@ -97,7 +98,7 @@ function decisions(context: ReturnType<typeof inspection>) {
   const plan = context.plan;
   if (!plan) throw new Error("Specify a change for policy evaluation");
   if (plan.agent !== "codex" && plan.agent !== "claude") throw new Error("Model policy supports codex and claude only");
-  const harness = plan.agent, adapter = getHarness(harness);
+  const harness = plan.agent;
   const evaluate = (role: ModelPolicyRole, subject: "task" | "role" | "planning", choice?: HarnessSettings, taskType?: string) =>
     evaluateModelPolicy({ harness: choice?.harness === "claude" || choice?.harness === "codex" ? choice.harness : harness, role, subject, choice: choice && choice.model !== "session" ? { model: choice.model,
       ...(choice.effort !== undefined ? { effort: choice.effort } : {}),
@@ -110,14 +111,13 @@ function decisions(context: ReturnType<typeof inspection>) {
     const pinned = context.assignment?.settings.tasks[task.id];
     const configured = plan.config.agents[harness];
     const saved = scope.settings?.implementation;
-    const inherited = saved && saved.model !== "session" ? saved : (configured?.defaultModel && configured.defaultModel !== "session" ? { model: configured.defaultModel, harness } : undefined);
-    const concrete = assignment.model && assignment.model !== "session" || inherited;
-    const choice = context.assignment ? pinned : concrete ? adapter.resolveSettings(assignment, inherited, configured) : undefined;
+    const resolved = context.assignment ? undefined : resolvePlanningTaskChoice({ harness, assignment, implementation: saved, implementationSource: scope.source.kind, defaultModel: configured?.defaultModel });
+    const choice = context.assignment ? pinned : resolved?.choice;
     const satisfied = task.completed || !!context.assignment?.satisfiedTasks.some(done => done.task === task.id);
-    const requestedSource = !choice ? "unresolved" : context.assignment ? "assignment-snapshot" : assignment.model && assignment.model !== "session" ? "task-setting"
-      : saved && saved.model !== "session" ? scope.source.kind : "project-default";
+    const requestedSource = context.assignment ? "assignment-snapshot" : resolved!.requestedSource;
     const decision = evaluate("implementation", "task", choice, assignment.taskType);
-    if (choice) decision.fieldSources = {
+    if (resolved) decision.fieldSources = resolved.fieldSources;
+    else if (choice) decision.fieldSources = {
       model: requestedSource,
       effort: choice.effort === undefined ? "harness-default" : context.assignment ? "assignment-snapshot" : assignment.effort != null ? "task-setting" : saved && saved.model !== "session" ? scope.source.kind : "project-default",
       contextWindowTokens: choice.contextWindowTokens === undefined ? "harness-default" : context.assignment ? "assignment-snapshot" : assignment.contextWindowTokens != null ? "task-setting" : saved && saved.model !== "session" ? scope.source.kind : "project-default",
@@ -135,6 +135,20 @@ function decisions(context: ReturnType<typeof inspection>) {
   const diagnostics = [...tasks.filter(task => !task.satisfied).flatMap(task => task.diagnostics.map(d => ({ task: task.task, source: task.source, ...d }))),
     ...roles.flatMap(role => role.diagnostics.map(d => ({ role: role.role, source: role.source, ...d }))), ...planning.diagnostics];
   return { harness, tasks, roles, planning, diagnostics, valid: !diagnostics.some(d => d.severity !== "warning") };
+}
+
+/** Minimal read-only dashboard data; exclude provider options, setup and environment. */
+export function readPlanningAssignmentContext(selected: PlanningProjectSelection, change: string) {
+  const context = inspection(selected.kind === "store" ? { store: selected.storeRoot, component: selected.componentId } : {}, selected.kind === "local" ? selected.root : selected.storeRoot, change);
+  const plan = context.plan;
+  if (!plan) throw new Error(context.document?.errors.join("; ") || "Choose a current change for assignment inspection");
+  const tuple = (settings: HarnessSettings) => ({ harness: settings.harness, model: settings.model,
+    ...(settings.effort !== undefined ? { effort: settings.effort } : {}), ...(settings.contextWindowTokens !== undefined ? { contextWindowTokens: settings.contextWindowTokens } : {}) });
+  return { harness: plan.agent, tasks: plan.tasks.map(task => ({ task, assignment: plan.assignments[task.id] })),
+    defaults: Object.fromEntries(["codex", "claude"].map(harness => [harness, plan.config.agents[harness]?.defaultModel])),
+    roleScopes: savedRoleScopes(context).map(scope => ({ source: scope.source, settings: scope.settings && {
+      implementation: tuple(scope.settings.implementation), review: tuple(scope.settings.review), repair: tuple(scope.settings.repair),
+    } })) };
 }
 export async function modelPolicyCommand(args: string[], cwd: string): Promise<unknown> {
   const { values, positionals } = parseArgs({ args, options, allowPositionals: true });
@@ -202,9 +216,9 @@ export async function planningContextCommand(kind: "catalog" | "guidance", args:
     const configured = config?.agents[harness]?.defaultModel;
     const savedRoles = savedRoleScopes(context).flatMap(scope => scope.settings ? [scope.settings.implementation, scope.settings.review, scope.settings.repair] : []);
     const savedSelectors = context.assignment ? [...Object.values(context.assignment.settings.tasks), context.assignment.settings.implementation,
-      context.assignment.settings.review, context.assignment.settings.repair].map(settings => settings.model)
-      : [...Object.values(context.plan?.assignments ?? {}).flatMap(row => row.model && row.model !== "session" ? [row.model] : []),
-        ...savedRoles.filter(row => row.model !== "session").map(row => row.model)];
+      context.assignment.settings.review, context.assignment.settings.repair].filter(settings => (settings.harness ?? context.plan?.agent) === harness && settings.model !== "session").map(settings => settings.model)
+      : [...(context.plan?.agent === harness ? Object.values(context.plan.assignments).flatMap(row => row.model && row.model !== "session" ? [row.model] : []) : []),
+        ...savedRoles.filter(row => (row.harness ?? context.plan?.agent) === harness && row.model !== "session").map(row => row.model)];
     const harnessPolicy = harness === "codex" || harness === "claude" ? policy?.harnesses[harness] : undefined;
     const models = harnessPolicy ? [...harnessPolicy.models,
       ...[...new Set([...harnessPolicy.access.allow, ...harnessPolicy.access.deny, ...harnessPolicy.profiles.map(profile => profile.model)])]

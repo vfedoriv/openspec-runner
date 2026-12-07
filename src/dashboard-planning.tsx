@@ -7,6 +7,7 @@ import type { SettingsEdit, SettingsPatch, SettingsPreview, PlanningProjectSelec
 import type { SettingsField } from "./dashboard-settings.js";
 import type { ModelCatalog } from "./model-catalog.js";
 import { samePath } from "./platform-paths.js";
+import { resolvePlanningTaskChoice } from "./planning-choice.js";
 import { dashboardFrame, dashboardLayout, wrapDashboardText } from "./dashboard-layout.js";
 import { safeText } from "./dashboard-view.js";
 import { runDashboardPlanning } from "./dashboard-action-runner.js";
@@ -48,11 +49,15 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
   const [section, setSection] = useState(0), [index, setIndex] = useState(0), [offset, setOffset] = useState(0);
   const [policyEnvelope, setPolicyEnvelope] = useState<any>(), [guidance, setGuidance] = useState<any>(), [supplement, setSupplement] = useState<any>();
   const [catalogEvidence, setCatalogEvidence] = useState<Record<string, { catalog: ModelCatalog; capabilities: any }>>({});
+  const [providerCapabilities, setProviderCapabilities] = useState<Record<string, any>>({});
   const [recommendations, setRecommendations] = useState<any>(), [change, setChange] = useState("");
   const [assignmentRows, setAssignmentRows] = useState<any[]>(), [assignmentHarness, setAssignmentHarness] = useState<string>();
+  const [assignmentContext, setAssignmentContext] = useState<any>();
   const [roleSource, setRoleSource] = useState<string>("");
+  const roleRows = recommendations?.roles ?? (assignmentContext?.roleScopes ?? []).flatMap((scope: any) => ["implementation", "review", "repair"].map(role => ({ role, source: scope.source })));
+  const selectedRoleSource = roleSource || (roleRows.find((row: any) => row.source?.kind === "coordination-manifest") ? JSON.stringify(roleRows.find((row: any) => row.source?.kind === "coordination-manifest").source) : "");
   const taskIdentity = JSON.stringify([projectIdentity, change]);
-  const roleIdentity = JSON.stringify([projectIdentity, change, roleSource]);
+  const roleIdentity = JSON.stringify([projectIdentity, change, selectedRoleSource]);
   const taskDraft = drafts[taskIdentity] ?? { changed: [], execution: [] };
   const roleDraftState = drafts[roleIdentity];
   const updateTaskDraft = (fn: (d: ScopedDraft) => ScopedDraft) => setDrafts(previous => ({ ...previous, [taskIdentity]: fn(previous[taskIdentity] ?? { changed: [], execution: [] }) }));
@@ -76,8 +81,11 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
     const scoped = drafts[JSON.stringify([scope.selection, scope.pinned, agent])]?.policy;
     if (scoped) futurePolicy.harnesses[agent] = scoped;
   }
-  const evidenceKey = (agent: string) => JSON.stringify([projectIdentity, agent, policyEnvelope?.document?.sourceDigest ?? policyEnvelope?.modelPolicy?.digest ?? "absent"]);
-  const evidenceFor = (agent: string) => catalogEvidence[evidenceKey(agent)];
+  const evidenceKey = (agent: string) => JSON.stringify([projectIdentity, change, selectedRoleSource, agent, policyEnvelope?.document?.sourceDigest ?? policyEnvelope?.modelPolicy?.digest ?? "absent"]);
+  const evidenceFor = (agent: string) => catalogEvidence[evidenceKey(agent)] ?? (providerCapabilities[JSON.stringify([projectIdentity, agent])] ? {
+    capabilities: providerCapabilities[JSON.stringify([projectIdentity, agent])],
+    catalog: { harness: agent, status: "unavailable" as const, exhaustive: false, entries: [], scope: projectIdentity, fetchedAt: "" },
+  } : undefined);
   const catalog = evidenceFor(harness)?.catalog, capabilities = evidenceFor(harness)?.capabilities;
   const pinned = !!scope.pinned;
   const editable = !pinned && policyEnvelope?.document?.target?.editable === true;
@@ -107,6 +115,20 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
     for (const e of taskDraft.execution.filter(e => e.path[0] === "tasks" && e.path[1] === task.task.id)) { if (e.remove) delete assignment[e.path[2]]; else assignment[e.path[2]] = e.value; }
     return assignment;
   };
+  const canonicalRoles = roleRows.filter((r: any) => r.source?.kind === "coordination-manifest" && JSON.stringify(r.source) === selectedRoleSource);
+  const activeRoleSource = selectedRoleSource;
+  const selectedScope = assignmentContext?.roleScopes?.find((entry: any) => JSON.stringify(entry.source) === selectedRoleSource);
+  const canonicalSeed: any = { ...selectedScope?.settings };
+  for (const row of canonicalRoles) {
+    const saved = canonicalDocuments[row.source.featureId]?.explicit?.components?.[row.source.componentId]?.settings?.[row.role];
+    if (saved) canonicalSeed[row.role] = saved;
+  }
+  const roleBaseline = roleSeed(scope.selection.kind === "store" ? canonicalSeed : feature?.state?.approval ?? assignmentContext?.roleScopes?.[0]?.settings, taskHarness ?? "");
+  const roleDraft = structuredClone(roleDraftState?.roles ?? roleBaseline);
+  if (agentEdit && taskHarness && roleDraft.implementation.harness !== taskHarness) roleDraft.implementation = { harness: taskHarness, model: "" };
+  const implementationSource = JSON.stringify(roleDraft.implementation) !== JSON.stringify(roleBaseline.implementation) ? "role-draft"
+    : scope.selection.kind === "store" ? selectedScope?.source.kind ?? (canonicalRoles.length ? "coordination-manifest" : "unconfigured")
+      : feature?.state?.approval ? "feature-approval" : assignmentContext?.roleScopes?.[0]?.source.kind ?? "unconfigured";
   const contextReason = (agent: string) => evidenceFor(agent)?.capabilities?.contextWindow?.status === "unsupported" ? evidenceFor(agent)!.capabilities.contextWindow.reason || `${agent} does not support runtime context overrides` : undefined;
   const active = pinned || !!feature?.state?.delegated || feature?.phase === "completed" || snapshot.sessions.some(s => s.featureId === feature?.id && ["preparing", "running", "launching", "manual"].includes(s.phase));
   const begin = (label: string, initial: unknown, commit: (text: string) => void, multiline = false, choices?: string[]) => { const value = initial === undefined ? "" : Array.isArray(initial) ? initial.join("\n") : String(initial); setEditor({ label, text: value, commit, multiline, choices }); setText(value); setCursor(value.length); setNotice(""); };
@@ -122,13 +144,14 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
         if (request.resource === "policy") updateDraft(d => ({ ...d, policy: undefined, changed: [] }));
         if (request.resource === "execution") updateTaskDraft(d => ({ ...d, execution: [] }));
         setNotice("Saved one file. Commit, repair affected drafts and renew approval separately. Running attempts retain pinned settings."); onSaved(); await load(own, true);
-      } else if (request.resource === "catalog") { setCatalogEvidence(previous => ({ ...previous, [evidenceKey(requestHarness)]: { catalog: result.catalog, capabilities: result.capabilities } })); }
+      } else if (request.resource === "catalog") { setCatalogEvidence(previous => ({ ...previous, [evidenceKey(requestHarness)]: { catalog: result.catalog, capabilities: result.capabilities } })); setProviderCapabilities(previous => ({ ...previous, [JSON.stringify([projectIdentity, requestHarness])]: result.capabilities })); }
       else if (request.resource === "recommendations") { setRecommendations(result); decisions.current.clear(); setEvidence(["Policy against change · affected task and role assignments (read-only)", ...result.tasks.flatMap((r: any) => [`Task ${r.task} · ${sourceLabel(r.source)}`, ...decisionLines(r)]), ...result.roles.flatMap((r: any) => [`Role ${r.role} · ${sourceLabel(r.source)}`, ...decisionLines(r)]), "Planning recommendation is advice only; it does not control this session", ...decisionLines(result.planning)]); setOffset(0); }
       else if (request.resource === "coordination") setEvidence(["Canonical role settings", ...Object.entries(result.explicit?.components ?? {}).flatMap(([id, c]: [string, any]) => [`Component ${id}`, ...Object.entries(c.settings ?? {}).map(([r, v]) => `${r}: ${JSON.stringify(v)}`)])]);
     } catch (error) { if (generation.current === own && !signal.aborted) { setNotice(safeText((error as Error).message)); if (request.operation === "apply") setPreview(undefined); } }
     finally { busyRef.current = false; setBusy(false); }
   };
   const load = async (own = generation.current, afterSave = false) => {
+    setCatalogEvidence({});
     const results = await Promise.allSettled([
       runPlanning(snapshot.repository.root, scope, harness, { resource: "policy" }, signal),
       runPlanning(snapshot.repository.root, scope, harness, { resource: "guidance" }, signal),
@@ -150,8 +173,9 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
     const own = ++generation.current; setPolicyEnvelope(undefined); setGuidance(undefined); setSupplement(undefined); setRecommendations(undefined); decisions.current.clear(); setPreview(undefined); setEditor(undefined); setEvidence(undefined); setIndex(0); setOffset(0); setNotice(""); void load(own);
     return () => { generation.current++; };
   }, [identity, signal]);
-  useEffect(() => { setChange(scope.pinned?.change ?? ""); setAssignmentRows(undefined); setAssignmentHarness(undefined); setRoleSource(""); setCanonicalDocuments({}); setSelectedTasks([]); setFilter(""); }, [projectIdentity]);
+  useEffect(() => { setChange(scope.pinned?.change ?? ""); setAssignmentRows(undefined); setAssignmentHarness(undefined); setAssignmentContext(undefined); setRoleSource(""); setCanonicalDocuments({}); setSelectedTasks([]); setFilter(""); }, [projectIdentity]);
   useEffect(() => { if (!busyRef.current) void load(); }, [snapshot.collectedAt]);
+  useEffect(() => { setRoleSource(""); }, [projectIdentity, change]);
   useEffect(() => {
     if (!recommendations || scope.selection.kind !== "store" || pinned) return;
     let alive = true;
@@ -163,11 +187,11 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
     return () => { alive = false; };
   }, [recommendations, identity]);
   useEffect(() => {
-    setAssignmentRows(undefined); setRecommendations(undefined); decisions.current.clear();
+    setAssignmentRows(undefined); setAssignmentContext(undefined); setCanonicalDocuments({}); setRecommendations(undefined); setCatalogEvidence({}); decisions.current.clear();
     if (!change || pinned) return;
     let alive = true;
     void runPlanning(snapshot.repository.root, scope, harness, { resource: "assignments", change }, signal).then(result => {
-      if (alive && !signal.aborted) { setAssignmentRows(result.tasks); setAssignmentHarness(result.harness); }
+      if (alive && !signal.aborted) { setAssignmentRows(result.tasks); setAssignmentHarness(result.harness); setAssignmentContext(result); }
     }).catch(error => { if (alive) setNotice(safeText(error.message)); });
     return () => { alive = false; };
   }, [projectIdentity, change, snapshot.collectedAt]);
@@ -250,7 +274,12 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
           if (key === "contextWindowTokens" && input && !input.startsWith(":") && contextReason(taskHarness)) throw new Error(contextReason(taskHarness));
           if (key === "taskType" && input && input !== ":inherit" && !taskPolicy.taskTypes.some(t => t.id === input)) throw new Error("Choose a task type for the implementation harness");
           if (key === "parallel" && !["true", "false", ":inherit", ""].includes(input)) throw new Error("Choose true or false");
-          const extra = key === "model" ? [{ path: ["tasks", task.task.id, "effort"], remove: true as const }, { path: ["tasks", task.task.id, "contextWindowTokens"], remove: true as const }] : [];
+          const assignment = taskAssignment(task), nextModel = input === ":inherit" || !input ? undefined : input;
+          const resolvedModel = (model: string | undefined) => resolvePlanningTaskChoice({ harness: taskHarness, assignment: { ...assignment, model }, implementation: roleDraft.implementation, implementationSource, defaultModel: assignmentContext?.defaults?.[taskHarness] }).choice?.model;
+          const modelChanged = key === "model" && resolvedModel(assignment.model) !== resolvedModel(nextModel);
+          // The settings service clears unpatched dependent fields on raw model edits.
+          const extra: SettingsEdit[] = modelChanged ? ["effort", "contextWindowTokens"].map(field => ({ path: ["tasks", task.task.id, field], remove: true as const }))
+            : key === "model" && assignment.model !== nextModel ? ["effort", "contextWindowTokens"].filter(field => Object.hasOwn(assignment, field)).map(field => ({ path: ["tasks", task.task.id, field], value: assignment[field] })) : [];
           stageExecution([...extra, { path: ["tasks", task.task.id, key], ...(input === ":inherit" || !input ? { remove: true as const } : { value: input === ":default" ? null : key === "contextWindowTokens" ? Number(input) : key === "parallel" ? input === "true" : key === "dependsOn" ? input.split(/[,\n]/).map(v => v.trim()).filter(Boolean) : input }) }]);
         }, key === "dependsOn", key === "parallel" ? ["true", "false", ":inherit"] : key === "taskType" ? ["", ...taskPolicy.taskTypes.map(t => t.id)] : key === "model" && taskHarness ? [...new Set([...(taskPolicy.models ?? []).map(m => m.selector), ...(taskEvidence?.catalog.entries ?? []).map(e => e.selector)])].filter(selector => planningChoiceAllowed(futurePolicy, taskHarness, selector)) : undefined), readonly || !editable);
       }
@@ -258,20 +287,20 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
       action(`${task.task.id} · explain selection`, () => {
         if (!taskHarness) { inspect(["Implementation harness is unresolved; choose it change-wide before explaining future task settings."]); return; }
         const assignment = taskAssignment(task);
-        const choice = { model: assignment.model ?? "", effort: assignment.effort ?? undefined, contextWindowTokens: assignment.contextWindowTokens ?? undefined };
-        const key = planningDecisionKey(scope.selection, taskHarness, JSON.stringify(futurePolicy), { feature: task.featureId }, task.task.id);
+        const historical = readonly ? feature?.state?.approval?.tasks[task.task.id] ?? task.attempts.at(-1)?.settings : undefined;
+        const savedDecision = pinned ? recommendations?.tasks?.find((row: any) => row.task === task.task.id) : undefined;
+        if (savedDecision) { inspect([`Task ${task.task.id} · retained assignment snapshot`, ...decisionLines(savedDecision)]); return; }
+        const resolved = historical || pinned ? { choice: historical, fieldSources: { model: pinned ? "assignment-snapshot" : "feature-approval", effort: pinned ? "assignment-snapshot" : "feature-approval", contextWindowTokens: pinned ? "assignment-snapshot" : "feature-approval" } }
+          : resolvePlanningTaskChoice({ harness: taskHarness, assignment, implementation: roleDraft.implementation, implementationSource, defaultModel: assignmentContext?.defaults?.[taskHarness] });
+        const choice = resolved.choice;
+        const key = planningDecisionKey(scope.selection, taskHarness, JSON.stringify(futurePolicy), { feature: task.featureId, source: selectedRoleSource, implementation: roleDraft.implementation, assignment }, task.task.id);
         const decision = planningExplain(futurePolicy, taskHarness, "implementation", choice, assignment.taskType, "task", planningCapabilitySnapshot(taskEvidence)); decisions.current.set(key, decision);
+        decision.fieldSources = resolved.fieldSources;
         inspect([`Task ${task.task.id} · ${taskHarness} · draft versus approved/runtime values`, ...decisionLines(decision), ...(contextReason(taskHarness) ? [`Runtime context support: ${contextReason(taskHarness)}`] : []), `Approved: ${JSON.stringify(feature?.state?.approval?.tasks[task.task.id] ?? null)}`, `Runtime observed context is separate from declared capacity and requested override.`]);
       });
     }
-    const canonicalRoles = (recommendations?.roles ?? []).filter((r: any) => r.source?.kind === "coordination-manifest" && (!roleSource || JSON.stringify(r.source) === roleSource));
-    const activeRoleSource = roleSource || (canonicalRoles[0] ? JSON.stringify(canonicalRoles[0].source) : "");
-    const canonicalSeed: any = {};
-    for (const row of canonicalRoles) if (!canonicalSeed[row.role]) canonicalSeed[row.role] = canonicalDocuments[row.source.featureId]?.explicit?.components?.[row.source.componentId]?.settings?.[row.role];
-    const roleDraft = structuredClone(roleDraftState?.roles ?? roleSeed(scope.selection.kind === "store" ? canonicalSeed : feature?.state?.approval, taskHarness ?? ""));
-    if (agentEdit && taskHarness && roleDraft.implementation.harness !== taskHarness) roleDraft.implementation = { harness: taskHarness, model: "" };
     if (scope.selection.kind === "store") action(`Canonical role source: ${activeRoleSource ? sourceLabel(JSON.parse(activeRoleSource)) : "check policy first"}`, () => {
-      const refs = [...new Map((recommendations?.roles ?? []).filter((r: any) => r.source.kind === "coordination-manifest").map((r: any) => [sourceLabel(r.source), r.source])).entries()] as [string, any][];
+      const refs = [...new Map(roleRows.filter((r: any) => r.source.kind === "coordination-manifest").map((r: any) => [sourceLabel(r.source), r.source])).entries()] as [string, any][];
       begin("Choose canonical Feature role source", activeRoleSource ? sourceLabel(JSON.parse(activeRoleSource)) : "", value => { const ref = refs.find(([label]) => label === value)?.[1]; if (!ref) throw new Error("Choose an observed canonical Feature source"); setRoleSource(JSON.stringify(ref)); }, false, refs.map(([label]) => label));
     });
     for (const role of ["implementation", "review", "repair"] as const) {
@@ -293,7 +322,7 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
     }
     if (scope.selection.kind === "local") action("Review plan approval separately (persists local role draft; explicitly approves)", () => { if (!feature?.state || !onReviewApproval) { setNotice("Adopt/set up a managed local Feature before reviewing plan approval"); return; } onReviewApproval(feature.id, roleDraft); }, active);
     if (scope.selection.kind === "store") {
-      const references = (recommendations?.roles ?? []).map((r: any) => r.source).filter((s: any) => s.kind === "coordination-manifest");
+      const references = roleRows.map((r: any) => r.source).filter((s: any) => s.kind === "coordination-manifest");
       const unique = [...new Map(references.map((r: any) => [JSON.stringify(r), r])).values()] as any[];
       for (const ref of unique.filter(ref => JSON.stringify(ref) === activeRoleSource)) action(`Save role draft to canonical ${ref.featureId}/${ref.componentId} (no approval)`, () => {
         const patch: SettingsPatch = { changes: (["implementation", "review", "repair"] as const).flatMap(role => (["harness", "model", "effort", "contextWindowTokens"] as const).map(key => ({ path: ["components", ref.componentId, "settings", role, key], ...(roleDraft[role][key] === undefined ? { remove: true as const } : { value: roleDraft[role][key] }) }))) };

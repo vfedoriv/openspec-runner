@@ -26,6 +26,107 @@ function fixture(store = false) {
 async function open(t, f) { return planningTerminal(t, DashboardPlanningPage, { snapshot: f.snapshot, selection: f.selection, runPlanning: f.runPlanning, signal: new AbortController().signal, onClose() {}, onSaved() {} }); }
 async function change(ui) { await ui.key("5"); await ui.choose(/Change: none/); await ui.key("change"); await ui.key("\r"); }
 
+test("task explanation inherits approved tuple and staged role independently of browser harness", async t => {
+  const f = fixture();
+  Object.assign(f.snapshot.features[0].state.approval.implementation, { effort: "low", contextWindowTokens: 100000 });
+  const original = f.runPlanning;
+  f.runPlanning = async (...args) => args[3].resource === "assignments" ? { harness: "codex", tasks: [{ task: { id: "1.1", description: "inherits", completed: false }, assignment: { dependsOn: [], parallel: false } }] } : original(...args);
+  const ui = await open(t, f); await ui.key("h"); await change(ui);
+  await ui.choose(/1.1 · explain selection/);
+  assert.match(ui.frame(), /Effective: codex-ok · effort low · runtime context 100000/);
+  assert.match(ui.frame(), /model: feature-approval/); await ui.key("\x1b");
+  await ui.choose(/1.1 · model:/); await ui.key("\x15"); await ui.key("codex-ok"); await ui.key("\r");
+  await ui.choose(/1.1 · explain selection/); assert.match(ui.frame(), /Effective: codex-ok · effort low · runtime context 100000/); assert.match(ui.frame(), /model: task-setting/); await ui.key("\x1b");
+  await ui.choose(/implementation · effort:/); await ui.key("\x15"); await ui.key("high"); await ui.key("\r");
+  await ui.choose(/1.1 · explain selection/); assert.match(ui.frame(), /Effective: codex-ok · effort high/); assert.match(ui.frame(), /role-draft/);
+  await ui.key("\x1b"); await ui.choose(/1.1 · effort:/); await ui.key("\x15"); await ui.key(":default"); await ui.key("\r");
+  await ui.choose(/1.1 · contextWindowTokens:/); await ui.key("\x15"); await ui.key(":default"); await ui.key("\r");
+  await ui.choose(/1.1 · explain selection/); assert.match(ui.frame(), /Effective: codex-ok · effort Inherit \/ unset · runtime context Inherit \/ unset/); assert.match(ui.frame(), /effort: harness-default/);
+  await ui.key("\x1b"); await ui.choose(/1.1 · model:/); await ui.key("\x15"); await ui.key("codex-ok"); await ui.key("\r");
+  await ui.choose(/1.1 · explain selection/); assert.match(ui.frame(), /Effective: codex-ok · effort Inherit \/ unset · runtime context Inherit \/ unset/);
+  await ui.key("\x1b");
+  for (const field of ["effort", "contextWindowTokens"]) { await ui.choose(new RegExp(`1.1 · ${field}:`)); await ui.key("\x15"); await ui.key(":inherit"); await ui.key("\r"); }
+  await ui.choose(/1.1 · explain selection/); assert.match(ui.frame(), /Effective: codex-ok · effort high · runtime context 100000/);
+  await ui.key("\x1b"); await ui.choose(/1.1 · model:/); await ui.key("\x15"); await ui.key("other-model"); await ui.key("\r");
+  await ui.choose(/1.1 · explain selection/); assert.match(ui.frame(), /Effective: other-model · effort Inherit \/ unset · runtime context Inherit \/ unset/);
+});
+
+test("task explanation uses both project harness defaults and leaves missing choice unresolved", async t => {
+  const f = fixture(); delete f.snapshot.features[0].state.approval;
+  const original = f.runPlanning;
+  f.runPlanning = async (...args) => args[3].resource === "assignments" ? { harness: "codex", defaults: { codex: "project-codex", claude: "project-claude" }, tasks: [{ task: { id: "1.1", description: "inherits", completed: false }, assignment: {} }] } : original(...args);
+  const ui = await open(t, f); await change(ui); await ui.choose(/1.1 · explain selection/);
+  assert.match(ui.frame(), /Effective: project-codex/); assert.match(ui.frame(), /model: project-default/); await ui.key("\x1b");
+  await ui.choose(/Implementation harness \(change-wide\)/); await ui.key("\x15"); await ui.key("claude"); await ui.key("\r");
+  await ui.choose(/1.1 · explain selection/); assert.match(ui.frame(), /Effective: project-claude/); await ui.key("\x1b");
+  await ui.choose(/implementation · model:/); await ui.key("\x15"); await ui.key("session"); await ui.key("\r");
+  // An unconfigured assignment without project defaults is unresolved, never an empty explicit choice.
+  const { resolvePlanningTaskChoice } = await import("../dist/planning-choice.js");
+  const result = resolvePlanningTaskChoice({ harness: "codex", assignment: {}, implementationSource: "unconfigured" });
+  assert.equal(result.choice, undefined); assert.equal(result.requestedSource, "unresolved");
+});
+
+test("canonical source selects independent staged implementation tuples and saved catalog caches", async t => {
+  const f = fixture(true), original = f.runPlanning;
+  const scopes = ["first", "second"].map(featureId => ({ source: { kind: "coordination-manifest", featureId, componentId: "api" }, settings: { implementation: { harness: "codex", model: featureId, effort: "low" }, review: { harness: "claude", model: `review-${featureId}` }, repair: { harness: "codex", model: featureId } } }));
+  f.runPlanning = async (...args) => {
+    const request = args[3];
+    if (request.resource === "assignments") return { harness: "codex", roleScopes: scopes, tasks: [{ task: { id: "1.1", description: "inherits", completed: false }, assignment: {} }] };
+    if (request.resource === "catalog") { f.calls.push({ harness: args[2], request }); return { catalog: { harness: args[2], status: "unavailable", entries: [{ selector: `saved-${request.change}-${args[2]}`, provenance: ["saved"] }] }, capabilities: {} }; }
+    return original(...args);
+  };
+  const ui = await open(t, f); await change(ui); await ui.choose(/1.1 · explain selection/); assert.match(ui.frame(), /Effective: first · effort low/); await ui.key("\x1b");
+  await ui.choose(/implementation · effort:/); await ui.key("\x15"); await ui.key("high"); await ui.key("\r");
+  await ui.key("2"); await ui.choose(/Refresh discovered/); assert.equal(f.calls.at(-1).request.change, "change"); assert.match(ui.frame(), /saved-change-codex/);
+  await ui.key("5"); await ui.choose(/Canonical role source:/); await ui.key("\x1b[B"); await ui.key("\r");
+  await ui.choose(/1.1 · explain selection/); assert.match(ui.frame(), /Effective: second · effort low/); await ui.key("\x1b");
+  await ui.key("2"); assert.doesNotMatch(ui.frame(), /saved-change-codex/);
+  await ui.key("5"); await ui.choose(/Canonical role source:/); await ui.key("\x1b[B"); await ui.key("\r");
+  await ui.choose(/1.1 · explain selection/); assert.match(ui.frame(), /Effective: first · effort high/); assert.match(ui.frame(), /role-draft/);
+});
+
+test("catalog transport forwards selected current change and preserves one pinned change", async () => {
+  const { planningCommand } = await import("../dist/dashboard-planning-transport.js");
+  const selection = { kind: "local", root: "/code" };
+  assert.deepEqual(planningCommand({ selection }, "codex", { resource: "catalog", change: "demo" }).argv, ["models", "--agent", "codex", "--catalog", "--change", "demo", "--json"]);
+  const pinned = { feature: "f", component: "api", assignment: "a", change: "pinned" };
+  const argv = planningCommand({ selection, pinned }, "claude", { resource: "catalog", change: "other" }).argv;
+  assert.equal(argv.filter(value => value === "--change").length, 1); assert.equal(argv[argv.indexOf("--change") + 1], "pinned");
+});
+
+test("missing task and inherited model explain as unresolved without an invalid empty tuple", async t => {
+  const f = fixture(); delete f.snapshot.features[0].state.approval;
+  const original = f.runPlanning;
+  f.runPlanning = async (...args) => args[3].resource === "assignments" ? { harness: "codex", tasks: [{ task: { id: "1.1", description: "unresolved", completed: false }, assignment: {} }] } : original(...args);
+  const ui = await open(t, f); await change(ui); await ui.choose(/1.1 · explain selection/);
+  assert.match(ui.frame(), /unresolved/); assert.doesNotMatch(ui.frame(), /invalid-choice|explicit-choice/);
+});
+
+test("pinned task explanation retains exact saved tuple rather than current role defaults", async t => {
+  const f = fixture(), executionSelection = { store: "/store", feature: "product", component: "api", assignment: "assigned", change: "change" };
+  f.snapshot.executionSelection = executionSelection; f.snapshot.features[0].executionScope = executionSelection;
+  f.snapshot.features[0].state.approval.tasks["1.1"] = { harness: "codex", model: "PINNED-TASK", effort: "low", contextWindowTokens: 500 };
+  f.snapshot.tasks = [{ id: "pinned-task", featureId: "local:change", harness: "codex", task: { id: "1.1", description: "pinned", completed: false }, assignment: { model: "CURRENT-DRIFT" }, attempts: [] }];
+  const ui = await planningTerminal(t, DashboardPlanningPage, { snapshot: f.snapshot, source: "pinned", runPlanning: f.runPlanning, signal: new AbortController().signal, onClose() {}, onSaved() {} });
+  await ui.key("5"); await ui.choose(/1.1 · explain selection/);
+  assert.match(ui.frame(), /Effective: PINNED-TASK · effort low · runtime context 500/); assert.match(ui.frame(), /assignment-snapshot/); assert.doesNotMatch(ui.frame(), /CURRENT-DRIFT/);
+});
+
+test("saved catalog entries refresh offline per change and harness without crossing caches", async t => {
+  const f = fixture(), original = f.runPlanning;
+  f.snapshot.features.push({ ...f.snapshot.features[0], id: "local:other", change: "other" });
+  f.runPlanning = async (...args) => {
+    const request = args[3];
+    if (request.resource === "catalog") { f.calls.push({ harness: args[2], request }); return { catalog: { harness: args[2], status: "unavailable", entries: [{ selector: `saved-${request.change}-${args[2]}`, provenance: ["saved"] }] }, capabilities: {} }; }
+    return original(...args);
+  };
+  const ui = await open(t, f); await change(ui); await ui.key("2"); await ui.choose(/Refresh discovered/); assert.match(ui.frame(), /saved-change-codex/);
+  await ui.key("5"); await ui.choose(/Change: change/); await ui.key("\x15"); await ui.key("other"); await ui.key("\r");
+  await ui.key("2"); assert.doesNotMatch(ui.frame(), /saved-change-codex/); await ui.choose(/Refresh discovered/); assert.match(ui.frame(), /saved-other-codex/);
+  await ui.key("h"); assert.doesNotMatch(ui.frame(), /saved-other-codex/); await ui.key("2"); await ui.choose(/Refresh discovered/); assert.match(ui.frame(), /saved-other-claude/);
+  assert.deepEqual(f.calls.filter(call => call.request.resource === "catalog").map(call => [call.harness, call.request.change]), [["codex", "change"], ["codex", "other"], ["claude", "other"]]);
+});
+
 test("task policy follows actual and staged implementation harness while browsing another harness", async t => {
   const f = fixture(), ui = await open(t, f); await ui.key("h"); await change(ui);
   await ui.choose(/1.1 · model:/); await ui.key("\x15"); await ui.key("claude-only"); await ui.key("\r"); assert.match(ui.frame(), /blocked by access policy/); await ui.key("\x1b");

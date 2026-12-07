@@ -37,6 +37,48 @@ function savedApproval(root, roles) {
   writeFileSync(path, JSON.stringify({ version: 1, change: "demo", planningRoot: root, phase: "implementing", jobs: [], fixRounds: 0, approvalHistory: [], approval }));
   return path;
 }
+test("dashboard same effective model preserves explicit defaults through real execution preview and save", async t => {
+  const f = fixture(t), path = join(f.root, "openspec/changes/demo/execution.yaml");
+  writeFileSync(path, "version: 2\ntasks:\n  1.1:\n    effort: null\n    contextWindowTokens: null\n    parallel: false\n");
+  const { DashboardPlanningPage } = await import("../dist/dashboard-planning.js");
+  const { readPlanningAssignments } = await import("../dist/dashboard-planning-reader.js");
+  const { planningTerminal } = await import("./helpers/planning-terminal.mjs");
+  const snapshot = { collectedAt: "one", repository: { root: f.root }, features: [{ id: "local:demo", origin: "local", change: "demo" }], tasks: [], sessions: [], assignments: [], sources: {}, attention: [], errors: [] };
+  let preview, saved = 0;
+  const runPlanning = async (root, scope, harness, request) => {
+    if (request.resource === "policy") return modelPolicyCommand([], root);
+    if (request.resource === "assignments") return readPlanningAssignments(scope.selection, request.change);
+    if (request.resource === "execution") { preview = editExecutionSettings(request.change, request.patch, request.token, root); return preview; }
+    return {};
+  };
+  const props = { snapshot, runPlanning, signal: new AbortController().signal, onClose() {}, onSaved() { saved++; } };
+  const ui = await planningTerminal(t, DashboardPlanningPage, props);
+  await ui.key("5"); await ui.choose(/Change: none/); await ui.key("demo"); await ui.key("\r");
+  await ui.choose(/1.1 · model:/); await ui.key("a"); await ui.key("\r"); await ui.choose(/Preview task assignment/);
+  assert.equal(preview.changes[0].after.effort, null); assert.equal(preview.changes[0].after.contextWindowTokens, null);
+  await ui.key("\r"); assert.equal(saved, 1); assert.match(readFileSync(path, "utf8"), /effort: null/); assert.match(readFileSync(path, "utf8"), /contextWindowTokens: null/);
+  await ui.rerender({ ...props, snapshot: { ...snapshot, collectedAt: "two" } });
+  await ui.choose(/1.1 · model:/); await ui.key("\x15"); await ui.key(":inherit"); await ui.key("\r"); await ui.choose(/Preview task assignment/);
+  assert.equal(preview.changes[0].after.model, undefined); assert.equal(preview.changes[0].after.effort, null); assert.equal(preview.changes[0].after.contextWindowTokens, null);
+  await ui.key("\r"); assert.equal(saved, 2); assert.doesNotMatch(readFileSync(path, "utf8"), /model:/); assert.match(readFileSync(path, "utf8"), /effort: null/); assert.match(readFileSync(path, "utf8"), /contextWindowTokens: null/);
+});
+test("saved catalog provenance stays within actual task and role harnesses", async t => {
+  const f = fixture(t);
+  savedApproval(f.root, { implementation: { model: "codex-saved" }, review: { harness: "claude", model: "claude-saved" }, repair: { harness: "claude", model: "overlap" } });
+  writeFileSync(join(f.root, "openspec/changes/demo/execution.yaml"), "version: 2\ntasks:\n  1.1:\n    model: overlap\n    parallel: false\n");
+  for (const harness of ["codex", "claude"]) {
+    const adapter = getHarness(harness), models = adapter.models, capabilities = adapter.capabilities;
+    adapter.models = async () => ({ status: "unavailable", models: [], reason: "Offline" });
+    adapter.capabilities = async () => ({ supported: false, reasons: ["Offline"], features: { effort: true } });
+    t.after(() => { adapter.models = models; adapter.capabilities = capabilities; });
+  }
+  const inspect = async harness => (await planningContextCommand("catalog", ["--agent", harness, "--change", "demo"], f.root)).catalog.entries.filter(row => row.provenance.includes("saved")).map(row => row.selector).sort();
+  assert.deepEqual(await inspect("codex"), ["codex-saved", "overlap"]);
+  assert.deepEqual(await inspect("claude"), ["claude-saved", "overlap"]);
+  const approval = JSON.parse(readFileSync(join(repository(f.root).stateDir, "features/demo.json")));
+  approval.approval.repair.model = "claude-repair"; writeFileSync(join(repository(f.root).stateDir, "features/demo.json"), JSON.stringify(approval));
+  assert.deepEqual(await inspect("claude"), ["claude-repair", "claude-saved"]);
+});
 test("policy read/check/recommend are read-only and unknown flags/harnesses fail", async t => {
   const f = fixture(t);
   const read = await modelPolicyCommand([], f.root);
@@ -113,7 +155,7 @@ test("explicit pinned inspection retains assignment tuples/policy/baselines afte
     approvalId: "approval", componentId: "api", owner: "owner", repository: "api", change: "demo", base, planningSource: source,
     planFingerprint: plan.fingerprint, modelPolicy: plan.modelPolicy, contract, dependencies: [],
     satisfiedTasks: [{ task: "1.1", assignmentId: "old", submissionId: "receipt", acceptanceId: "accept", commit: base }],
-    settings: { implementation: role, review: role, repair: role, tasks: { "1.1": role }, maxFixRounds: 2, verifyIntegration: [] } };
+    settings: { implementation: role, review: { harness: "claude", model: "claude-pinned" }, repair: { harness: "claude", model: "approved" }, tasks: { "1.1": role }, maxFixRounds: 2, verifyIntegration: [] } };
   const owner = createHash("sha256").update(JSON.stringify(["product", "api", repository(f.code).common])).digest("hex");
   const runtime = join(f.storeRoot, ".openspec-runner", owner, "runtime");
   const resources = { terminal: "manual", worktrees: "git", worktreeRoot: join(f.storeRoot, ".openspec-runner", owner, "worktrees") };
@@ -130,6 +172,17 @@ test("explicit pinned inspection retains assignment tuples/policy/baselines afte
   assert.equal(advice.tasks[0].requested.model, "approved"); assert.equal(advice.tasks[0].satisfied, true);
   const guidance = await planningContextCommand("guidance", [...scope, "--change", "demo", "--agent", "codex"], f.code);
   assert.equal(guidance.guidance.documents[1].content, "\ufeffRules\r\n"); assert.equal(guidance.guidance.documents[1].scope, "pinned");
+  for (const harness of ["codex", "claude"]) {
+    const adapter = getHarness(harness), models = adapter.models, capabilities = adapter.capabilities;
+    adapter.models = async () => ({ status: "unavailable", models: [], reason: "Offline" });
+    adapter.capabilities = async () => ({ supported: false, reasons: ["Offline"], features: { effort: true } });
+    t.after(() => { adapter.models = models; adapter.capabilities = capabilities; });
+  }
+  const saved = async harness => (await planningContextCommand("catalog", [...scope, "--change", "demo", "--agent", harness], f.code)).catalog.entries.filter(row => row.provenance.includes("saved")).map(row => row.selector).sort();
+  assert.deepEqual(await saved("codex"), ["approved"]); assert.deepEqual(await saved("claude"), ["approved", "claude-pinned"]);
+  assignment.settings.repair.model = "claude-repair"; binding.token = stableDigest({ value: { assignment, historyRevision: source.revision, resources } });
+  writeFileSync(join(runtime, "components/demo.json"), JSON.stringify(binding));
+  assert.deepEqual(await saved("claude"), ["claude-pinned", "claude-repair"]);
   await assert.rejects(modelPolicyCommand([...scope, "--file", "patch.json", "--dry-run"], f.code), /Pinned inspection|inspect-only/);
   await assert.rejects(modelPolicyCommand([...scope, "--change", "demo", "--assignment", "wrong"], f.code), /identity changed/);
 });
@@ -170,11 +223,15 @@ test("complete profile patches explicitly clear effort/context and CLI dry-run p
   assert.equal(readFileSync(execution, "utf8"), before);
 });
 test("actual CLI evaluates saved Feature role tuples and approved implementation inheritance without changing approval", async t => {
-  const f = fixture(t), implementation = { harness: "codex", model: "approved-implementation", effort: "high", contextWindowTokens: 300 };
+  const f = fixture(t), implementation = { harness: "codex", model: "approved-implementation", effort: "high", contextWindowTokens: 300, options: { secretSentinel: "not-for-dashboard" } };
   const path = savedApproval(f.root, { implementation,
     review: { harness: "codex", model: "blocked-review", effort: "high", contextWindowTokens: 500 },
     repair: { harness: "codex", model: "repair-model", effort: "high", contextWindowTokens: 500 } });
   const before = readFileSync(path, "utf8");
+  const { readPlanningAssignments } = await import("../dist/dashboard-planning-reader.js");
+  const envelope = readPlanningAssignments({ kind: "local", root: f.root }, "demo");
+  assert.doesNotMatch(JSON.stringify(envelope), /secretSentinel|not-for-dashboard/);
+  assert.deepEqual(envelope.roleScopes[0].settings.implementation, { harness: "codex", model: "approved-implementation", effort: "high", contextWindowTokens: 300 });
   writeFileSync(join(f.root, "openspec/changes/demo/execution.yaml"), 'version: 2\ntasks:\n  "1.1": {}\n');
   writeFileSync(f.path, JSON.stringify({ version: 1, harnesses: { codex: {
     access: { deny: ["blocked-review"] }, profiles: [{ id: "repair", model: "repair-model", effort: "low", contextWindowTokens: 100 }],
@@ -220,6 +277,12 @@ test("actual CLI current Store evaluation uses every matching canonical manifest
   }
   assert.equal(result.roles.some(role => role.requested.model === "code-local-decoy"), false);
   assert.ok(result.diagnostics.every(d => d.source.featureId === "first"));
+  const { readPlanningAssignments } = await import("../dist/dashboard-planning-reader.js");
+  const envelope = readPlanningAssignments({ kind: "store", storeRoot: f.storeRoot, componentId: "api" }, "demo");
+  assert.equal(envelope.defaults.codex, "api");
+  assert.deepEqual(envelope.roleScopes.map(scope => scope.source.featureId).sort(), ["first", "second"]);
+  assert.equal(envelope.roleScopes[0].settings.implementation.model.startsWith("canonical-"), true);
+  assert.deepEqual(Object.keys(envelope.roleScopes[0].settings.implementation).sort(), ["contextWindowTokens", "effort", "harness", "model"]);
 });
 
 test("CLI rejects incompatible policy edit scope and guidance catalog flags before side effects", t => {
