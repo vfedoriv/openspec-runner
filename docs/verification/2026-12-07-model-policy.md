@@ -3,10 +3,13 @@
 Current tested implementation: `1cf88dd` (reviewed test-only Claude fixture
 acknowledgment), following `6436df1` (catalog retention) and `53a07e6` (planning
 explanations, catalog scope/provenance and rule encoding). All reported UI review
-findings are closed. The latest Linux full gate passed for `1cf88dd`; the required
-final Windows rerun remains pending. The earlier `6436df1` Linux failure remains
-recorded with its exact original lock-owner condition unresolved. Overall release
-verification is not complete.
+findings are closed. The Linux full gate passed for `1cf88dd`. On Windows, the
+user superseded the broad full-suite requirement with testing of changed scope:
+completed dashboard/policy/planning/CLI/package/helper coverage was retained, and
+the one missing changed Claude lifecycle case then passed separately. The broad
+Windows run was interrupted and is not a full-suite pass. No further full rerun
+is required under that instruction. The earlier `6436df1` Linux failure remains
+recorded with its exact original lock-owner condition unresolved.
 
 ## Final review fixes and verification status
 
@@ -42,7 +45,8 @@ semantics were unchanged by these review fixes.
 | Historical post-fix Linux `pnpm test` | `53a07e6` | Exit 0; 1,068 tests, 990 pass, 0 fail/cancel, 78 existing skips; about 345.3 s | Passed before retention repair |
 | Historical failed Linux `pnpm test` | `6436df1` | Exit 1; 1,080 tests, 1,001 pass, 1 fail, 0 cancel, 78 existing skips; 350,804.152824 ms | Failure preserved; original lock-owner condition unresolved |
 | Latest Linux `pnpm test` | `1cf88dd` | Exit 0; 1,083 tests, 1,005 pass, 0 fail/cancel, 78 existing skips; 357,454.123799 ms | Passed for the reviewed fixture-handshake snapshot |
-| Required final Windows `pnpm test` | Final candidate | Pending | Historical Windows success cannot substitute for this rerun |
+| Current Windows broad `pnpm test` | `ccebfe3` | User-interrupted after 72 completed file groups; 688 observed pass lines, 204 skips, zero failure lines; no final Node aggregate | Not a full-suite pass; scope superseded by user instruction |
+| Remaining changed Windows Claude lifecycle | `ccebfe3` | Exit 0; 1 test, 1 pass, 0 fail/cancel/skip; 19,650.1787 ms | Missing changed native case passed without rerunning completed groups |
 
 The historical Windows gate included a fresh build and native Copilot Store,
 Store execution, settings, artifacts and four-repository lifecycle cases. Its
@@ -52,6 +56,53 @@ standard-token delegation case and one native console Ctrl-C case. Its 322-file
 HEAD/hash comparison showed no drift. A bounded read-only audit found no matching
 live test/native processes or fresh native fixture roots in that run's audited
 set. This is historical, scoped cleanup evidence, not a current global inventory.
+
+### User-directed Windows scope and timing
+
+The current Windows run tested `ccebfe319c785d5068ead39b7c6833174dd424e8`
+(the reviewed implementation plus evidence-only documentation). Fresh build passed.
+The user then requested skipping unrelated tests and committing completed work to
+`dev`, superseding the earlier broad-gate requirement. The owned session received
+its supported Ctrl-C cancellation. The session returned 1, but the launching shell
+did not reach its native pnpm exit-file statement and there is no final Node
+summary. This is an interrupted run, not a full-suite pass or a test-failure verdict.
+
+The retained log spans 17:18:26.617 to 17:43:46.322 UTC: 1,519.70 seconds
+(25 minutes 19.70 seconds) before interruption. It records 72 completed file groups,
+counted from actual file-start records excluding the two still active in the final
+scheduler record. Completed groups include all dashboard planning/review/interaction/
+acceptance and related UI files; all model-policy core, resolution, enforcement,
+CLI, settings, examples, package and driver files; planning sources/rule settings;
+execution settings/context; and the new Claude fixture synchronization helper.
+The log also completed component/coordination, feature and harness coverage.
+
+The 688 passing-case lines and 204 skip lines are observed partial output, including
+completed cases from a partly executed file. They are not aggregate final counts.
+No failure, watchdog, unhandled-rejection or uncaught-exception marker appeared.
+`runner.test.mjs` and `store-archive.test.mjs` were active at cancellation; later
+long Store-only/native groups had not started. All 325 tracked file hashes, full
+HEAD and path set were unchanged, with a clean checkout after interruption.
+
+Only the missing changed native case was then run, exactly once:
+
+```sh
+node --test --test-timeout=240000 --test-name-pattern="^claude supervises implementation, review, repair and integration$" test/windows-harnesses.test.mjs
+```
+
+Its durable exit was 0: one test passed, no failures/cancellations/skips. The case
+took 19,448.4805 ms and the runner 19,650.1787 ms. This fake-provider lifecycle
+exercised the reviewed acknowledgment join on Windows through implementation,
+review, repair and integration; it was not another paid-provider probe. Completed
+relevant groups were not rerun. The user-directed scope is therefore the retained
+completed changed-area checks plus this single missing native case, rather than
+another broad suite.
+
+The broad command covers Git/worktree and supervised lifecycle workflows beyond
+the changed dashboard/policy surface. Its 25-minute elapsed time and the roughly
+20-second targeted follow-up describe verification scope, not measured product
+latency. No model-policy runtime benchmark or inference-cost measurement is claimed.
+The user explicitly declined further unrelated testing; no additional full Windows
+rerun remains a requirement in this record.
 
 ### Historical Linux failure and bounded diagnostics
 
@@ -141,8 +192,9 @@ identity; a green applicable suite does not turn those skips into passes.
 Normal applicable fixture cleanup hooks completed without a reported cleanup-hook
 failure or cancellation. No manual cleanup or independent orphan/process inventory
 was performed. No provider call, environment change or concurrent heavy Windows
-run occurred. This verifies the changed Linux snapshot; the required final Windows
-rerun and overall completion remain pending.
+run occurred. This verifies the changed Linux snapshot. The Windows requirement
+was subsequently narrowed by the user as recorded above; the interrupted broad
+run is not represented as a pass.
 
 ## Historical Task9B automated and package checks
 
@@ -270,6 +322,18 @@ Four later ordinary fixture roots remain deferred without deletion attempts:
 `C:/Users/vital/AppData/Local/Temp/runner-store-planning-e5j7nH`, and
 `C:/Users/vital/AppData/Local/Temp/runner-store-planning-FlfCDT`.
 
+The user-interrupted current Windows run left two additional ordinary fixture
+roots, retained untouched:
+
+- `C:/Users/vital/AppData/Local/Temp/runner tests j2Wjah`
+- `C:/Users/vital/AppData/Local/Temp/runner-store-planning-pP3Xkj`
+
+A bounded read-only stop audit of the known owned runner/archive/test-runner
+command identities found no matching process and no component-context/delegated-
+context directory in that audited set. This is not an unconditional all-host
+containment claim. No raw protected cleanup, global kill, force action or retry of
+the six denied directories occurred.
+
 Retained Linux runtime/cache/source/log prefixes:
 `/tmp/openspec-task9a-linux.S8A2lAXH` (Ubuntu, includes kernel-blocked owned child),
 and `/tmp/openspec-task9a-kiri.XXIHFpbF` (Kiri, reused focused checks).
@@ -389,3 +453,12 @@ runs remained failures even when cleanup was subsequently observed.
     fake-Claude lifecycle GREEN 4,871.098399 ms and Windows helper GREEN 105.3328 ms;
     build was not separately timed. No provider calls occurred and no dollar or
     token-cost measurement is claimed.
+
+20. The user superseded the broad final Windows test requirement: stop unrelated
+    testing and commit the completed work to `dev`. Retain already completed
+    changed-area results, run only the one missing changed Claude native lifecycle
+    case, and do not repeat the broad suite. The broad interrupted output remains
+    partial rather than a pass. Recorded verification time before interruption
+    was 1,519.70 seconds; the single targeted follow-up took 19,650.1787 ms.
+    The tradeoff is explicit: no completed current Windows full-suite result,
+    with changed-scope coverage and the successful full Linux result retained.
