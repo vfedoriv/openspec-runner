@@ -12,7 +12,7 @@ import { dashboardFrame, dashboardLayout, wrapDashboardText } from "./dashboard-
 import { safeText } from "./dashboard-view.js";
 import { runDashboardPlanning } from "./dashboard-action-runner.js";
 import { planningScopes, type PlanningScope, type PlanningRequest } from "./dashboard-planning-transport.js";
-import { emptyPlanningHarness, planningHarnessForForms, planningSections, planningPolicyFields, planningProfilePatch, planningChoiceAllowed, planningExplain, planningCapabilitySnapshot, planningDecisionKey } from "./dashboard-planning-forms.js";
+import { emptyPlanningHarness, planningHarnessForForms, planningSections, planningPolicyFields, planningProfilePatch, planningChoiceAllowed, planningExplain, planningCapabilitySnapshot, planningDecisionKey, planningCatalogInputs } from "./dashboard-planning-forms.js";
 
 type Row = { label: string; field?: SettingsField; value?: unknown; run?: () => void; readonly?: boolean };
 type Choice = { harness: string; model: string; effort?: string; contextWindowTokens?: number };
@@ -81,7 +81,8 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
     const scoped = drafts[JSON.stringify([scope.selection, scope.pinned, agent])]?.policy;
     if (scoped) futurePolicy.harnesses[agent] = scoped;
   }
-  const evidenceKey = (agent: string) => JSON.stringify([projectIdentity, change, selectedRoleSource, agent, policyEnvelope?.document?.sourceDigest ?? policyEnvelope?.modelPolicy?.digest ?? "absent"]);
+  const catalogInputs = planningCatalogInputs(assignmentContext);
+  const evidenceKey = (agent: string) => JSON.stringify([projectIdentity, change, selectedRoleSource, agent, policyEnvelope?.document?.sourceDigest ?? policyEnvelope?.modelPolicy?.digest ?? "absent", catalogInputs]);
   const evidenceFor = (agent: string) => catalogEvidence[evidenceKey(agent)] ?? (providerCapabilities[JSON.stringify([projectIdentity, agent])] ? {
     capabilities: providerCapabilities[JSON.stringify([projectIdentity, agent])],
     catalog: { harness: agent, status: "unavailable" as const, exhaustive: false, entries: [], scope: projectIdentity, fetchedAt: "" },
@@ -151,7 +152,6 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
     finally { busyRef.current = false; setBusy(false); }
   };
   const load = async (own = generation.current, afterSave = false) => {
-    setCatalogEvidence({});
     const results = await Promise.allSettled([
       runPlanning(snapshot.repository.root, scope, harness, { resource: "policy" }, signal),
       runPlanning(snapshot.repository.root, scope, harness, { resource: "guidance" }, signal),
@@ -175,7 +175,7 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
   }, [identity, signal]);
   useEffect(() => { setChange(scope.pinned?.change ?? ""); setAssignmentRows(undefined); setAssignmentHarness(undefined); setAssignmentContext(undefined); setRoleSource(""); setCanonicalDocuments({}); setSelectedTasks([]); setFilter(""); }, [projectIdentity]);
   useEffect(() => { if (!busyRef.current) void load(); }, [snapshot.collectedAt]);
-  useEffect(() => { setRoleSource(""); }, [projectIdentity, change]);
+  useEffect(() => { setRoleSource(""); setAssignmentRows(undefined); setAssignmentContext(undefined); setCanonicalDocuments({}); setRecommendations(undefined); decisions.current.clear(); }, [projectIdentity, change]);
   useEffect(() => {
     if (!recommendations || scope.selection.kind !== "store" || pinned) return;
     let alive = true;
@@ -187,11 +187,15 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
     return () => { alive = false; };
   }, [recommendations, identity]);
   useEffect(() => {
-    setAssignmentRows(undefined); setAssignmentContext(undefined); setCanonicalDocuments({}); setRecommendations(undefined); setCatalogEvidence({}); decisions.current.clear();
-    if (!change || pinned) return;
+    if (pinned) return;
     let alive = true;
-    void runPlanning(snapshot.repository.root, scope, harness, { resource: "assignments", change }, signal).then(result => {
-      if (alive && !signal.aborted) { setAssignmentRows(result.tasks); setAssignmentHarness(result.harness); setAssignmentContext(result); }
+    void runPlanning(snapshot.repository.root, scope, harness, { resource: "assignments", change: change || undefined }, signal).then(result => {
+      if (alive && !signal.aborted) {
+        if (JSON.stringify(assignmentContext?.roleScopes) !== JSON.stringify(result.roleScopes)) setCanonicalDocuments({});
+        const canonicalSource = result.roleScopes?.find((entry: any) => entry.source.kind === "coordination-manifest")?.source;
+        if (canonicalSource) setRoleSource(current => current || JSON.stringify(canonicalSource));
+        setAssignmentRows(result.tasks); setAssignmentHarness(result.harness); setAssignmentContext(result);
+      }
     }).catch(error => { if (alive) setNotice(safeText(error.message)); });
     return () => { alive = false; };
   }, [projectIdentity, change, snapshot.collectedAt]);

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 export async function runDashboardPlanning(root: string, scope: PlanningScope, harness: "codex" | "claude", request: PlanningRequest, signal: AbortSignal): Promise<any> {
   if (request.resource === "assignments") {
-    if (request.operation && request.operation !== "read" || !request.change || scope.pinned) throw new Error("Choose a current change for assignment inspection");
+    if (request.operation && request.operation !== "read" || scope.pinned) throw new Error("Assignments require current read-only planning inspection");
     const source = `import { readPlanningAssignments } from ${JSON.stringify(new URL("./dashboard-planning-reader.js", import.meta.url).href)}; const input=JSON.parse(process.argv[1]); console.log(JSON.stringify(readPlanningAssignments(input.selection,input.change)));`;
     const result = await dashboardChild(process.execPath, ["--input-type=module", "-e", source, JSON.stringify({ selection: scope.selection, change: request.change })], root, signal, false, undefined, true);
     return JSON.parse(result.stdout);

@@ -26,6 +26,78 @@ function fixture(store = false) {
 async function open(t, f) { return planningTerminal(t, DashboardPlanningPage, { snapshot: f.snapshot, selection: f.selection, runPlanning: f.runPlanning, signal: new AbortController().signal, onClose() {}, onSaved() {} }); }
 async function change(ui) { await ui.key("5"); await ui.choose(/Change: none/); await ui.key("change"); await ui.key("\r"); }
 
+test("unchanged collector polls retain Models and task/role picker choices during pending reads", async t => {
+  const f = fixture(), original = f.runPlanning;
+  let delay = false, release;
+  f.runPlanning = async (...args) => {
+    if (args[3].resource === "assignments" && delay) await new Promise(resolve => { release = resolve; });
+    if (args[3].resource === "catalog") { f.calls.push({ harness: args[2], request: args[3] }); return { catalog: { harness: args[2], status: "unavailable", entries: [{ selector: "unique-saved-selector", provenance: ["saved"] }] }, capabilities: { contextWindow: { status: "supported" } } }; }
+    return original(...args);
+  };
+  const props = { snapshot: f.snapshot, runPlanning: f.runPlanning, signal: new AbortController().signal, onClose() {}, onSaved() {} };
+  t.after(() => release?.());
+  const ui = await planningTerminal(t, DashboardPlanningPage, props); await change(ui);
+  await ui.choose(/1.1 · effort:/); await ui.key("\x15"); await ui.key("low"); await ui.key("\r");
+  await ui.key("2"); await ui.choose(/Refresh discovered/); assert.match(ui.frame(), /unique-saved-selector/);
+  delay = true; await ui.rerender({ ...props, snapshot: { ...f.snapshot, collectedAt: "two" } });
+  assert.match(ui.frame(), /unique-saved-selector/); assert.equal(typeof release, "function"); release(); delay = false; await ui.flush();
+  assert.match(ui.frame(), /unique-saved-selector/); assert.equal(f.calls.filter(call => call.request.resource === "catalog").length, 1);
+  await ui.key("5"); await ui.choose(/1.1 · effort:/); assert.match(ui.frame(), /low/); await ui.key("\x1b");
+  await ui.choose(/1.1 · model:/); await ui.key("\x1b[B"); assert.match(ui.frame(), /unique-saved-selector/); await ui.key("\x1b");
+  await ui.choose(/implementation · model:/); await ui.key("\x1b[B"); assert.match(ui.frame(), /unique-saved-selector/);
+});
+
+test("collector observations invalidate genuinely changed selector and policy inputs without discovery", async t => {
+  for (const field of ["task", "role", "other canonical role", "default", "harness", "source", "policy"]) await t.test(field, async t => {
+    const f = fixture(true), original = f.runPlanning;
+    let digest = "digest";
+    const input = { harness: "codex", defaults: { codex: "default-codex", claude: "default-claude" }, tasks: [{ task: { id: "1.1", description: "saved task", completed: false }, assignment: { model: "saved-task" } }], roleScopes: ["first", "second"].map(featureId => ({ source: { kind: "coordination-manifest", featureId, componentId: "api" }, settings: { implementation: { harness: "codex", model: featureId }, review: { harness: "claude", model: `review-${featureId}` }, repair: { harness: "codex", model: featureId } } })) };
+    f.runPlanning = async (...args) => {
+      const request = args[3];
+      if (request.resource === "assignments") return structuredClone(input);
+      if (request.resource === "policy") { const result = await original(...args); result.document.sourceDigest = digest; return result; }
+      if (request.resource === "catalog") { f.calls.push({ harness: args[2], request }); return { catalog: { harness: args[2], status: "unavailable", entries: [{ selector: "previous-saved-selector", provenance: ["saved"] }] }, capabilities: { contextWindow: { status: "unsupported", reason: "retained capability" } } }; }
+      return original(...args);
+    };
+    const props = { snapshot: f.snapshot, selection: f.selection, runPlanning: f.runPlanning, signal: new AbortController().signal, onClose() {}, onSaved() {} };
+    const ui = await planningTerminal(t, DashboardPlanningPage, props); await change(ui); await ui.key("2"); await ui.choose(/Refresh discovered/); assert.match(ui.frame(), /previous-saved-selector/);
+    if (field === "task") input.tasks[0].assignment.model = "task-next";
+    if (field === "role") input.roleScopes[0].settings.review.model = "review-next";
+    if (field === "other canonical role") input.roleScopes[1].settings.implementation.model = "other-next";
+    if (field === "default") input.defaults.codex = "default-next";
+    if (field === "harness") input.harness = "claude";
+    if (field === "source") input.roleScopes[0].source.featureId = "third";
+    if (field === "policy") digest = "changed-policy";
+    await ui.rerender({ ...props, snapshot: { ...f.snapshot, collectedAt: "two" } });
+    assert.doesNotMatch(ui.frame(), /previous-saved-selector/); assert.equal(f.calls.filter(call => call.request.resource === "catalog").length, 1);
+    await ui.key("5"); await ui.choose(/1.1 · model:/); await ui.key("\x1b[B"); assert.doesNotMatch(ui.frame(), /previous-saved-selector/); await ui.key("\x1b");
+    if (field !== "harness") { await ui.choose(/1.1 · contextWindowTokens:/); await ui.key("100"); await ui.key("\r"); assert.match(ui.frame(), /retained capability/); }
+  });
+});
+
+test("catalog selector fingerprint ignores ordering and non-selector observation fields", async () => {
+  const { planningCatalogInputs } = await import("../dist/dashboard-planning-forms.js");
+  const first = { harness: "codex", defaults: { codex: "default" }, tasks: [{ task: { id: "b" }, assignment: { model: "b" } }, { task: { id: "a" }, assignment: { model: "a" } }], roleScopes: [{ source: { kind: "coordination-manifest", featureId: "one" }, settings: { implementation: { model: "one" } } }, { source: { kind: "coordination-manifest", featureId: "two" }, settings: { implementation: { model: "two" } } }] };
+  const second = structuredClone(first); second.tasks.reverse(); second.roleScopes.reverse(); second.roleScopes[0].source = { featureId: "two", kind: "coordination-manifest" }; second.roleScopes[0].settings.implementation.effort = "high";
+  assert.equal(planningCatalogInputs(first), planningCatalogInputs(second));
+});
+
+test("canonical source remains selected when unchanged observations reorder role scopes", async t => {
+  const f = fixture(true), original = f.runPlanning;
+  const roleScopes = ["first", "second"].map(featureId => ({ source: { kind: "coordination-manifest", featureId, componentId: "api" }, settings: { implementation: { harness: "codex", model: featureId } } }));
+  let catalogReads = 0;
+  f.runPlanning = async (...args) => {
+    if (args[3].resource === "assignments") return { harness: "codex", roleScopes: structuredClone(roleScopes), tasks: [{ task: { id: "1.1", description: "canonical", completed: false }, assignment: {} }] };
+    if (args[3].resource === "catalog") { catalogReads++; return { catalog: { harness: "codex", status: "unavailable", entries: [{ selector: "retained-canonical-selector", provenance: ["saved"] }] }, capabilities: {} }; }
+    return original(...args);
+  };
+  const props = { snapshot: f.snapshot, selection: f.selection, runPlanning: f.runPlanning, signal: new AbortController().signal, onClose() {}, onSaved() {} };
+  const ui = await planningTerminal(t, DashboardPlanningPage, props); await change(ui); await ui.key("2"); await ui.choose(/Refresh discovered/); assert.match(ui.frame(), /retained-canonical-selector/);
+  roleScopes.reverse(); await ui.rerender({ ...props, snapshot: { ...f.snapshot, collectedAt: "two" } });
+  assert.match(ui.frame(), /retained-canonical-selector/); assert.equal(catalogReads, 1);
+  await ui.key("5"); await ui.choose(/Canonical role source:/); assert.match(ui.frame(), /first\/api/);
+});
+
 test("task explanation inherits approved tuple and staged role independently of browser harness", async t => {
   const f = fixture();
   Object.assign(f.snapshot.features[0].state.approval.implementation, { effort: "low", contextWindowTokens: 100000 });

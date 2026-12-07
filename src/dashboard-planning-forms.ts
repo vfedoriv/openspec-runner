@@ -56,3 +56,14 @@ export function planningExplain(policy: ModelPolicy | undefined, harness: "codex
 export function planningDecisionKey(selection: unknown, harness: string, digest: string, source: unknown, subject: string): string {
   return JSON.stringify([selection, harness, digest, source, subject]);
 }
+
+/** Only persisted selector inputs seed catalog rows; observation timestamps do not. */
+export function planningCatalogInputs(input: { harness?: string; defaults?: Record<string, string | undefined>; tasks?: { task: { id: string }; assignment: { model?: string } }[]; roleScopes?: { source: Record<string, string>; settings?: Record<string, { harness?: string; model: string }> }[] } | undefined): string {
+  if (!input) return "unobserved";
+  const scopes = (input.roleScopes ?? []).map(scope => [
+    Object.entries(scope.source).sort(([a], [b]) => a.localeCompare(b)),
+    ["implementation", "review", "repair"].map(role => [role, scope.settings?.[role]?.harness ?? input.harness ?? null, scope.settings?.[role]?.model ?? null]),
+  ]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  return JSON.stringify([input.harness ?? null, ["codex", "claude"].map(agent => [agent, input.defaults?.[agent] ?? null]),
+    (input.tasks ?? []).map(row => [row.task.id, row.assignment.model ?? null]).sort(([a], [b]) => String(a).localeCompare(String(b))), scopes]);
+}

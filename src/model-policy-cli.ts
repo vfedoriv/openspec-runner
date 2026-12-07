@@ -138,14 +138,16 @@ function decisions(context: ReturnType<typeof inspection>) {
 }
 
 /** Minimal read-only dashboard data; exclude provider options, setup and environment. */
-export function readPlanningAssignmentContext(selected: PlanningProjectSelection, change: string) {
+export function readPlanningAssignmentContext(selected: PlanningProjectSelection, change?: string) {
   const context = inspection(selected.kind === "store" ? { store: selected.storeRoot, component: selected.componentId } : {}, selected.kind === "local" ? selected.root : selected.storeRoot, change);
   const plan = context.plan;
-  if (!plan) throw new Error(context.document?.errors.join("; ") || "Choose a current change for assignment inspection");
+  if (change && !plan) throw new Error(context.document?.errors.join("; ") || "Choose a current change for assignment inspection");
+  const bytes = !plan ? planningSource(resolve(project(selected), "openspec/runner.yaml")) : undefined;
+  const config = plan?.config ?? (bytes ? configFrom(parse(bytes.toString("utf8"))) : undefined);
   const tuple = (settings: HarnessSettings) => ({ harness: settings.harness, model: settings.model,
     ...(settings.effort !== undefined ? { effort: settings.effort } : {}), ...(settings.contextWindowTokens !== undefined ? { contextWindowTokens: settings.contextWindowTokens } : {}) });
-  return { harness: plan.agent, tasks: plan.tasks.map(task => ({ task, assignment: plan.assignments[task.id] })),
-    defaults: Object.fromEntries(["codex", "claude"].map(harness => [harness, plan.config.agents[harness]?.defaultModel])),
+  return { harness: plan?.agent ?? config?.defaultAgent, tasks: plan?.tasks.map(task => ({ task, assignment: plan.assignments[task.id] })) ?? [],
+    defaults: Object.fromEntries(["codex", "claude"].map(harness => [harness, config?.agents[harness]?.defaultModel])),
     roleScopes: savedRoleScopes(context).map(scope => ({ source: scope.source, settings: scope.settings && {
       implementation: tuple(scope.settings.implementation), review: tuple(scope.settings.review), repair: tuple(scope.settings.repair),
     } })) };

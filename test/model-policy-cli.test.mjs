@@ -37,6 +37,35 @@ function savedApproval(root, roles) {
   writeFileSync(path, JSON.stringify({ version: 1, change: "demo", planningRoot: root, phase: "implementing", jobs: [], fixRounds: 0, approvalHistory: [], approval }));
   return path;
 }
+test("no-change dashboard observes real configured defaults and retains catalog across unchanged polls", async t => {
+  const f = fixture(t), runner = join(f.root, "openspec/runner.yaml");
+  const config = { version: 2, defaultAgent: "codex", setup: [["secretSentinel"]], agents: { codex: { defaultModel: "unique-default-initial", allowedTools: ["not-for-dashboard"] }, claude: { defaultModel: "claude-default" } } };
+  writeFileSync(runner, JSON.stringify(config));
+  const { DashboardPlanningPage } = await import("../dist/dashboard-planning.js");
+  const { readPlanningAssignments } = await import("../dist/dashboard-planning-reader.js");
+  const { runDashboardPlanning } = await import("../dist/dashboard-action-runner.js");
+  const { planningTerminal } = await import("./helpers/planning-terminal.mjs");
+  const snapshot = { collectedAt: "one", repository: { root: f.root }, features: [], tasks: [], sessions: [], assignments: [], sources: {}, attention: [], errors: [] };
+  let observed = 0, catalogReads = 0;
+  const runPlanning = async (...args) => {
+    const request = args[3];
+    if (request.resource === "assignments") { const result = await runDashboardPlanning(...args); observed++; return result; }
+    if (request.resource === "policy") return modelPolicyCommand([], args[0]);
+    if (request.resource === "catalog") { catalogReads++; const input = readPlanningAssignments({ kind: "local", root: f.root }); return { catalog: { harness: "codex", status: "unavailable", entries: [{ selector: input.defaults.codex, provenance: ["configured"] }] }, capabilities: {} }; }
+    return {};
+  };
+  const props = { snapshot, runPlanning, signal: new AbortController().signal, onClose() {}, onSaved() {} };
+  const ui = await planningTerminal(t, DashboardPlanningPage, props); await ui.wait(() => observed > 0); await ui.flush();
+  const inputs = readPlanningAssignments({ kind: "local", root: f.root });
+  assert.deepEqual(inputs.defaults, { codex: "unique-default-initial", claude: "claude-default" }); assert.deepEqual(inputs.tasks, []); assert.deepEqual(inputs.roleScopes, []); assert.doesNotMatch(JSON.stringify(inputs), /secretSentinel|not-for-dashboard/);
+  await ui.key("2"); await ui.choose(/Refresh discovered/); assert.match(ui.frame(), /unique-default-initial/);
+  let before = observed; await ui.rerender({ ...props, snapshot: { ...snapshot, collectedAt: "two" } }); await ui.wait(() => observed > before); await ui.flush();
+  assert.match(ui.frame(), /unique-default-initial/); assert.equal(catalogReads, 1);
+  config.agents.codex.defaultModel = "unique-default-changed"; writeFileSync(runner, JSON.stringify(config));
+  before = observed; await ui.rerender({ ...props, snapshot: { ...snapshot, collectedAt: "three" } }); await ui.wait(() => observed > before); await ui.flush();
+  assert.doesNotMatch(ui.frame(), /unique-default-initial/); assert.equal(catalogReads, 1);
+  await ui.choose(/Refresh discovered/); assert.match(ui.frame(), /unique-default-changed/); assert.equal(catalogReads, 2);
+});
 test("dashboard same effective model preserves explicit defaults through real execution preview and save", async t => {
   const f = fixture(t), path = join(f.root, "openspec/changes/demo/execution.yaml");
   writeFileSync(path, "version: 2\ntasks:\n  1.1:\n    effort: null\n    contextWindowTokens: null\n    parallel: false\n");
