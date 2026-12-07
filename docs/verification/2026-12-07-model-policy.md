@@ -1,12 +1,100 @@
 # Model policy release verification — 2026-12-07
 
-Candidate baseline: ca50d3cb1242b706bdb536a0262dd10a3a799460 plus the Task9B
-workflow/docs/example/driver slice. No production runtime or dependency change.
-This evidence distinguishes fixture checks, installed capability observations and
-live inference. The final Windows full-suite gate is held for the reviewed frozen
-candidate; it has not passed at this checkpoint.
+Current reviewed implementation: `6436df1` (catalog retention repair), following
+`53a07e6` (planning explanations, catalog scope/provenance and rule encoding fixes).
+All reported UI review findings are closed by scoped review. Release verification
+is still pending: the latest Linux full gate failed once, its exact lock-owner
+condition remains unresolved, and the required final Windows rerun has not run.
+The earlier passing Windows result applies only to `0fd243f`.
 
-## Automated and package checks
+## Final review fixes and verification status
+
+The final whole-branch review found two P2 issues and a P3 issue: task explanations
+used raw assignments instead of adapter-resolved inherited/staged settings; catalog
+transport dropped the selected change; saved catalog provenance mixed harnesses.
+Commit `53a07e6` fixes these and restores valid UTF-8 rule separators. The shared
+resolver preserves explicit defaults, inheritance and same-model dependent fields.
+The private assignment read returns only default selectors, role/task tuples and
+source descriptors, without opaque options or environment. A real Ink-to-settings
+preview/save regression checks preservation of null effort/context fields when
+pinning or restoring the same effective model. The final source/service focused
+run passed 67/67 tests in 64,192.6899 ms; build and diff checks passed.
+
+Scoped review accepted those fixes but found a new P2: unchanged two-second
+collector polls erased catalog rows and picker suggestions. Commit `6436df1`
+retains rows while the same-scope observation is pending and after equivalent
+polls. Stable selector inputs include configured defaults and saved task/role
+selectors across canonical sources; genuine source, policy, harness or selector
+changes invalidate old rows without implicit discovery. Adapter capabilities stay
+separate. Initial canonical-source selection survives equivalent source ordering,
+and a no-change private read exposes only defaults and empty task/role arrays.
+Functional RED/GREEN tests cover retention and invalidation. The final focused
+run passed 67/67 tests in 90,879.4519 ms; an earlier 70/70 run included all four
+guarded policy/guidance save flows before the final source-selection follow-up.
+The narrow retention rereview found the P2 addressed with no new important
+breakage. Admission, approval, launch, imported pins and execution-service clearing
+semantics were unchanged by these review fixes.
+
+| Gate | Tested commit | Actual result | Meaning |
+| --- | --- | --- | --- |
+| Historical Windows `pnpm test` | `0fd243f` | Exit 0; 1,009 tests, 799 pass, 0 fail/cancel, 210 existing skips; 2,485,597.9528 ms | Passed before both final fix waves; does not verify the current implementation |
+| Historical post-fix Linux `pnpm test` | `53a07e6` | Exit 0; 1,068 tests, 990 pass, 0 fail/cancel, 78 existing skips; about 345.3 s | Passed before retention repair |
+| Latest Linux `pnpm test` | `6436df1` | Exit 1; 1,080 tests, 1,001 pass, 1 fail, 0 cancel, 78 existing skips; 350,804.152824 ms | Final Linux gate remains red |
+| Required final Windows `pnpm test` | Final candidate | Pending | Historical Windows success cannot substitute for this rerun |
+
+The historical Windows gate included a fresh build and native Copilot Store,
+Store execution, settings, artifacts and four-repository lifecycle cases. Its
+210 skips were existing: 120 POSIX delegated fixtures, 50 Linux pidfd cases,
+36 without an additional reporter reason, two POSIX signal-readiness cases, one
+standard-token delegation case and one native console Ctrl-C case. Its 322-file
+HEAD/hash comparison showed no drift. A bounded read-only audit found no matching
+live test/native processes or fresh native fixture roots in that run's audited
+set. This is historical, scoped cleanup evidence, not a current global inventory.
+
+### Latest Linux failure and bounded diagnostics
+
+The current full gate reused the owned Kiri runtime below, with a fresh TypeScript
+build and no concurrent heavy Windows run. All 323 tracked files matched before
+and after the run, with no primary/copy drift. The command was:
+
+```sh
+wsl -d kiri --cd /tmp/openspec-task9a-kiri.XXIHFpbF/repo --exec /bin/sh /tmp/openspec-task9a-kiri.XXIHFpbF/run-as-user.sh sh /tmp/openspec-task9a-kiri.XXIHFpbF/final-retention-full.sh
+```
+
+The wrapper ran `pnpm test`, preserving its log and exit 1 under
+`/tmp/openspec-task9a-kiri.XXIHFpbF/final-retention-full/`. It ran from
+09:46:34 to 09:52:30 UTC, including build. The sole failure was the fake-provider
+case `claude supervises implementation, review, repair and integration` in
+`test/windows-harnesses.test.mjs`. The fake printed its system session event,
+then `Feature.begin` failed with `Repository is locked` during final review.
+The outer supervision error was `Claude stream ended without a terminal result
+event`. The observed lock path was:
+
+```text
+/tmp/openspec-task9a-kiri.XXIHFpbF/tmp/copilot-e2e-jLjnAN/repo spaces/.git/openspec-runner/lock.json
+```
+
+Fixture cleanup removed the transient state before its raw owner/start contents
+were captured. The exact original lock-owner condition is unresolved: the evidence
+does not establish a stale or partially published lock, deadline exhaustion,
+environmental cause, harmless flakiness or a product regression. These lifecycle,
+lock and stream paths were identical between `53a07e6` and `6436df1`.
+
+Two authorized fake-only focused diagnostic runs both passed: one case each,
+zero failures/cancellations/skips, runner times 5,137.687158 ms and 4,987.918779 ms.
+Temporary isolated test instrumentation recorded three and four collisions with
+a live supervisor, complete valid owner JSON and successful acquisition after
+20–21 ms. Neither run reproduced the begin error, empty owner reads or the
+3,000 ms deadline. Instrumentation was restored; no production source, lock guard,
+timeout, skip or retry behavior changed during diagnosis. Those two successes do
+not replace the failed full gate or prove its cause. Further fixture work and
+full-platform results remain pending; no final completion is claimed.
+
+The latest 78 Linux skips exactly match the prior inventory: 50 coherent-provenance/
+pidfd capability cases, 24 Windows/PowerShell/native-terminal cases and four optional
+installed-tool smokes. No new skip or relaxed guard was introduced.
+
+## Historical Task9B automated and package checks
 
 Native Windows: Node24.21.0, pnpm11.7.0, Git2.51.1.windows.1. Fresh
 `pnpm run build` passed. Focused command:
@@ -65,8 +153,9 @@ The import-safe driver pins one allowlist policy snapshot and exact requested tu
 uses production assertSettingsPolicy/preflightSettings and adapter capability
 validation, then adapter initial invocation and exact-session resume. Codex's
 interactive resume arguments are converted to its installed documented exec-resume
-surface with identical model/config tuple and cwd. At most2 inference calls per
-harness,45s each; no tools, files or network actions were requested from the model.
+surface with identical model/config tuple and cwd. At most two inference calls per
+driver invocation, 45 seconds each; no tools, files or network actions were
+requested from the model.
 Each text task asks to remember and repeat one random token. This verifies text
 startup/resume, not runner worker reporting, integration or arbitrary child containment.
 
@@ -134,8 +223,19 @@ Four later ordinary fixture roots remain deferred without deletion attempts:
 Retained Linux runtime/cache/source/log prefixes:
 `/tmp/openspec-task9a-linux.S8A2lAXH` (Ubuntu, includes kernel-blocked owned child),
 and `/tmp/openspec-task9a-kiri.XXIHFpbF` (Kiri, reused focused checks).
+The latest full-gate log, exit and timing records remain under
+`/tmp/openspec-task9a-kiri.XXIHFpbF/final-retention-full/`; the snapshot manifest
+is `/tmp/openspec-task9a-kiri.XXIHFpbF/final-retention-parity.json` and the tested
+head is recorded in `final-retention-head.txt` in that prefix. Diagnostic logs,
+raw lock-event records and restored instrumentation backup remain under
+`/tmp/openspec-task9a-kiri.XXIHFpbF/lock-diagnostics/`. The original failed fixture's
+transient lock contents were removed by its normal cleanup; that path is failure
+location evidence, not a retained lock to delete. No manual lock removal or
+independent final orphan inventory was performed in the Linux gate/diagnostics.
+
 No protected resource removal, dependency/global runtime installation, source
-copyback from generated output, service or namespace changes occurred in Task9B.
+copyback from generated output, service or namespace changes occurred in Task9B
+or the later verification/diagnostic work described here.
 
 ## Chronological architecture and behavior rulings
 
@@ -170,7 +270,8 @@ review/integration decision remains with the coordinating reviewer.
     canonical Store defaults remain live and independent. No auto-Store routing.
     Supplement creation/pointer activation are separate typed reviewed mutations.
     Cost: explicit scope and two saves; catalog retains overlapping provenance.
-11. Use a dedicated Ink page and typed controls across all5 sections. Local role
+11. Use a dedicated Ink page and typed controls across all5 sections, permitting
+    focused helper modules without unrelated settings refactoring. Local role
     choices remain unsaved future drafts passed to separate approval; Store roles
     save canonical manifests then require commit/reapproval. Cost: no extra draft
     persistence design, preserves save-never-approves invariant.
@@ -196,3 +297,25 @@ review/integration decision remains with the coordinating reviewer.
 16. Final Windows full-suite gate follows9B review/freeze. Reuse retained Kiri runtime
     for new focused examples with explicit source parity; do not repeat long suites
     for prose alone. Cost: final integrated Windows result remains a separate gate.
+
+17. Include the newly introduced bundled-rule encoding defect in the single final
+    fix wave alongside the accepted UI/catalog findings; leave other declined
+    behaviors within the approved design and documented limits. Byte evidence
+    later identified Windows-1252 separator bytes, corrected to UTF-8 only.
+    Recorded cost if wrong: a separator-only readability change. Keep the primary
+    checkout frozen until the running Windows gate finishes.
+18. Permit the same fix owner to repair the newly introduced normal-poll retention
+    regression despite the final-review cap: required dashboard persistence cannot
+    leave known browsing breakage. Limit the change and rereview to actual source
+    invalidation and unchanged-poll retention; prepare read-only while Linux runs,
+    edit only after completion. Recorded cost if wrong: one extra verification
+    cycle, without a second broad whole-branch review or unrelated feature work.
+
+For completeness, the earlier watchdog decisions were staged rather than a global
+increase: component initially 360 s (up to 60 s later diagnosis); Copilot 720/780 s
+child/file (170 s later diagnosis); Store-only 1,560/1,620 s (670 s later diagnosis).
+After causal focused checks and observed cleanup, the next full gate was allowed
+instead of duplicating the long native focused run. The recorded cost was a possible
+full-gate diagnostic cycle, offset by avoiding duplicate native execution. Later
+measured Windows scheduling produced the final named budgets in item 13. Timed-out
+runs remained failures even when cleanup was subsequently observed.
