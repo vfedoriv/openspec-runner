@@ -1,6 +1,7 @@
 import type { Assignment } from "../plan.js";
 
 export type HarnessId = string;
+export type CopilotContextTier = "default" | "long_context";
 
 export interface WorkerReceipt {
   linuxNonce?: string;
@@ -52,6 +53,7 @@ export interface HarnessCapabilities {
   reasons: string[];
   supportedEfforts?: string[];
   contextWindow?: ContextWindowCapability;
+  contextTier?: { status: "unsupported" | "supported" | "conditional"; tiers: CopilotContextTier[]; reason: string };
   features: {
     supervisedExecution: boolean;
     sessionOwnership: boolean;

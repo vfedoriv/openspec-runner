@@ -35,7 +35,10 @@ export async function copilotCapabilities(cwd = process.cwd()): Promise<HarnessC
   try {
     const version = run("copilot", ["--version"], cwd, 10000), help = run("copilot", ["--help"], cwd, 10000);
     const missing = ["--model", "--trust-folder", "--prompt", "--add-dir", "--allow-tool"].filter(flag => !help.includes(flag));
-    return { harness: "copilot", installed: true, version, supported: !missing.length, reasons: missing.map(flag => `Copilot lacks ${flag}`), features: { ...features, storeReadPermissions: help.includes("--deny-tool"), exactResume: !missing.length && help.includes("--resume") } };
+    return { harness: "copilot", installed: true, version, supported: !missing.length, reasons: missing.map(flag => `Copilot lacks ${flag}`), contextTier: help.includes("--context") && /default, long_context/.test(help)
+      ? { status: "conditional", tiers: ["default", "long_context"], reason: "CLI tier override is available; support depends on fresh model metadata. Effective settings and internal agents are unobserved." }
+      : { status: "unsupported", tiers: [], reason: "Installed CLI does not advertise the known context tier override." },
+      features: { ...features, effort: help.includes("--reasoning-effort"), storeReadPermissions: help.includes("--deny-tool"), exactResume: !missing.length && help.includes("--resume") } };
   } catch (error) { return { harness: "copilot", installed: false, supported: false, reasons: [String(error)], features }; }
 }
 export const copilotHarness: HarnessAdapter = {
