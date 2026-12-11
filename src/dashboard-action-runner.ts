@@ -1,3 +1,4 @@
+import type { PolicyHarness } from "./model-policy-types.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, statSync, existsSync, readdirSync } from "node:fs";
 import { basename, resolve } from "node:path";
@@ -5,7 +6,7 @@ import { spawn } from "node:child_process";
 import { planningCommand, type PlanningScope, type PlanningRequest } from "./dashboard-planning-transport.js";
 import { fileURLToPath } from "node:url";
 
-export async function runDashboardPlanning(root: string, scope: PlanningScope, harness: "codex" | "claude", request: PlanningRequest, signal: AbortSignal): Promise<any> {
+export async function runDashboardPlanning(root: string, scope: PlanningScope, harness: PolicyHarness, request: PlanningRequest, signal: AbortSignal): Promise<any> {
   if (request.resource === "assignments") {
     if (request.operation && request.operation !== "read" || scope.pinned) throw new Error("Assignments require current read-only planning inspection");
     const source = `import { readPlanningAssignments } from ${JSON.stringify(new URL("./dashboard-planning-reader.js", import.meta.url).href)}; const input=JSON.parse(process.argv[1]); console.log(JSON.stringify(readPlanningAssignments(input.selection,input.change)));`;

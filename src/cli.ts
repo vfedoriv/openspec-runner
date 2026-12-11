@@ -39,7 +39,7 @@ recommend-models CHANGE [--store PATH [--component ID]] --json
 planning-supplement --agent ID [scope] [--file PATCH [--create] | --pointer PATH | --remove-pointer] [--dry-run | --confirm TOKEN] --json
 store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH --dry-run | --confirm TOKEN] --json
 doctor [--agent ID] [--json]   Check project configuration and local execution tools
-planning-rules --agent ID      Show versioned model/effort planning guidance
+planning-rules --agent ID      Show versioned model/effort/context planning guidance (codex, claude, copilot)
 feature <action> <change>      Manage an opt-in feature lifecycle
   start | adopt | status      Register or inspect a feature
   approve --file SETTINGS --dry-run   Preview a committed plan and resolved agents

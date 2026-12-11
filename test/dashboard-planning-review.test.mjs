@@ -67,7 +67,7 @@ test("collector observations invalidate genuinely changed selector and policy in
     if (field === "default") input.defaults.codex = "default-next";
     if (field === "harness") input.harness = "claude";
     if (field === "source") input.roleScopes[0].source.featureId = "third";
-    if (field === "policy") digest = "changed-policy";
+    if (field === "policy") { digest = "changed-policy"; const result = await original("/code", { selection: f.selection }, "codex", { resource: "policy" }); result.policy.harnesses.codex.models.push({ selector: "new-selector", allowDefaultEffort: true }); }
     await ui.rerender({ ...props, snapshot: { ...f.snapshot, collectedAt: "two" } });
     assert.doesNotMatch(ui.frame(), /previous-saved-selector/); assert.equal(f.calls.filter(call => call.request.resource === "catalog").length, 1);
     await ui.key("5"); await ui.choose(/1.1 · model:/); await ui.key("\x1b[B"); assert.doesNotMatch(ui.frame(), /previous-saved-selector/); await ui.key("\x1b");
@@ -245,4 +245,57 @@ test("capability projection never turns configured metadata or unknown context i
   assert.equal(planningCapabilitySnapshot(undefined), undefined);
   const evidence = planningCapabilitySnapshot({ catalog: { status: "partial", exhaustive: true, entries: [{ selector: "manual", provenance: ["configured"], declaredContextWindowTokens: 64000 }, { selector: "actual", provenance: ["discovered"], discoveredContextWindowTokens: 32000 }] }, capabilities: {} });
   assert.equal(evidence.exhaustive, false); assert.equal(evidence.contextOverrideSupported, undefined); assert.deepEqual(evidence.models.map(m => m.selector), ["actual"]); assert.equal(evidence.models[0].maxContextWindowTokens, 32000);
+});
+
+
+test("Copilot persisted tier and effort edits retain catalog rows while selector changes evict them", async t => {
+  const f = fixture(), original = f.runPlanning;
+  const input = { harness: "copilot", defaults: { copilot: "offline" }, tasks: [{ task: { id: "1.1", description: "copilot", completed: false }, assignment: { model: "offline", contextTier: "default", effort: "low" } }], roleScopes: [] };
+  let digest = "first", fetchedAt = "one", allowedEfforts = ["low"];
+  f.runPlanning = async (...args) => {
+    const request = args[3];
+    if (request.resource === "assignments") return structuredClone(input);
+    if (request.resource === "policy") { const result = await original(...args); result.document.sourceDigest = digest; return result; }
+    if (request.resource === "catalog") return { capabilities: { contextTier: { status: "conditional" } }, catalog: { harness: "copilot", status: "available", exhaustive: false, fetchedAt, entries: [{ selector: "offline", label: "retained-copilot", provenance: ["discovered"], efforts: allowedEfforts, contextTiers: ["default", "long_context"] }] } };
+    return original(...args);
+  };
+  const props = { snapshot: f.snapshot, runPlanning: f.runPlanning, signal: new AbortController().signal, onClose() {}, onSaved() {} };
+  const ui = await planningTerminal(t, DashboardPlanningPage, props);
+  await ui.key("h"); await ui.key("h"); await change(ui); await ui.key("2"); await ui.choose(/Refresh discovered/);
+  assert.match(ui.frame(), /retained-copilot/);
+  await ui.key("5"); await ui.choose(/1.1 · explain selection/); assert.match(ui.output(), /provider verified/); await ui.key("\x1b");
+  fetchedAt = "timestamp-only"; await ui.key("2"); await ui.choose(/Refresh discovered/);
+  await ui.key("5"); await ui.choose(/1.1 · explain selection/); assert.match(ui.frame(), /provider verified/); await ui.key("\x1b");
+  allowedEfforts = ["high"]; await ui.key("2"); await ui.choose(/Refresh discovered/);
+  await ui.key("5"); await ui.choose(/1.1 · explain selection/); assert.match(ui.output(), /unsupported-effort/); await ui.key("\x1b"); await ui.key("2");
+  input.tasks[0].assignment.contextTier = "long_context"; input.tasks[0].assignment.effort = "high"; digest = "runtime-only";
+  await ui.rerender({ ...props, snapshot: { ...f.snapshot, collectedAt: "two" } });
+  assert.match(ui.frame(), /retained-copilot/);
+  fetchedAt = "two"; await ui.choose(/Refresh discovered/); assert.match(ui.frame(), /retained-copilot/);
+  input.defaults.copilot = "new-selector";
+  await ui.rerender({ ...props, snapshot: { ...f.snapshot, collectedAt: "three" } });
+  assert.doesNotMatch(ui.frame(), /retained-copilot/);
+});
+
+
+for (const source of ["role", "project default"]) test(`inherited task model effort controls use ${source} evidence and current explicit model`, async t => {
+  const f = fixture(), original = f.runPlanning;
+  if (source === "role") f.snapshot.features[0].state.approval.implementation = { harness: "copilot", model: "inherited", effort: "high" };
+  else delete f.snapshot.features[0].state.approval;
+  f.runPlanning = async (...args) => {
+    const request = args[3];
+    if (request.resource === "assignments") return { harness: "copilot", defaults: { copilot: "inherited" }, tasks: [{ task: { id: "1.1", description: "inherits model", completed: false }, assignment: {} }] };
+    if (request.resource === "catalog") return { capabilities: {}, catalog: { harness: "copilot", status: "available", entries: [{ selector: "inherited", provenance: ["discovered"], efforts: ["high"] }, { selector: "different", provenance: ["discovered"], efforts: ["low"] }] } };
+    return original(...args);
+  };
+  const ui = await open(t, f); await change(ui); await ui.choose(/Refresh implementation capability/);
+  await ui.choose(/1.1 · effort:/); assert.match(ui.frame(), /model support: high/);
+  for (let i = 0; i < 3; i++) await ui.key("\x1b[B");
+  assert.match(ui.frame(), /high▌/); await ui.key("\x1b");
+  await ui.choose(/1.1 · model:/); await ui.key("different"); await ui.key("\r");
+  await ui.choose(/1.1 · effort:/); assert.match(ui.frame(), /model support: low/);
+  for (let i = 0; i < 3; i++) await ui.key("\x1b[B");
+  assert.match(ui.frame(), /low▌/); await ui.key("\x1b");
+  await ui.choose(/1.1 · model:/); await ui.key("\x15"); await ui.key(":inherit"); await ui.key("\r");
+  await ui.choose(/1.1 · effort:/); assert.match(ui.frame(), /model support: high/);
 });

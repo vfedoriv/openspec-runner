@@ -1,3 +1,4 @@
+import type { PolicyHarness } from "./model-policy-types.js";
 import type { Assignment } from "./plan.js";
 import { getHarness } from "./harnesses/registry.js";
 import type { HarnessSettings } from "./harnesses/types.js";
@@ -5,7 +6,7 @@ import type { PolicyFieldSources } from "./model-policy-types.js";
 
 /** Resolve future task tuples through the same adapter used for execution. */
 export function resolvePlanningTaskChoice(input: {
-  harness: "codex" | "claude";
+  harness: PolicyHarness;
   assignment: Assignment;
   implementation?: HarnessSettings;
   implementationSource: string;
@@ -19,7 +20,7 @@ export function resolvePlanningTaskChoice(input: {
   const choice = getHarness(harness).resolveSettings(assignment, inherited, defaultModel ? { defaultModel } : undefined);
   const inheritedSource = saved ? implementationSource : "project-default";
   const requestedSource = explicitModel ? "task-setting" : inheritedSource;
-  const fieldSource = (field: "effort" | "contextWindowTokens") => choice[field] === undefined ? "harness-default"
+  const fieldSource = (field: "effort" | "contextWindowTokens" | "contextTier") => choice[field] === undefined ? "harness-default"
     : assignment[field] != null ? "task-setting" : inheritedSource;
-  return { choice, requestedSource, fieldSources: { contextTier: "harness-default", model: requestedSource, effort: fieldSource("effort"), contextWindowTokens: fieldSource("contextWindowTokens") } };
+  return { choice, requestedSource, fieldSources: { contextTier: fieldSource("contextTier"), model: requestedSource, effort: fieldSource("effort"), contextWindowTokens: fieldSource("contextWindowTokens") } };
 }

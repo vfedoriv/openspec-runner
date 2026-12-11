@@ -97,11 +97,12 @@ function savedRoleScopes(context: ReturnType<typeof inspection>) {
 function decisions(context: ReturnType<typeof inspection>) {
   const plan = context.plan;
   if (!plan) throw new Error("Specify a change for policy evaluation");
-  if (plan.agent !== "codex" && plan.agent !== "claude") throw new Error("Model policy supports codex and claude only");
+  if (plan.agent !== "codex" && plan.agent !== "claude" && plan.agent !== "copilot") throw new Error("Model policy supports codex, claude and copilot only");
   const harness = plan.agent;
   const evaluate = (role: ModelPolicyRole, subject: "task" | "role" | "planning", choice?: HarnessSettings, taskType?: string) =>
-    evaluateModelPolicy({ harness: choice?.harness === "claude" || choice?.harness === "codex" ? choice.harness : harness, role, subject, choice: choice && choice.model !== "session" ? { model: choice.model,
+    evaluateModelPolicy({ harness: choice?.harness === "claude" || choice?.harness === "codex" || choice?.harness === "copilot" ? choice.harness : harness, role, subject, choice: choice && choice.model !== "session" ? { model: choice.model,
       ...(choice.effort !== undefined ? { effort: choice.effort } : {}),
+      ...(choice.contextTier !== undefined ? { contextTier: choice.contextTier } : {}),
       ...(choice.contextWindowTokens !== undefined ? { contextWindowTokens: choice.contextWindowTokens } : {}) } : undefined,
     taskType, policy: context.policy });
   const scopes = savedRoleScopes(context);
@@ -118,7 +119,7 @@ function decisions(context: ReturnType<typeof inspection>) {
     const decision = evaluate("implementation", "task", choice, assignment.taskType);
     if (resolved) decision.fieldSources = resolved.fieldSources;
     else if (choice) decision.fieldSources = {
-      contextTier: "harness-default",
+      contextTier: choice.contextTier === undefined ? "harness-default" : "assignment-snapshot",
       model: requestedSource,
       effort: choice.effort === undefined ? "harness-default" : context.assignment ? "assignment-snapshot" : assignment.effort != null ? "task-setting" : saved && saved.model !== "session" ? scope.source.kind : "project-default",
       contextWindowTokens: choice.contextWindowTokens === undefined ? "harness-default" : context.assignment ? "assignment-snapshot" : assignment.contextWindowTokens != null ? "task-setting" : saved && saved.model !== "session" ? scope.source.kind : "project-default",
@@ -128,7 +129,7 @@ function decisions(context: ReturnType<typeof inspection>) {
   }));
   const roles = scopes.flatMap(scope => (["implementation", "review", "repair"] as const).map(role => {
     const decision = evaluate(role, "role", scope.settings?.[role]);
-    for (const field of ["model", "effort", "contextWindowTokens"] as const)
+    for (const field of ["model", "effort", "contextWindowTokens", "contextTier"] as const)
       if (decision.fieldSources[field] === "explicit-choice") decision.fieldSources[field] = scope.source.kind;
     return { role, source: scope.source, ...decision };
   }));
@@ -146,9 +147,10 @@ export function readPlanningAssignmentContext(selected: PlanningProjectSelection
   const bytes = !plan ? planningSource(resolve(project(selected), "openspec/runner.yaml")) : undefined;
   const config = plan?.config ?? (bytes ? configFrom(parse(bytes.toString("utf8"))) : undefined);
   const tuple = (settings: HarnessSettings) => ({ harness: settings.harness, model: settings.model,
+    ...(settings.contextTier !== undefined ? { contextTier: settings.contextTier } : {}),
     ...(settings.effort !== undefined ? { effort: settings.effort } : {}), ...(settings.contextWindowTokens !== undefined ? { contextWindowTokens: settings.contextWindowTokens } : {}) });
   return { harness: plan?.agent ?? config?.defaultAgent, tasks: plan?.tasks.map(task => ({ task, assignment: plan.assignments[task.id] })) ?? [],
-    defaults: Object.fromEntries(["codex", "claude"].map(harness => [harness, config?.agents[harness]?.defaultModel])),
+    defaults: Object.fromEntries(["codex", "claude", "copilot"].map(harness => [harness, config?.agents[harness]?.defaultModel])),
     roleScopes: savedRoleScopes(context).map(scope => ({ source: scope.source, settings: scope.settings && {
       implementation: tuple(scope.settings.implementation), review: tuple(scope.settings.review), repair: tuple(scope.settings.repair),
     } })) };
@@ -187,10 +189,10 @@ export async function planningSupplementCommand(args: string[], cwd: string): Pr
     create: { type: "boolean" }, pointer: { type: "string" }, "remove-pointer": { type: "boolean" } } });
   const pointer = values.pointer !== undefined || values["remove-pointer"];
   const mutation = !!values.file || pointer;
-  if (positionals.length || !["codex", "claude"].includes(values.agent ?? "") || values.change || values.check || values.feature || values.assignment ||
+  if (positionals.length || !["codex", "claude", "copilot"].includes(values.agent ?? "") || values.change || values.check || values.feature || values.assignment ||
       values.pointer !== undefined && values["remove-pointer"] || values.create && !values.file || pointer && values.file ||
       (mutation ? !!values["dry-run"] === !!values.confirm : !!values["dry-run"] || values.confirm !== undefined))
-    throw new Error("Use planning-supplement --agent codex|claude [scope] [--file PATCH [--create] | --pointer PATH | --remove-pointer] (--dry-run | --confirm TOKEN) --json");
+    throw new Error("Use planning-supplement --agent codex|claude|copilot [scope] [--file PATCH [--create] | --pointer PATH | --remove-pointer] (--dry-run | --confirm TOKEN) --json");
   const base = { selection: selection(values, cwd), harness: values.agent!, confirm: values.confirm };
   if (pointer) return editPlanningRulesPointer({ ...base, path: values["remove-pointer"] ? null : values.pointer! });
   if (!values.file) return readPlanningSupplement(base);
@@ -212,6 +214,7 @@ export async function planningContextCommand(kind: "catalog" | "guidance", args:
   const bytes = context.scope === "current" ? planningSource(resolve(root, "openspec/runner.yaml")) : null;
   const config = context.plan?.config ?? (bytes ? configFrom(parse(bytes.toString("utf8"))) : undefined);
   const harness = values.agent ?? context.plan?.agent ?? config?.defaultAgent ?? "codex";
+  if (!["codex", "claude", "copilot"].includes(harness)) throw new Error("Unknown harness or planning policy excludes this harness");
   const adapter = getHarness(harness), policy = context.policy ?? null;
   const diagnostics = (context.document?.errors ?? []).map(message => ({ code: "invalid-policy", message }));
   const common = { harness, scope: context.scope, selection: context.selection, policy, diagnostics };
@@ -222,19 +225,21 @@ export async function planningContextCommand(kind: "catalog" | "guidance", args:
       context.assignment.settings.review, context.assignment.settings.repair].filter(settings => (settings.harness ?? context.plan?.agent) === harness && settings.model !== "session").map(settings => settings.model)
       : [...(context.plan?.agent === harness ? Object.values(context.plan.assignments).flatMap(row => row.model && row.model !== "session" ? [row.model] : []) : []),
         ...savedRoles.filter(row => (row.harness ?? context.plan?.agent) === harness && row.model !== "session").map(row => row.model)];
-    const harnessPolicy = harness === "codex" || harness === "claude" ? policy?.harnesses[harness] : undefined;
+    const harnessPolicy = harness === "codex" || harness === "claude" || harness === "copilot" ? policy?.harnesses[harness] : undefined;
     const models = harnessPolicy ? [...harnessPolicy.models,
       ...[...new Set([...harnessPolicy.access.allow, ...harnessPolicy.access.deny, ...harnessPolicy.profiles.map(profile => profile.model)])]
         .filter(selector => !harnessPolicy.models.some(model => model.selector === selector)).map(selector => ({ selector, allowDefaultEffort: true }))] : undefined;
     const discoveryRoot = context.scope === "pinned" ? cwd : root;
-    const capabilities = harness === "codex" || harness === "claude" ? await adapter.capabilities(discoveryRoot) : undefined;
+    const capabilities = harness === "codex" || harness === "claude" || harness === "copilot" ? await adapter.capabilities(discoveryRoot) : undefined;
     return { ...common, capabilities: { supported: capabilities?.supported, reasons: capabilities?.reasons ?? [],
+      contextTier: capabilities?.contextTier,
+      coverage: harness === "copilot" ? "Runner-requested parent settings only. Internal routing/subagents and effective application are outside coverage; observations unavailable. Explicit selection is plan-dependent: Free may offer only Fusion and override --model. Catalog metadata does not certify account eligibility. Fusion routing/profile controls are outside scope." : undefined,
       contextWindow: capabilities?.contextWindow ?? { status: "unknown", reason: "Context override capability has not been verified" },
       effort: capabilities?.features.effort ?? false, supportedEfforts: capabilities?.supportedEfforts },
       catalog: await modelCatalog(harness, discoveryRoot, configured, false, { models, savedSelectors }) };
   }
   if (context.scope !== "pinned") {
-    if ((harness === "codex" || harness === "claude") && config?.agents[harness]?.planningRules) {
+    if ((harness === "codex" || harness === "claude" || harness === "copilot") && config?.agents[harness]?.planningRules) {
       const supplement = readPlanningSupplement({ selection: context.selection, harness });
       if (supplement.errors.length || typeof supplement.effective !== "string") throw new Error(supplement.errors.join("; ") || "Configured planning supplement is missing");
       const content = supplement.effective;

@@ -22,7 +22,7 @@ async function terminal(t, Component, props, columns = 140) {
 }
 function service() {
   const calls = [], harness = emptyPlanningHarness(); harness.models = [{ selector: "offline", allowDefaultEffort: true }]; harness.profiles = [{ id: "small", model: "offline" }];
-  let policy = { version: 1, harnesses: { codex: structuredClone(harness), claude: structuredClone(harness) } }, token = 0;
+  let policy = { version: 1, harnesses: { codex: structuredClone(harness), claude: structuredClone(harness), copilot: structuredClone(harness) } }, token = 0;
   const runPlanning = async (root, scope, agent, request) => {
     calls.push({ root, scope: structuredClone(scope), agent, request: structuredClone(request) });
     const target = { kind: "model-policy", path: "/project/openspec/model-policy.yaml", editable: !scope.pinned, selection: scope.selection };
@@ -33,7 +33,7 @@ function service() {
     if (request.resource === "policy") return { scope: scope.pinned ? "pinned" : "current", policy: structuredClone(policy), document: scope.pinned ? null : { target, explicit: structuredClone(policy), sourceDigest: "digest", errors: [] } };
     if (request.resource === "guidance") return { guidance: { documents: [{ source: "bundled", version: "v", hash: "hash", content: "Bundled rules" }] } };
     if (request.resource === "supplement") return { target: { ...target, editable: false }, explicit: "Retained guidance" };
-    if (request.resource === "assignments") return { harness: agent, tasks: [{ task: { id: "1.1", description: "unfinished", completed: false }, assignment: { model: "offline", effort: "high", contextWindowTokens: 123, taskType: "code" } }, { task: { id: "1.2", description: "completed", completed: true }, assignment: { model: "offline" } }] };
+    if (request.resource === "assignments") return { harness: agent, tasks: [{ task: { id: "1.1", description: "unfinished", completed: false }, assignment: { model: "offline", effort: "high", ...(agent === "copilot" ? { contextTier: "long_context" } : { contextWindowTokens: 123 }), taskType: "code" } }, { task: { id: "1.2", description: "completed", completed: true }, assignment: { model: "offline" } }] };
     if (request.resource === "catalog") return { capabilities: { contextWindow: { status: "unsupported", reason: "No runtime context override" } }, catalog: { harness: agent, entries: [{ selector: "offline", provenance: ["configured"], effortSupport: "unknown" }], fetchedAt: "now" } };
     return { tasks: [], roles: [], planning: undefined };
   };
@@ -49,11 +49,20 @@ for (const columns of [40, 80, 140]) test(`main navigation opens Planning withou
   assert.equal(mock.calls.some(c => c.request.operation === "apply"), false);
 });
 
-for (const harness of ["codex", "claude"]) test(`${harness} typed edits retain drafts across refresh, cancel preview and save exact fresh token`, async t => {
+for (const harness of ["codex", "claude", "copilot"]) test(`${harness} typed edits retain drafts across refresh, cancel preview and save exact fresh token`, async t => {
   const mock = service(), props = { snapshot: snapshot(), signal: new AbortController().signal, onClose() {}, onSaved() {}, runPlanning: mock.runPlanning };
   const ui = await terminal(t, DashboardPlanningPage, props);
-  if (harness === "claude") await ui.key("h");
+  if (harness !== "codex") await ui.key("h");
+  if (harness === "copilot") await ui.key("h");
   await ui.key("2"); await ui.choose(/Add offline model/); await ui.key("qrgpd;$literal"); await ui.key("\r");
+  if (harness === "copilot") {
+    await ui.choose(/offline · label/); await ui.key("Offline label"); await ui.key("\r");
+    await ui.choose(/offline · declared capacity/); await ui.key("200000"); await ui.key("\r");
+    await ui.key("3"); await ui.choose(/Deny exact selectors/); await ui.key("blocked"); await ui.key("\x13");
+    await ui.key("4"); await ui.choose(/Add profile/); await ui.key("careful"); await ui.key("\r");
+    await ui.choose(/Add task type/); await ui.key("code"); await ui.key("\r");
+    await ui.choose(/Add mapping rule/); await ui.key("implementation"); await ui.key("\r");
+  }
   await ui.rerender({ ...props, snapshot: { ...snapshot(), collectedAt: "two" } });
   await ui.choose(/Preview policy draft/); const first = mock.calls.at(-1); assert.equal(first.request.operation, "preview"); assert.equal(first.agent, harness); assert.ok(first.request.patch.changes[0].value.some(m => m.selector === "qrgpd;$literal"));
   await ui.key("\x1b"); assert.equal(mock.calls.filter(c => c.request.operation === "apply").length, 0);
@@ -144,4 +153,30 @@ test("Project action and Store policy links open the same Planning page with exp
   const store = await terminal(t, DashboardUi, { ...props, initialView: "Store", snapshot: { ...snap, settings: { targets: [target], errors: [], stale: false } } });
   await store.key("p"); assert.match(store.frame(), /Planning.*Models/); assert.match(store.frame(), /Component api/);
   assert.equal(mock.calls.at(-1).scope.selection.componentId, "api");
+});
+
+
+for (const columns of [40, 80, 140]) test(`Copilot task and future-role complete tuple journey at ${columns} columns saves without approval`, async t => {
+  const mock = service(), snap = snapshot();
+  snap.features.push({ id: "local:change", origin: "local", change: "change", state: { approval: null }, total: 2, completed: 1 });
+  let approved = 0;
+  const ui = await terminal(t, DashboardPlanningPage, { snapshot: snap, signal: new AbortController().signal, onClose() {}, onSaved() {}, onReviewApproval() { approved++; }, runPlanning: mock.runPlanning }, columns);
+  await ui.key("h"); await ui.key("h"); await ui.key("5");
+  await ui.choose(/Change: none/); await ui.key("change"); await ui.key("\r");
+  await ui.choose(/Select all unfinished/); await ui.choose(/Bulk apply complete/); await ui.key("small"); await ui.key("\r");
+  await ui.choose(/1.1 · contextTier:/); await ui.key("\x15"); await ui.key("long_context"); await ui.key("\r");
+  await ui.choose(/1.1 · effort:/); await ui.key("\x15"); await ui.key("low"); await ui.key("\r");
+  await ui.choose(/1.1 · explain selection/); assert.match(ui.output(), /contextTier: task-setting/); await ui.key("\x1b");
+  await ui.choose(/Preview task assignment/);
+  const preview = mock.calls.at(-1);
+  assert.equal(preview.agent, "copilot");
+  assert.ok(preview.request.patch.changes.some(edit => edit.path[2] === "contextTier" && edit.value === "long_context"));
+  assert.equal(preview.request.patch.changes.some(edit => edit.path[1] === "1.2"), false);
+  await ui.key("\r");
+  assert.ok(mock.calls.some(call => call.request.operation === "apply" && call.request.token === "fresh-1"));
+  await ui.choose(/review · harness:/); await ui.key("\x15"); await ui.key("copilot"); await ui.key("\r");
+  await ui.choose(/review · apply complete/); await ui.key("small"); await ui.key("\r");
+  await ui.choose(/review · future role/); assert.match(ui.frame().split("\n").map(line => line.replace(/^│ ?| ?│$/g, "").trim()).join(""), /"model":"offline"/);
+  assert.equal(approved, 0);
+  assert.equal(mock.calls.some(call => /approve|launch/.test(call.request.resource)), false);
 });

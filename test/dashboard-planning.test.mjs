@@ -40,3 +40,34 @@ test("typed planning forms expose every policy collection and complete profile t
     { path: ["tasks", "1.1", "contextWindowTokens"], value: null },
   ]);
 });
+
+
+test("Copilot complete profiles clear omitted task tier and selector inputs ignore runtime dimensions", async () => {
+  const forms = await import("../dist/dashboard-planning-forms.js");
+  const patch = forms.planningProfilePatch(["1.1"], { id: "plain", model: "offline" }, "copilot");
+  assert.deepEqual(patch.changes.at(-1), { path: ["tasks", "1.1", "contextTier"], value: null });
+  const first = { defaults: { copilot: "one" }, tasks: [{ task: { id: "1.1" }, assignment: { model: "one", effort: "low", contextTier: "default" } }] };
+  assert.notEqual(forms.planningCatalogInputs(first), forms.planningCatalogInputs({ ...first, defaults: { copilot: "two" } }));
+  assert.equal(forms.planningCatalogInputs(first), forms.planningCatalogInputs({ ...first, tasks: [{ task: { id: "1.1" }, assignment: { model: "one", effort: "high", contextTier: "long_context" } }] }));
+});
+
+test("Copilot task resolution distinguishes explicit, inherited and harness-default tier provenance", async () => {
+  const { resolvePlanningTaskChoice } = await import("../dist/planning-choice.js");
+  const base = { harness: "copilot", implementation: { harness: "copilot", model: "offline", contextTier: "long_context" }, implementationSource: "role-draft" };
+  assert.equal(resolvePlanningTaskChoice({ ...base, assignment: {} }).fieldSources.contextTier, "role-draft");
+  assert.equal(resolvePlanningTaskChoice({ ...base, assignment: { contextTier: null } }).fieldSources.contextTier, "harness-default");
+  assert.equal(resolvePlanningTaskChoice({ ...base, assignment: { contextTier: "default" } }).fieldSources.contextTier, "task-setting");
+});
+
+
+test("Copilot deployment tier evidence survives unavailable catalog and conditional metadata narrows choices", async () => {
+  const { planningCapabilitySnapshot, planningExplain } = await import("../dist/dashboard-planning-forms.js");
+  const catalog = { harness: "copilot", status: "unavailable", entries: [] };
+  const unsupported = planningCapabilitySnapshot({ catalog, capabilities: { contextTier: { status: "unsupported" } } });
+  assert.equal(unsupported.status, "available");
+  assert.equal(unsupported.contextTierOverrideSupported, false);
+  assert.equal(planningExplain(undefined, "copilot", "implementation", { model: "offline", contextTier: "default" }, undefined, "task", unsupported).allowed, false);
+  const conditional = planningCapabilitySnapshot({ catalog: { ...catalog, status: "available", entries: [{ selector: "offline", provenance: ["discovered"], efforts: ["high"], contextTiers: ["default"] }] }, capabilities: { contextTier: { status: "conditional" } } });
+  assert.equal(conditional.contextTierOverrideSupported, true);
+  assert.equal(planningExplain(undefined, "copilot", "implementation", { model: "offline", effort: "high", contextTier: "default" }, undefined, "task", conditional).verification, "verified");
+});

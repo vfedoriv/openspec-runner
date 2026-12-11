@@ -1,3 +1,4 @@
+import type { PolicyHarness } from "./model-policy-types.js";
 import { planningTarget, planningSource, planningDigest, publishPlanningSettings, observePlanningSettings } from "./planning-settings-guards.js";
 import { runnerSettingsPatch } from "./settings-document.js";
 import { discoverStoreSettings, editStoreSettings } from "./store-settings.js";
@@ -7,8 +8,8 @@ import { configFrom } from "./plan.js";
 import { parseDocument } from "yaml";
 import type { PlanningProjectSelection, SettingsDocument, SettingsPatch, SettingsPreview } from "./settings-types.js";
 
-function harnessFrom(harness: string): "codex" | "claude" {
-  if (harness !== "codex" && harness !== "claude") throw new Error("Planning guidance editing supports Codex and Claude only");
+function harnessFrom(harness: string): PolicyHarness {
+  if (harness !== "codex" && harness !== "claude" && harness !== "copilot") throw new Error("Planning guidance editing supports Codex, Claude and Copilot CLI only");
   return harness;
 }
 function configuredSupplement(selection: PlanningProjectSelection, harness: string) {

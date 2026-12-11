@@ -1,3 +1,4 @@
+import type { PolicyHarness } from "./model-policy-types.js";
 import type { PlanningProjectSelection, SettingsPatch } from "./settings-types.js";
 import type { DashboardSnapshot } from "./dashboard-types.js";
 export type PlanningScope = { selection: PlanningProjectSelection; label: string; pinned?: { feature: string; component: string; assignment: string; change: string } };
@@ -19,7 +20,7 @@ export function planningScopes(snapshot: DashboardSnapshot): PlanningScope[] {
   }
   return scopes;
 }
-export function planningCommand(scope: PlanningScope, harness: "codex" | "claude", request: PlanningRequest): { argv: string[]; stdin?: Buffer; mutation: boolean; cwd: string } {
+export function planningCommand(scope: PlanningScope, harness: PolicyHarness, request: PlanningRequest): { argv: string[]; stdin?: Buffer; mutation: boolean; cwd: string } {
   const { selection } = scope, operation = request.operation ?? "read";
   if (scope.pinned && operation !== "read") throw new Error("Approved snapshot is inspect-only; edit the canonical current planning project");
   if (operation === "apply" && !request.token || operation !== "apply" && request.token) throw new Error("Save requires the exact reviewed preview token");

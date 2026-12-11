@@ -57,7 +57,7 @@ test("no-change dashboard observes real configured defaults and retains catalog 
   const props = { snapshot, runPlanning, signal: new AbortController().signal, onClose() {}, onSaved() {} };
   const ui = await planningTerminal(t, DashboardPlanningPage, props); await ui.wait(() => observed > 0); await ui.flush();
   const inputs = readPlanningAssignments({ kind: "local", root: f.root });
-  assert.deepEqual(inputs.defaults, { codex: "unique-default-initial", claude: "claude-default" }); assert.deepEqual(inputs.tasks, []); assert.deepEqual(inputs.roleScopes, []); assert.doesNotMatch(JSON.stringify(inputs), /secretSentinel|not-for-dashboard/);
+  assert.deepEqual(inputs.defaults, { codex: "unique-default-initial", claude: "claude-default", copilot: undefined }); assert.deepEqual(inputs.tasks, []); assert.deepEqual(inputs.roleScopes, []); assert.doesNotMatch(JSON.stringify(inputs), /secretSentinel|not-for-dashboard/);
   await ui.key("2"); await ui.choose(/Refresh discovered/); assert.match(ui.frame(), /unique-default-initial/);
   let before = observed; await ui.rerender({ ...props, snapshot: { ...snapshot, collectedAt: "two" } }); await ui.wait(() => observed > before); await ui.flush();
   assert.match(ui.frame(), /unique-default-initial/); assert.equal(catalogReads, 1);
@@ -274,8 +274,8 @@ test("actual CLI evaluates saved Feature role tuples and approved implementation
   assert.ok(repair.diagnostics.some(d => d.code === "profile-mismatch"));
   assert.deepEqual(result.tasks[0].requested, { model: "approved-implementation", effort: "high", contextWindowTokens: 300 });
   assert.equal(result.tasks[0].requestedSource, "feature-approval"); assert.equal(result.tasks[0].source.approvedAt, "2026-12-06T00:00:00.000Z");
-  assert.deepEqual(result.tasks[0].fieldSources, { model: "feature-approval", effort: "feature-approval", contextWindowTokens: "feature-approval" });
-  assert.deepEqual(review.fieldSources, { model: "feature-approval", effort: "feature-approval", contextWindowTokens: "feature-approval" });
+  assert.deepEqual(result.tasks[0].fieldSources, { model: "feature-approval", effort: "feature-approval", contextWindowTokens: "feature-approval", contextTier: "harness-default" });
+  assert.deepEqual(review.fieldSources, { model: "feature-approval", effort: "feature-approval", contextWindowTokens: "feature-approval", contextTier: "harness-default" });
   const recommendation = f.cli("recommend-models", "demo");
   assert.equal(recommendation.status, 0); assert.equal(JSON.parse(recommendation.stdout).valid, false);
   assert.equal(readFileSync(path, "utf8"), before);
@@ -323,4 +323,63 @@ test("CLI rejects incompatible policy edit scope and guidance catalog flags befo
     assert.match(JSON.parse(result.stderr).error, /Use /);
     assert.equal(existsSync(f.path), false);
   }
+});
+
+
+test("Copilot actual JSON check, recommendations, guidance and guarded policy dry-run share normalized tuples", async t => {
+  const f = fixture(t);
+  writeFileSync(join(f.root, "openspec/runner.yaml"), JSON.stringify({ version: 2, defaultAgent: "copilot", agents: { copilot: { defaultModel: "offline" } } }));
+  writeFileSync(join(f.root, "openspec/changes/demo/execution.yaml"), JSON.stringify({ version: 2, tasks: { "1.1": { effort: "high", contextTier: "default", parallel: false } } }));
+  const checked = f.cli("model-policy", "--change", "demo", "--check");
+  assert.equal(checked.status, 0, checked.stderr);
+  const result = JSON.parse(checked.stdout);
+  assert.equal(result.harness, "copilot");
+  assert.deepEqual(result.tasks[0].requested, { model: "offline", effort: "high", contextTier: "default" });
+  assert.equal(result.tasks[0].fieldSources.contextTier, "task-setting");
+  assert.equal(result.tasks[0].fieldSources.model, "project-default");
+  const recommendations = f.cli("recommend-models", "demo");
+  assert.equal(recommendations.status, 0, recommendations.stderr);
+  assert.deepEqual(JSON.parse(recommendations.stdout).tasks, result.tasks);
+  const guidance = f.cli("planning-rules", "--agent", "copilot");
+  assert.equal(guidance.status, 0, guidance.stderr);
+  assert.equal(JSON.parse(guidance.stdout).harness, "copilot");
+  const patchPath = join(f.root, "patch.json");
+  writeFileSync(patchPath, JSON.stringify({ changes: [{ path: ["harnesses", "copilot"], value: { access: { mode: "open", allow: [], deny: [] }, models: [{ selector: "offline", label: "Offline", declaredContextWindowTokens: 200000, allowDefaultEffort: true }], profiles: [], taskTypes: [], defaults: {}, rules: [] } }] }));
+  const preview = f.cli("model-policy", "--file", patchPath, "--dry-run");
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.ok(JSON.parse(preview.stdout).token);
+  assert.equal(existsSync(f.path), false);
+  await assert.rejects(planningContextCommand("guidance", ["--agent", "copilot-vscode"], f.root), /excludes/);
+});
+
+
+for (const harness of ["codex", "claude", "copilot"]) test(`${harness} profile patch previews and saves through real execution settings`, async t => {
+  const f = fixture(t);
+  writeFileSync(join(f.root, "openspec/runner.yaml"), JSON.stringify({ version: 2, defaultAgent: harness, agents: { [harness]: { defaultModel: "offline" } } }));
+  writeFileSync(join(f.root, "openspec/changes/demo/execution.yaml"), JSON.stringify({ version: 2, tasks: { "1.1": { model: "offline", parallel: false } } }));
+  const { planningProfilePatch } = await import("../dist/dashboard-planning-forms.js");
+  const patch = planningProfilePatch(["1.1"], { id: "plain", model: "offline" }, harness);
+  const preview = editExecutionSettings("demo", patch, undefined, f.root);
+  assert.ok(preview.token);
+  const saved = editExecutionSettings("demo", patch, preview.token, f.root);
+  assert.equal(saved.applied, true);
+  const result = await recommendModelsCommand(["demo"], f.root);
+  assert.deepEqual(result.tasks[0].requested, { model: "offline" });
+  assert.equal(result.tasks[0].fieldSources.contextTier, "harness-default");
+});
+
+
+test("Copilot catalog JSON keeps declared capacity distinct from runtime tier and account eligibility", async t => {
+  const f = fixture(t), adapter = getHarness("copilot"), originalModels = adapter.models, originalCapabilities = adapter.capabilities;
+  adapter.models = async () => ({ status: "available", exhaustive: false, models: [{ id: "offline", supportedReasoningEfforts: ["high"], supportedContextTiers: ["long_context"], capabilities: { supports: { reasoningEffort: true } } }] });
+  adapter.capabilities = async () => ({ supported: true, reasons: [], features: { effort: true }, contextTier: { status: "conditional", tiers: ["default", "long_context"], reason: "Model dependent" } });
+  t.after(() => { adapter.models = originalModels; adapter.capabilities = originalCapabilities; });
+  writeFileSync(f.path, JSON.stringify({ version: 1, harnesses: { copilot: { models: [{ selector: "offline", label: "Offline", declaredContextWindowTokens: 200000 }] } } }));
+  const result = await planningContextCommand("catalog", ["--agent", "copilot"], f.root);
+  const row = result.catalog.entries.find(entry => entry.selector === "offline");
+  assert.equal(row.declaredContextWindowTokens, 200000);
+  assert.deepEqual(row.contextTiers, ["long_context"]);
+  assert.match(result.capabilities.coverage, /Free.*Fusion/);
+  assert.match(result.capabilities.coverage, /does not certify account eligibility/);
+  assert.equal(result.capabilities.contextTier.status, "conditional");
 });
