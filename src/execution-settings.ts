@@ -88,7 +88,7 @@ export function editExecutionSettings(change: string, input: unknown, confirm?: 
         if (edit.remove) document.delete("agent"); else document.set("agent", edit.value);
         continue;
       }
-      if (p.length !== 3 || p[0] !== "tasks" || !["model", "effort", "contextWindowTokens", "taskType", "dependsOn", "parallel"].includes(p[2]))
+      if (p.length !== 3 || p[0] !== "tasks" || !["model", "effort", "contextWindowTokens", "contextTier", "taskType", "dependsOn", "parallel"].includes(p[2]))
         throw new Error("Unsupported execution settings path; regenerate patch using the current contract");
       const task = plan.tasks.find(task => task.id === p[1]);
       if (!task) throw new Error(`Unknown task: ${p[1]}`);
@@ -101,11 +101,21 @@ export function editExecutionSettings(change: string, input: unknown, confirm?: 
       const node = mappings.items.find(pair => isScalar(pair.key) && String(pair.key.value) === id)?.value;
       if (!isMap(node)) throw new Error(`Expected a task mapping: ${id}`);
       if (field === "model" && (edit.remove ? undefined : edit.value) !== beforeRaw.tasks[id].model) {
-        for (const dependent of ["effort", "contextWindowTokens"]) {
+        for (const dependent of ["effort", "contextWindowTokens", "contextTier"]) {
           if (!edits.some(other => other.path[0] === "tasks" && other.path[1] === id && other.path[2] === dependent)) node.delete(dependent);
         }
       }
       if (edit.remove) node.delete(field); else node.set(field, edit.value);
+    }
+    if (document.get("agent") !== beforeRaw.agent) {
+      for (const task of plan.tasks) {
+        const node = mappings.items.find(pair => isScalar(pair.key) && String(pair.key.value) === task.id)?.value;
+        if (!isMap(node)) throw new Error(`Expected a task mapping: ${task.id}`);
+        for (const dependent of ["effort", "contextWindowTokens", "contextTier"]) {
+          if (!edits.some(edit => edit.path[0] === "tasks" && edit.path[1] === task.id && edit.path[2] === dependent))
+            node.delete(dependent);
+        }
+      }
     }
     const effortKey = "effort";
     const assignments = assignmentsFrom(document.toJS(), plan.tasks);
@@ -142,12 +152,14 @@ export function editExecutionSettings(change: string, input: unknown, confirm?: 
       const contextWindowSource = after.contextWindowTokens === null ? "Harness default" : after.contextWindowTokens !== undefined ? "Task setting"
         : !effective ? "Unresolved" : effective.contextWindowTokens !== undefined ? "Approved implementation default" : "Harness default";
       const validation = !effective && effort ? "Validate effort after the model resolves at launch or approval" : undefined;
-      return { task, before: plan.assignments[task], after, effective, modelSource, effortSource, contextWindowSource, validation };
+      const contextTierSource = after.contextTier === null ? "Harness default" : after.contextTier !== undefined ? "Task setting"
+        : effective?.contextTier !== undefined ? "Approved implementation default" : "Harness default";
+      return { task, contextTierSource, before: plan.assignments[task], after, effective, modelSource, effortSource, contextWindowSource, validation };
     });
     const next = original.includes("\r\n") ? document.toString().replace(/\n/g, "\r\n") : document.toString();
     const diff = (agentChanged ? [`- agent: ${beforeRaw.agent ?? `inherit (${plan.agent})`}\n+ agent: ${document.get("agent") ?? `inherit (${candidate.agent})`}`] : []).concat(changes.map(({ task }) => {
       const before = beforeRaw.tasks[task], after = document.toJS().tasks[task];
-      const fields = ["model", effortKey, "contextWindowTokens", "taskType", "dependsOn", "parallel"].map(field => [field, field === "dependsOn" ? JSON.stringify(before[field]) : before[field], field === "dependsOn" ? JSON.stringify(after[field]) : after[field]]);
+      const fields = ["model", effortKey, "contextWindowTokens", "contextTier", "taskType", "dependsOn", "parallel"].map(field => [field, field === "dependsOn" ? JSON.stringify(before[field]) : before[field], field === "dependsOn" ? JSON.stringify(after[field]) : after[field]]);
       return [`Task ${task}`, ...fields.filter(([, oldValue, newValue]) => oldValue !== newValue)
         .flatMap(([field, oldValue, newValue]) => [`- ${field}: ${oldValue === null ? "Harness default" : oldValue ?? "inherit"}`, `+ ${field}: ${newValue === null ? "Harness default" : newValue ?? "inherit"}`])].join("\n");
     })).join("\n");

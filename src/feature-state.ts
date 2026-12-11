@@ -177,7 +177,12 @@ export function readFeature(stateDir: string, change: string): FeatureState | un
   for (const entry of [...(s.approvalHistory ?? []), ...(s.approval ? [s.approval] : []), ...(s.jobs ?? [])]) {
     if (!Object.hasOwn(entry, "modelPolicy")) throw new Error("Unsupported feature snapshot; regenerate and obtain fresh approval");
     if (entry.modelPolicy !== null) decodeModelPolicySnapshot(entry.modelPolicy);
-    if ("settings" in entry) validateResolvedSettings(entry.settings);
+    if ("settings" in entry) {
+      if (entry.agent !== undefined && entry.harness !== undefined && entry.agent !== entry.harness ||
+          entry.settings?.harness !== undefined && (entry.agent ?? entry.harness) !== undefined && entry.settings.harness !== (entry.agent ?? entry.harness))
+        throw new Error("Feature job has conflicting harness identity");
+      validateResolvedSettings({ ...entry.settings, harness: entry.settings?.harness ?? entry.agent ?? entry.harness ?? "codex" });
+    }
     else {
       decodeSatisfiedTasks(entry.satisfiedTasks);
       for (const settings of [entry.implementation, entry.review, entry.repair, ...Object.values(entry.tasks ?? {})]) validateResolvedSettings(settings);
@@ -227,7 +232,7 @@ export function implementationGate(stateDir: string, plan: Plan) {
 // Ignore provenance labels, but compare every setting that changes execution.
 export function settingsIdentity(s: HarnessSettings, modelPolicy: ModelPolicySnapshot | null): string {
   return stableDigest({ value: { harness: s.harness ?? null, model: s.model, effort: s.effort ?? null,
-    contextWindowTokens: s.contextWindowTokens ?? null, options: s.options ?? null, modelPolicy: modelPolicy?.digest ?? null } });
+    contextWindowTokens: s.contextWindowTokens ?? null, ...(s.contextTier !== undefined ? { contextTier: s.contextTier } : {}), options: s.options ?? null, modelPolicy: modelPolicy?.digest ?? null } });
 }
 export function invalidateFeature(stateDir: string, change: string, reason: string) {
   const s = readFeature(stateDir, change);

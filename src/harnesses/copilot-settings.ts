@@ -4,15 +4,21 @@ import { resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Assignment } from "../plan.js";
 import { containedPath, unredirectedPath } from "../platform-paths.js";
-import type { AgentConfig, HarnessSettings, PlanningRulesResult } from "./types.js";
+import { validateResolvedSettings, type AgentConfig, type HarnessSettings, type PlanningRulesResult } from "./types.js";
 
 export type CopilotId = "copilot" | "copilot-vscode";
 export function resolveCopilotSettings(id: CopilotId, assignment: Assignment, inherited?: HarnessSettings, config?: AgentConfig): HarnessSettings {
   if (inherited?.harness && inherited.harness !== id) throw new Error("Copilot cannot inherit another harness's settings");
+  if (inherited) validateResolvedSettings({ ...inherited, harness: id });
   const model = assignment.model ?? inherited?.model ?? config?.defaultModel;
-  if (!model || model === "session" || /[\0\r\n]/.test(model)) throw new Error("Copilot requires an explicit model; calling-session inheritance is unavailable");
-  if (assignment.effort || inherited?.effort)
-    throw new Error("Copilot effort is unsupported by this adapter");
+  if (!model || (id === "copilot" ? ["session", "auto", "fusion"].includes(model) : model === "session") || /[\0\r\n]/.test(model)) throw new Error("Copilot requires an explicit model; calling-session inheritance is unavailable");
+  if (assignment.contextWindowTokens !== undefined && assignment.contextWindowTokens !== null || inherited?.contextWindowTokens !== undefined)
+    throw new Error("Copilot numeric context overrides are unsupported");
+  if (id === "copilot-vscode" && (assignment.effort || inherited?.effort || assignment.contextTier !== undefined || inherited?.contextTier !== undefined))
+    throw new Error("VS Code effort/context tier is unsupported");
+  const sameModel = inherited?.model === model;
+  const effort = assignment.effort === null ? undefined : assignment.effort ?? (sameModel ? inherited?.effort : undefined);
+  const contextTier = assignment.contextTier === null ? undefined : assignment.contextTier ?? (sameModel ? inherited?.contextTier : undefined);
   if (config?.permissionMode) throw new Error("Copilot permissionMode is unsupported; use explicit allowedTools for CLI or editor permissions");
   if (id === "copilot-vscode" && config?.allowedTools?.length) throw new Error("VS Code tool permissions must be configured in the editor");
   const options: Record<string, unknown> = {
@@ -32,7 +38,9 @@ export function resolveCopilotSettings(id: CopilotId, assignment: Assignment, in
   if (!Array.isArray(tools) || tools.some(t => typeof t !== "string" || !t || /[\0\r\n]/.test(t))) throw new Error("Invalid allowedTools option");
   if (id === "copilot") options.allowedTools = tools;
   else if (tools.length) throw new Error("VS Code allowedTools option is unsupported");
-  return { harness: id, model, requestedModel: assignment.model ?? model, options, sources: [assignment.model ? "task.model" : inherited?.model ? "cli.default-model" : "agent.defaultModel"] };
+  const settings: HarnessSettings = { harness: id, model, ...(effort !== undefined ? { effort } : {}), ...(contextTier !== undefined ? { contextTier } : {}), requestedModel: assignment.model ?? model, options, sources: [assignment.model ? "task.model" : inherited?.model ? "cli.default-model" : "agent.defaultModel"] };
+  validateResolvedSettings(settings);
+  return settings;
 }
 export function copilotRulesFile(id: CopilotId): string {
   return fileURLToPath(new URL(`../../harnesses/${id}/planning-rules.md`, import.meta.url));

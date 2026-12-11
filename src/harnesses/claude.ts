@@ -53,6 +53,7 @@ export function resolveClaudeSettings(
   inherited?: HarnessSettings,
   config?: AgentConfig,
 ): HarnessSettings {
+  if (assignment.contextTier !== undefined || inherited?.contextTier !== undefined) throw new Error("Context tiers are supported only by Copilot CLI");
   if (inherited?.harness && inherited.harness !== "claude")
     throw new Error("Claude cannot use settings resolved for another harness");
   const explicit = !!assignment.model && assignment.model !== "session";

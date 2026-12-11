@@ -69,6 +69,7 @@ function resolveSettings(
   inherited?: HarnessSettings,
   _config?: AgentConfig,
 ): HarnessSettings {
+  if (assignment.contextTier !== undefined || inherited?.contextTier !== undefined) throw new Error("Context tiers are supported only by Copilot CLI");
   if (inherited?.harness && inherited.harness !== "codex")
     throw new Error("Codex cannot use settings resolved for another harness");
   const resolved = resolveCodexSettings(assignment, inherited as Settings | undefined);

@@ -14,7 +14,7 @@ import { linuxProvenance, processIsGone, windowsTreeIsGone } from "./platform-pr
 import { getHarness } from "./harnesses/registry.js";
 import { preparedCopilotStopIsGone, prepareCopilotStop, validateLinuxWorker, completionProblem, agentMayBeActive, refreshCopilotEvidence, recoverCopilotLauncher } from "./harnesses/lifecycle.js";
 import { safeSummary } from "./summary-service.js";
-import type { HarnessSettings } from "./harnesses/types.js";
+import { validateResolvedSettings, type CopilotContextTier, type HarnessSettings } from "./harnesses/types.js";
 import { assertStoreCodeHistory, assertStoreCodeIndex } from "./store-submission.js";
 import type { ExecutionContext } from "./execution-context.js";
 import type { StoreTaskEvidence } from "./coordination-state.js";
@@ -25,9 +25,9 @@ import {
 } from "./feature-state.js";
 
 export interface FeatureSettings {
-  implementation: { harness: string; model: string; effort?: string; contextWindowTokens?: number };
-  review: { harness: string; model: string; effort?: string; contextWindowTokens?: number };
-  repair: { harness: string; model: string; effort?: string; contextWindowTokens?: number };
+  implementation: { harness: string; model: string; effort?: string; contextWindowTokens?: number; contextTier?: CopilotContextTier };
+  review: { harness: string; model: string; effort?: string; contextWindowTokens?: number; contextTier?: CopilotContextTier };
+  repair: { harness: string; model: string; effort?: string; contextWindowTokens?: number; contextTier?: CopilotContextTier };
   maxFixRounds?: number;
 }
 const now = () => new Date().toISOString();
@@ -43,8 +43,9 @@ export function resolveFeatureApprovalSettings(options: { plan: Plan; input: { i
         (spec.effort !== undefined && !nonempty(spec.effort)) ||
         (spec.contextWindowTokens !== undefined && (!Number.isSafeInteger(spec.contextWindowTokens) || spec.contextWindowTokens <= 0)) || Object.hasOwn(spec, "reasoningEffort"))
       throw new Error(`${role} requires an explicit harness/model and optional effort`);
+    validateResolvedSettings(spec);
     const adapter = getHarness(spec.harness);
-    const settings = adapter.resolveSettings({ model: spec.model, effort: spec.effort, contextWindowTokens: spec.contextWindowTokens, dependsOn: [], parallel: false },
+    const settings = adapter.resolveSettings({ model: spec.model, effort: spec.effort, contextWindowTokens: spec.contextWindowTokens, contextTier: spec.contextTier, dependsOn: [], parallel: false },
       spec.harness.startsWith("copilot") ? spec : undefined, p.config.agents[spec.harness]);
     if (spec.harness === "codex" && !settings.effort)
       throw new Error("Resolve an explicit Codex effort before plan approval");
@@ -58,6 +59,7 @@ export function resolveFeatureApprovalSettings(options: { plan: Plan; input: { i
     if (historical && options.historical?.[t.id]) return [t.id, structuredClone(options.historical[t.id])];
     const resolved = getHarness(p.agent).resolveSettings(p.assignments[t.id], implementation, p.config.agents[p.agent]);
     const supplied = input.tasks?.[t.id];
+    if (supplied) validateResolvedSettings(supplied);
     const settings = { ...resolved, ...(implementation.options ? { options: implementation.options } : {}), ...(supplied ?? {}) };
     if (settingsIdentity(settings, p.modelPolicy) !== settingsIdentity({ ...resolved, ...(implementation.options ? { options: implementation.options } : {}) }, p.modelPolicy))
       throw new Error(`Task ${t.id} settings differ from committed plan resolution`);

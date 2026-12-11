@@ -1,3 +1,4 @@
+import { validateResolvedSettings } from "./harnesses/types.js";
 import { decodeModelPolicySnapshot } from "./model-policy.js";
 import type { ModelPolicySnapshot } from "./model-policy-types.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -196,7 +197,8 @@ export function stableDigest(options: { value: unknown }): string {
 }
 function harness(value: unknown, label: string) {
   const settings = obj(value, label);
-  keys(settings, ["harness", "model", "requestedModel", "effort", "contextWindowTokens", "options", "observedModel", "sources"], label);
+  keys(settings, ["harness", "model", "requestedModel", "effort", "contextWindowTokens", "contextTier", "options", "observedModel", "sources"], label);
+  validateResolvedSettings(value);
   if (settings.contextWindowTokens !== undefined) integer(settings.contextWindowTokens, `${label}.contextWindowTokens`, 1);
   text(settings.model, `${label}.model`);
   for (const key of ["harness", "requestedModel", "effort", "observedModel"]) if (settings[key] !== undefined) text(settings[key], `${label}.${key}`);

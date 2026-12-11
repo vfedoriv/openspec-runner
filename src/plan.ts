@@ -14,13 +14,14 @@ import { parse, stringify } from "yaml";
 import { publishExclusive } from "./platform-files.js";
 import { git, run } from "./system.js";
 import { hasHarness, harnessIds } from "./harnesses/registry.js";
-import type { AgentConfig } from "./harnesses/types.js";
+import type { AgentConfig, CopilotContextTier } from "./harnesses/types.js";
 import { containedPath, unredirectedPath } from "./platform-paths.js";
 import type { OpenSpecExecutor } from "./openspec-context.js";
 export interface Assignment {
   model?: string;
   effort?: string | null;
   contextWindowTokens?: number | null;
+  contextTier?: CopilotContextTier | null;
   taskType?: string;
   dependsOn: string[];
   parallel: boolean;
@@ -252,7 +253,7 @@ export function assignmentsFrom(
     if (Object.hasOwn(a, "reasoningEffort")) throw new Error("Unsupported effort alias; regenerate execution.yaml with effort and obtain fresh approval");
     keys(
       a,
-      ["model", "effort", "contextWindowTokens", "taskType", "dependsOn", "parallel"],
+      ["model", "effort", "contextWindowTokens", "contextTier", "taskType", "dependsOn", "parallel"],
     );
     if (a.model !== undefined && !identifier(a.model))
       throw new Error(`Invalid model: ${task.id}`);
@@ -260,6 +261,7 @@ export function assignmentsFrom(
     if (effort !== undefined && effort !== null && !identifier(effort))
       throw new Error(`Invalid effort: ${task.id}`);
     if (a.taskType !== undefined && !identifier(a.taskType)) throw new Error(`Invalid taskType: ${task.id}`);
+    if (a.contextTier !== undefined && a.contextTier !== null && !["default", "long_context"].includes(a.contextTier)) throw new Error(`Invalid contextTier: ${task.id}`);
     if (a.contextWindowTokens !== undefined && a.contextWindowTokens !== null && (!Number.isSafeInteger(a.contextWindowTokens) || a.contextWindowTokens <= 0)) throw new Error(`Invalid contextWindowTokens: ${task.id}`);
     if (a.parallel !== undefined && typeof a.parallel !== "boolean")
       throw new Error(`Invalid parallel permission: ${task.id}`);
@@ -276,6 +278,7 @@ export function assignmentsFrom(
       ...(a.model !== undefined ? { model: a.model } : {}),
       ...(effort !== undefined ? { effort } : {}),
       ...(a.taskType !== undefined ? { taskType: a.taskType } : {}),
+      ...(a.contextTier !== undefined ? { contextTier: a.contextTier } : {}),
       ...(a.contextWindowTokens !== undefined ? { contextWindowTokens: a.contextWindowTokens } : {}),
       dependsOn: deps,
       parallel: a.parallel === true,

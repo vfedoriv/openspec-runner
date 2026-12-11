@@ -205,7 +205,9 @@ export function decodeState(raw: unknown): State {
     if (!Object.hasOwn(attempt, "modelPolicy")) throw new Error("Unsupported attempt snapshot; regenerate and obtain fresh approval");
     if (attempt.modelPolicy !== null) decodeModelPolicySnapshot(attempt.modelPolicy);
     if (attempt.taskType !== undefined && (typeof attempt.taskType !== "string" || !attempt.taskType.trim())) throw new Error("Invalid attempt taskType");
-    validateResolvedSettings(attempt.settings);
+    if (attempt.settings?.harness !== undefined && (attempt.agent ?? attempt.harness) !== undefined && attempt.settings.harness !== (attempt.agent ?? attempt.harness))
+      throw new Error(`Attempt settings have conflicting harness identity: ${attempt.id}`);
+    validateResolvedSettings({ ...attempt.settings, harness: attempt.settings?.harness ?? attempt.agent ?? attempt.harness ?? "codex" });
     validateLinuxWorker(attempt.worker);
     return {
       ...attempt,
