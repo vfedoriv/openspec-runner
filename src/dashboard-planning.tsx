@@ -294,7 +294,7 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
         const historical = readonly ? feature?.state?.approval?.tasks[task.task.id] ?? task.attempts.at(-1)?.settings : undefined;
         const savedDecision = pinned ? recommendations?.tasks?.find((row: any) => row.task === task.task.id) : undefined;
         if (savedDecision) { inspect([`Task ${task.task.id} · retained assignment snapshot`, ...decisionLines(savedDecision)]); return; }
-        const resolved = historical || pinned ? { choice: historical, fieldSources: { model: pinned ? "assignment-snapshot" : "feature-approval", effort: pinned ? "assignment-snapshot" : "feature-approval", contextWindowTokens: pinned ? "assignment-snapshot" : "feature-approval" } }
+        const resolved = historical || pinned ? { choice: historical, fieldSources: { contextTier: "harness-default", model: pinned ? "assignment-snapshot" : "feature-approval", effort: pinned ? "assignment-snapshot" : "feature-approval", contextWindowTokens: pinned ? "assignment-snapshot" : "feature-approval" } }
           : resolvePlanningTaskChoice({ harness: taskHarness, assignment, implementation: roleDraft.implementation, implementationSource, defaultModel: assignmentContext?.defaults?.[taskHarness] });
         const choice = resolved.choice;
         const key = planningDecisionKey(scope.selection, taskHarness, JSON.stringify(futurePolicy), { feature: task.featureId, source: selectedRoleSource, implementation: roleDraft.implementation, assignment }, task.task.id);

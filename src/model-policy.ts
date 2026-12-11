@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { parseDocument, visit } from "yaml";
-import type { HarnessModelPolicy, ModelPolicy, ModelPolicySnapshot, ModelPolicyRole, ModelPolicyRule, ModelChoice, PolicyFieldSources, PolicyEvaluationInput, PolicyDecision, PolicyDiagnostic, PolicyVerification } from "./model-policy-types.js";
+import type { PolicyHarness, HarnessModelPolicy, ModelPolicy, ModelPolicySnapshot, ModelPolicyRole, ModelPolicyRule, ModelChoice, PolicyFieldSources, PolicyEvaluationInput, PolicyDecision, PolicyDiagnostic, PolicyVerification } from "./model-policy-types.js";
 export type * from "./model-policy-types.js";
 const roles = ["implementation", "review", "repair", "planning"];
 function object(value: unknown, keys: string[], at: string): Record<string, any> {
@@ -23,7 +23,9 @@ function integer(value: unknown, at: string): number { if (typeof value !== "num
 function unique<T>(rows: T[], key: (v:T) => string, at: string): T[] { if (new Set(rows.map(key)).size !== rows.length) throw new Error(`Duplicate ${at}`); return rows; }
 function optionalText(row: Record<string, any>, key: string) { return row[key] === undefined ? {} : { [key]: text(row[key], key) }; }
 function optionalInteger(row: Record<string, any>, key: string) { return row[key] === undefined ? {} : { [key]: integer(row[key], key) }; }
-function harness(value: unknown): HarnessModelPolicy {
+const copilotEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const contextTiers = ["default", "long_context"];
+function harness(value: unknown, name: PolicyHarness): HarnessModelPolicy {
   const row = object(value, ["access", "models", "profiles", "taskTypes", "defaults", "rules"], "harness policy");
   const access = object((row.access === undefined ? {} : row.access), ["mode", "allow", "deny"], "access");
   const mode = access.mode === undefined ? "open" : access.mode;
@@ -36,9 +38,11 @@ function harness(value: unknown): HarnessModelPolicy {
     return { selector: text(m.selector, "selector"), ...optionalText(m, "label"), ...optionalInteger(m, "declaredContextWindowTokens"), ...(m.allowedEfforts === undefined ? {} : { allowedEfforts: strings(m.allowedEfforts, "allowedEfforts") }), allowDefaultEffort: m.allowDefaultEffort ?? true };
   }), m => m.selector, "model selector");
   const profiles = unique(list((row.profiles === undefined ? [] : row.profiles), "profiles").map(value => {
-    const p = object(value, ["id", "label", "model", "effort", "contextWindowTokens"], "profile");
-    return { id: id(p.id, "profile ID"), model: text(p.model, "profile model"), ...optionalText(p, "label"), ...optionalText(p, "effort"), ...optionalInteger(p, "contextWindowTokens") };
-  }), p => p.id, "profile ID");
+    const p = object(value, ["id", "label", "model", "effort", "contextWindowTokens", "contextTier"], "profile");
+    if (p.contextTier !== undefined && (name !== "copilot" || !contextTiers.includes(p.contextTier))) throw new Error("Invalid profile contextTier");
+    if (name === "copilot" && (p.contextWindowTokens !== undefined || ["auto", "fusion", "session"].includes(p.model) || p.effort !== undefined && !copilotEfforts.includes(p.effort))) throw new Error("Invalid Copilot profile tuple");
+    return { ...optionalText(p, "contextTier"), id: id(p.id, "profile ID"), model: text(p.model, "profile model"), ...optionalText(p, "label"), ...optionalText(p, "effort"), ...optionalInteger(p, "contextWindowTokens") };
+  }), p => p.id, "profile ID") as HarnessModelPolicy["profiles"];
   const taskTypes = unique(list((row.taskTypes === undefined ? [] : row.taskTypes), "taskTypes").map(value => { const t = object(value, ["id", "label"], "task type"); return { id: id(t.id, "task type ID"), ...optionalText(t, "label") }; }), t => t.id, "task type ID");
   const reference = (value: unknown) => { const name = text(value, "profile reference"); if (!profiles.some(p => p.id === name)) throw new Error(`Unknown profile reference: ${name}`); return name; };
   const defaults: Partial<Record<ModelPolicyRole, string>> = {};
@@ -58,7 +62,7 @@ export function validateModelPolicy(value: unknown): ModelPolicy {
   const row = object(value, ["version", "harnesses"], "model policy");
   if (row.version !== 1) throw new Error("Model policy requires version 1; regenerate unsupported policy");
   const harnesses: ModelPolicy["harnesses"] = {};
-  for (const [name, policy] of Object.entries(object((row.harnesses === undefined ? {} : row.harnesses), ["codex", "claude"], "harnesses"))) harnesses[name as "codex" | "claude"] = harness(policy);
+  for (const [name, policy] of Object.entries(object((row.harnesses === undefined ? {} : row.harnesses), ["codex", "claude", "copilot"], "harnesses"))) harnesses[name as PolicyHarness] = harness(policy, name as PolicyHarness);
   return { version: 1, harnesses };
 }
 export function parseModelPolicy(text: string): ModelPolicy {
@@ -80,16 +84,16 @@ export function decodeModelPolicySnapshot(value: unknown): ModelPolicySnapshot {
 }
 
 /** Materializes a complete tuple, never inheriting omitted profile fields. */
-export function materializeProfile(policy: ModelPolicy, harness: "codex" | "claude", profileId: string): ModelChoice {
+export function materializeProfile(policy: ModelPolicy, harness: PolicyHarness, profileId: string): ModelChoice {
   const profile = policy.harnesses[harness]?.profiles.find(p => p.id === profileId);
   if (!profile) throw new Error(`Unknown profile: ${harness}/${profileId}`);
-  return { model: profile.model, ...(profile.effort === undefined ? {} : { effort: profile.effort }), ...(profile.contextWindowTokens === undefined ? {} : { contextWindowTokens: profile.contextWindowTokens }) };
+  return { ...(profile.contextTier === undefined ? {} : { contextTier: profile.contextTier }), model: profile.model, ...(profile.effort === undefined ? {} : { effort: profile.effort }), ...(profile.contextWindowTokens === undefined ? {} : { contextWindowTokens: profile.contextWindowTokens }) };
 }
 function choiceSources(choice: ModelChoice | undefined, source: string): PolicyFieldSources {
-  return { model: choice ? source : "unresolved", effort: choice?.effort === undefined ? "harness-default" : source, contextWindowTokens: choice?.contextWindowTokens === undefined ? "harness-default" : source };
+  return { contextTier: choice?.contextTier === undefined ? "harness-default" : source, model: choice ? source : "unresolved", effort: choice?.effort === undefined ? "harness-default" : source, contextWindowTokens: choice?.contextWindowTokens === undefined ? "harness-default" : source };
 }
 function sameChoice(a: ModelChoice, b: ModelChoice): boolean {
-  return a.model === b.model && a.effort === b.effort && a.contextWindowTokens === b.contextWindowTokens;
+  return a.model === b.model && a.effort === b.effort && a.contextWindowTokens === b.contextWindowTokens && a.contextTier === b.contextTier;
 }
 /** Pure policy evaluation. Discovery is supplied by adapters; no discovery or mutation occurs here. */
 export function evaluateModelPolicy(input: PolicyEvaluationInput): PolicyDecision {
@@ -121,6 +125,11 @@ export function evaluateModelPolicy(input: PolicyEvaluationInput): PolicyDecisio
     const issues: PolicyDiagnostic[] = [];
     const issue = (code: PolicyDiagnostic["code"], message: string, field: keyof ModelChoice) => issues.push({ code, message, field });
     if (typeof choice.model !== "string" || !choice.model.trim() || (choice.effort !== undefined && (typeof choice.effort !== "string" || !choice.effort.trim())) || (choice.contextWindowTokens !== undefined && (!Number.isSafeInteger(choice.contextWindowTokens) || choice.contextWindowTokens <= 0))) issue("invalid-choice", "Model, effort and context must form a valid complete tuple.", "model");
+    if (!["codex", "claude", "copilot"].includes(input.harness)) issue("invalid-choice", "Harness is outside model policy controls.", "model");
+    if (input.harness === "copilot" && (["auto", "fusion", "session"].includes(choice.model) || choice.effort !== undefined && !copilotEfforts.includes(choice.effort))) issue("invalid-choice", "Copilot requires an explicit selector and known effort vocabulary.", "model");
+    if (choice.contextTier !== undefined && (input.harness !== "copilot" || !contextTiers.includes(choice.contextTier))) issue("invalid-choice", "Invalid context tier for this harness.", "contextTier");
+    if (input.harness === "copilot" && choice.contextWindowTokens !== undefined) issue("unsupported-context-override", "Copilot does not support numeric context overrides.", "contextWindowTokens");
+    if (choice.contextTier !== undefined && choice.contextWindowTokens !== undefined) issue("invalid-choice", "Numeric context and context tier cannot be combined.", "contextTier");
     if (policy?.access.deny.includes(choice.model)) issue("model-denied", `Selector is denied: ${choice.model}`, "model");
     if (policy?.access.mode === "allowlist" && !policy.access.allow.includes(choice.model)) issue("model-not-allowed", `Selector is absent from the allowlist: ${choice.model}`, "model");
     const configured = policy?.models.find(m => m.selector === choice.model);
@@ -135,9 +144,14 @@ export function evaluateModelPolicy(input: PolicyEvaluationInput): PolicyDecisio
       const caps = [configured?.declaredContextWindowTokens, discovered?.maxContextWindowTokens].filter((n): n is number => n !== undefined);
       if (caps.some(cap => choice.contextWindowTokens! > cap)) issue("context-exceeds-capacity", "Requested context exceeds declared or discovered capacity.", "contextWindowTokens");
     }
+    if (choice.contextTier !== undefined) {
+      if (usable && snapshot.contextTierOverrideSupported === false) issue("unsupported-context-override", "This adapter/deployment does not support context tier overrides.", "contextTier");
+      if (discovered?.contextTiers !== undefined && !discovered.contextTiers.includes(choice.contextTier)) issue("unsupported-context-override", "Provider does not support the requested context tier.", "contextTier");
+    }
     const unsupported = issues.some(d => d.code.startsWith("unsupported-"));
     const verified = discovered !== undefined
       && (choice.effort === undefined ? discovered.allowDefaultEffort === true : discovered.allowedEfforts?.includes(choice.effort) === true)
+      && (choice.contextTier === undefined || (snapshot?.contextTierOverrideSupported === true && discovered.contextTiers?.includes(choice.contextTier) === true))
       && (choice.contextWindowTokens === undefined || (snapshot?.contextOverrideSupported === true && discovered.maxContextWindowTokens !== undefined));
     return { diagnostics: issues, verification: unsupported ? "unsupported" : verified ? "verified" : "unverified" };
   };

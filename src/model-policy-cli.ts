@@ -118,6 +118,7 @@ function decisions(context: ReturnType<typeof inspection>) {
     const decision = evaluate("implementation", "task", choice, assignment.taskType);
     if (resolved) decision.fieldSources = resolved.fieldSources;
     else if (choice) decision.fieldSources = {
+      contextTier: "harness-default",
       model: requestedSource,
       effort: choice.effort === undefined ? "harness-default" : context.assignment ? "assignment-snapshot" : assignment.effort != null ? "task-setting" : saved && saved.model !== "session" ? scope.source.kind : "project-default",
       contextWindowTokens: choice.contextWindowTokens === undefined ? "harness-default" : context.assignment ? "assignment-snapshot" : assignment.contextWindowTokens != null ? "task-setting" : saved && saved.model !== "session" ? scope.source.kind : "project-default",

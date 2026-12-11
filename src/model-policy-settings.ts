@@ -5,7 +5,7 @@ import type { PlanningProjectSelection, SettingsDocument, SettingsPatch, Setting
 
 const fields: Record<string, string[]> = {
   access: ["mode", "allow", "deny"], models: ["selector", "label", "declaredContextWindowTokens", "allowedEfforts", "allowDefaultEffort"],
-  profiles: ["id", "label", "model", "effort", "contextWindowTokens"], taskTypes: ["id", "label"],
+  profiles: ["id", "label", "model", "effort", "contextWindowTokens", "contextTier"], taskTypes: ["id", "label"],
   rules: ["id", "role", "taskType", "allowedProfiles", "recommendedProfile", "reason"], defaults: ["implementation", "review", "repair", "planning"],
 };
 
@@ -22,7 +22,7 @@ export function modelPolicySettingsPatch(bytes: Buffer | null, patch: SettingsPa
   for (const edit of patch.changes) {
     if (!edit || Object.getPrototypeOf(edit) !== Object.prototype || Object.keys(edit).some(key => !["path", "value", "remove"].includes(key)) || !Array.isArray(edit.path) || edit.path.some(key => typeof key !== "string" || !key || ["__proto__", "prototype", "constructor"].includes(key)) || Object.hasOwn(edit, "value") === Object.hasOwn(edit, "remove") || Object.hasOwn(edit, "remove") && edit.remove !== true || Object.hasOwn(edit, "value") && edit.value === undefined) throw new Error("Invalid model policy edit");
     const p = edit.path, collection = p[2];
-    if (p[0] !== "harnesses" || !["codex", "claude"].includes(p[1]) || !(p.length === 2 || p.length === 3 && Object.hasOwn(fields, collection) || p.length === 4 && Object.hasOwn(fields, collection) && (["access", "defaults"].includes(collection) ? fields[collection].includes(p[3]) : true) || p.length === 5 && ["models", "profiles", "taskTypes", "rules"].includes(collection) && fields[collection].includes(p[4]))) throw new Error(`Unsupported model policy path: ${p.join(".")}`);
+    if (p[0] !== "harnesses" || !["codex", "claude", "copilot"].includes(p[1]) || !(p.length === 2 || p.length === 3 && Object.hasOwn(fields, collection) || p.length === 4 && Object.hasOwn(fields, collection) && (["access", "defaults"].includes(collection) ? fields[collection].includes(p[3]) : true) || p.length === 5 && ["models", "profiles", "taskTypes", "rules"].includes(collection) && fields[collection].includes(p[4]))) throw new Error(`Unsupported model policy path: ${p.join(".")}`);
     if (paths.some(other => other.every((part, i) => p[i] === part) || p.every((part, i) => other[i] === part))) throw new Error("Duplicate or overlapping policy paths");
     paths.push(p);
     let nodePath: (string | number)[] = [...p];
@@ -74,7 +74,7 @@ export function editModelPolicySettings(input: { selection: PlanningProjectSelec
   const result = publishPlanningSettings(target, input.patch, bytes => {
     const parsed = modelPolicySettingsPatch(bytes, input.patch);
     diagnostics = [];
-    for (const harness of ["codex", "claude"] as const) for (const profile of parsed.effective.harnesses[harness]?.profiles ?? []) {
+    for (const harness of ["codex", "claude", "copilot"] as const) for (const profile of parsed.effective.harnesses[harness]?.profiles ?? []) {
       const scope = parsed.effective.harnesses[harness]!;
       const policy = { ...parsed.effective, harnesses: { ...parsed.effective.harnesses, [harness]: { ...scope, defaults: {}, rules: [] } } };
       const decision = evaluateModelPolicy({ subject: "planning", role: "planning", harness, policy, choice: profile });

@@ -15,11 +15,11 @@ export function resolvePlanningTaskChoice(input: {
   const saved = implementation && (implementation.harness ?? harness) === harness && implementation.model && implementation.model !== "session" ? { ...implementation, harness } : undefined;
   const inherited = saved ?? (defaultModel && defaultModel !== "session" ? { harness, model: defaultModel } : undefined);
   const explicitModel = assignment.model && assignment.model !== "session";
-  if (!explicitModel && !inherited) return { requestedSource: "unresolved", fieldSources: { model: "unresolved", effort: "unresolved", contextWindowTokens: "unresolved" } };
+  if (!explicitModel && !inherited) return { requestedSource: "unresolved", fieldSources: { contextTier: "unresolved", model: "unresolved", effort: "unresolved", contextWindowTokens: "unresolved" } };
   const choice = getHarness(harness).resolveSettings(assignment, inherited, defaultModel ? { defaultModel } : undefined);
   const inheritedSource = saved ? implementationSource : "project-default";
   const requestedSource = explicitModel ? "task-setting" : inheritedSource;
   const fieldSource = (field: "effort" | "contextWindowTokens") => choice[field] === undefined ? "harness-default"
     : assignment[field] != null ? "task-setting" : inheritedSource;
-  return { choice, requestedSource, fieldSources: { model: requestedSource, effort: fieldSource("effort"), contextWindowTokens: fieldSource("contextWindowTokens") } };
+  return { choice, requestedSource, fieldSources: { contextTier: "harness-default", model: requestedSource, effort: fieldSource("effort"), contextWindowTokens: fieldSource("contextWindowTokens") } };
 }
