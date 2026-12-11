@@ -18,14 +18,14 @@ export function assertSettingsPolicy(input: PolicySubject, capabilities?: ModelC
   validateResolvedSettings(input.settings);
   if (input.modelPolicy !== null && input.modelPolicy !== undefined) decodeModelPolicySnapshot(input.modelPolicy);
   const harness = input.settings.harness ?? "codex";
-  if (harness !== "codex" && harness !== "claude") return;
+  if (harness !== "codex" && harness !== "claude" && harness !== "copilot") return;
   assertPolicyDecision(evaluateModelPolicy({ harness, subject: input.subject, role: input.role,
     taskType: input.taskType, choice: input.settings, policy: input.modelPolicy?.policy, capabilities }));
 }
 
 /** Artifact checks can expose unresolved session choices without calling a provider. */
 export function evaluatePlanPolicy(plan: Plan, options: { inherited?: HarnessSettings; satisfied?: (task: string) => boolean } = {}) {
-  if (plan.agent !== "codex" && plan.agent !== "claude") return [];
+  if (plan.agent !== "codex" && plan.agent !== "claude" && plan.agent !== "copilot") return [];
   const harness = plan.agent, adapter = getHarness(harness), config = plan.config.agents[harness];
   return plan.tasks.filter(task => !task.completed && !options.satisfied?.(task.id)).map(task => {
     const assignment = plan.assignments[task.id];
@@ -48,7 +48,7 @@ export function assertObservedModelPolicy(input: { agent?: string; settings: Har
     throw new Error(`Known observed model violates policy: ${input.modelPolicyViolation.code}: ${input.modelPolicyViolation.observedModel}; retain evidence and resources`);
   const harness = input.agent ?? input.settings.harness ?? "codex";
   const observed = input.settings.observedModel;
-  if (!observed || (harness !== "codex" && harness !== "claude")) return;
+  if (!observed || (harness !== "codex" && harness !== "claude" && harness !== "copilot")) return;
   const access = input.modelPolicy?.policy.harnesses[harness]?.access;
   if (!access) return;
   if (access.deny.includes(observed)) throw new Error(`Known observed model violates policy: model-denied: ${observed}; retain evidence and resources`);
@@ -60,7 +60,7 @@ export function createPolicyPreflight() {
   return async (input: PolicySubject, cwd: string): Promise<HarnessCapabilities | undefined> => {
     assertSettingsPolicy(input);
     const adapter = getHarness(input.settings.harness ?? "codex");
-    if (adapter.id !== "codex" && adapter.id !== "claude") return;
+    if (adapter.id !== "codex" && adapter.id !== "claude" && adapter.id !== "copilot") return;
     const key = JSON.stringify([adapter.id, cwd]);
     if (!probes.has(key)) probes.set(key, (async () => {
       const capabilities = await adapter.capabilities(cwd, input.settings);
@@ -75,9 +75,11 @@ export function createPolicyPreflight() {
       status: catalog.status === "unavailable" ? "unavailable" : "available",
       exhaustive: catalog.exhaustive,
       contextOverrideSupported: capabilities.contextWindow?.status === "supported",
+      contextTierOverrideSupported: capabilities.contextTier?.status === "supported" || capabilities.contextTier?.status === "conditional",
       models: catalog.entries.filter(entry => entry.provenance.includes("discovered")).map(entry => ({
         selector: entry.selector,
-        ...(entry.efforts !== undefined ? { allowedEfforts: entry.efforts } : {}),
+        ...(entry.effortSupport === "unsupported" ? { allowedEfforts: [] } : entry.efforts !== undefined ? { allowedEfforts: entry.efforts } : {}),
+        ...(entry.contextTiers !== undefined ? { contextTiers: entry.contextTiers } : {}),
         ...(entry.discoveredContextWindowTokens !== undefined ? { maxContextWindowTokens: entry.discoveredContextWindowTokens } : {}),
       })),
     };

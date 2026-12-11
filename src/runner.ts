@@ -1,3 +1,4 @@
+import { copilotDeploymentCapabilities } from "./harnesses/copilot.js";
 import { validateResolvedSettings } from "./harnesses/types.js";
 import { assertSettingsPolicy, assertObservedModelPolicy, createPolicyPreflight } from "./model-policy-enforcement.js";
 import { decodeModelPolicySnapshot } from "./model-policy.js";
@@ -919,6 +920,12 @@ export class Runner {
     if (!a.session) return this.workerCommand(change, a);
     if (a.agent === "claude" && !a.identityConfirmed) return undefined;
     const harness = getHarness(a.agent ?? "codex");
+    if (harness.id === "copilot") {
+      const capabilities = copilotDeploymentCapabilities(a.path);
+      if (!capabilities.supported || !capabilities.features.exactResume)
+        throw new Error("Copilot CLI cannot safely reapply the saved session settings: exact resume is unavailable");
+      harness.validateModelSettings?.(a.settings, capabilities);
+    }
     const store = this.execution ? this.invocationScope(change) : undefined;
     let invocation = harness.resumeInvocation(
       a.settings,

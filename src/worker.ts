@@ -114,7 +114,7 @@ export async function superviseWorker(
                 current.observedSession = event.sessionId;
                 if (typeof event.raw.model === "string") {
                   current.settings.observedModel = event.raw.model;
-                  const access = (harness.id === "codex" || harness.id === "claude") ? a.modelPolicy?.policy.harnesses[harness.id]?.access : undefined;
+                  const access = (harness.id === "codex" || harness.id === "claude" || harness.id === "copilot") ? a.modelPolicy?.policy.harnesses[harness.id]?.access : undefined;
                   if (!current.modelPolicyViolation && access?.deny.includes(event.raw.model)) current.modelPolicyViolation = {
                     code: "model-denied", observedModel: event.raw.model, harness: harness.id, policyDigest: a.modelPolicy?.digest ?? null,
                   };
