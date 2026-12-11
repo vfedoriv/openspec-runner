@@ -1853,3 +1853,71 @@ mappings, guidance and task/role tuples before separate approval. The
 [model policy guide](docs/model-policy-guide.md) documents CLI scopes, capability
 limits, checked examples and current-v2 regeneration/reapproval requirements.
 Existing attempts/imports retain approved pins after policy edits.
+
+Copilot CLI policy controls apply to `copilot`; `copilot-vscode` remains outside
+these controls. Inspect the selected scope before materializing reviewed choices:
+
+```sh
+openspec-runner model-policy --json
+openspec-runner planning-rules --agent copilot --json
+openspec-runner models --agent copilot --catalog --json
+openspec-runner recommend-models CHANGE --json
+openspec-runner model-policy --change CHANGE --check --json
+```
+
+For example, this policy document uses a placeholder selector; replace
+`MODEL_EXPLICIT` with an exact model available to your authenticated CLI before
+saving it through the existing policy preview/save flow:
+
+```json
+{
+  "version": 1,
+  "harnesses": {
+    "copilot": {
+      "access": { "mode": "allowlist", "allow": ["MODEL_EXPLICIT"], "deny": [] },
+      "models": [{ "selector": "MODEL_EXPLICIT", "declaredContextWindowTokens": 200000, "allowedEfforts": ["high"] }],
+      "profiles": [
+        { "id": "careful", "model": "MODEL_EXPLICIT", "effort": "high", "contextTier": "long_context" },
+        { "id": "plain", "model": "MODEL_EXPLICIT" },
+        { "id": "explicit-default", "model": "MODEL_EXPLICIT", "contextTier": "default" }
+      ],
+      "defaults": { "implementation": "careful", "review": "careful", "repair": "careful" }
+    }
+  }
+}
+```
+
+A concrete explicit model is required: exact `auto`, `fusion`, and `session`
+choices are rejected. Selectors remain case-sensitive and are never translated
+between CLI and editor. Provider availability depends on plan and account. User
+screenshots show Free offering only Fusion with "--model will be overridden"; other
+explicit models appear on non-Free plans subject to account availability. This
+feature does not configure routing profiles, Fusion tiers or provider controls,
+and never saves global provider configuration.
+
+Copilot uses `effort` and `contextTier`, passing them as `--reasoning-effort` and
+`--context`. Effort is model-dependent; the CLI vocabulary is not proof every
+model accepts every value. Tiers are `default` and `long_context`. Explicit
+`contextTier: "default"` sends `--context default`; omission sends no context flag
+and has a distinct settings identity. Numeric `contextWindowTokens` is forbidden
+for Copilot. Declared and discovered context capacities are metadata, kept
+separate from tiers, with no numeric-to-tier conversion.
+
+Profiles and role inputs are complete tuples: omitted effort/tier means harness
+default, and null is invalid. Applying a profile to a task writes null for omitted
+Copilot dimensions so role settings do not reappear. Task omission inherits only
+from the same model and harness; task null intentionally selects harness default.
+A task settings patch with `value: null` selects that default; `remove: true`
+restores inheritance. Changing model/harness clears dependent dimensions unless
+a complete compatible replacement accompanies the change. Saving never approves
+or launches work.
+
+Offline configured and saved selectors remain inspectable; missing capability
+metadata means unknown, while explicit fresh incompatibility blocks a choice.
+Initial launch and exact resume carry the approved parent tuple. Coverage is
+limited to runner-requested parent settings: effective model/effort/tier
+observations are unavailable, internal routing and subagents are outside coverage,
+and no routing-disable control has been demonstrated. Successful launch or hook
+ownership does not prove effective application. See the
+[capability evidence](docs/verification/2026-12-11-copilot-model-policy-capabilities.md)
+for prompt-free evidence and the untested authenticated live/resume boundary.

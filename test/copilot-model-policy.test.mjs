@@ -121,3 +121,21 @@ test("Copilot catalog preserves offline selectors and only verified metadata fie
     adapter.models = original;
   }
 });
+
+test("README Copilot example parses tiers and distinguishes omission from explicit default", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
+  const example = [...readme.matchAll(/```json\r?\n([\s\S]*?)```/g)]
+    .map(match => { try { return JSON.parse(match[1]); } catch { return undefined; } })
+    .find(value => value?.harnesses?.copilot?.profiles?.some(profile => profile.id === "careful"));
+  assert.ok(example, "README includes the Copilot policy example");
+  const policy = parseModelPolicy(JSON.stringify(example));
+  assert.equal(materializeProfile(policy, "copilot", "careful").contextTier, "long_context");
+  assert.equal(Object.hasOwn(materializeProfile(policy, "copilot", "plain"), "contextTier"), false);
+  assert.equal(materializeProfile(policy, "copilot", "explicit-default").contextTier, "default");
+  const invalid = structuredClone(example);
+  invalid.harnesses.copilot.profiles[0].contextWindowTokens = 200000;
+  assert.throws(() => parseModelPolicy(JSON.stringify(invalid)), /Invalid Copilot profile tuple/);
+  delete invalid.harnesses.copilot.profiles[0].contextTier;
+  assert.throws(() => parseModelPolicy(JSON.stringify(invalid)), /Invalid Copilot profile tuple/);
+});
