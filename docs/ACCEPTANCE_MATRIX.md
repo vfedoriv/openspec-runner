@@ -9,6 +9,23 @@ unknown or incomplete observation is BLOCKED and cannot satisfy acceptance.
 Reviewed deterministic driver focus passes28/28, including exact-identity cleanup,
 late-fork forced-deadline regression and unrelated sentinel survival.
 
+## Native OpenSpec compatibility — 2026-12-12
+
+Windows 10.0.26300, Node v24.21.0, pnpm 11.7.0; exact local OpenSpec
+2.1.1 / 2.3.0 / 2.4.0, private state, Git/manual fixtures and no real provider actions.
+See the [verification record](verification/2026-12-12-openspec-compatibility.md)
+and [compact native receipts](verification/2026-12-12-openspec-compatibility-native.json).
+
+| Scenario | Scope | Gate |
+|---|---|---|
+| Store setup/default/register/unregister confirmations and stale-token rejection | 6 confirmations + 6 stale rejections per release; 18 + 18 total | PASS |
+| Native Store smoke | 8 scenarios per release; 24/24 total | PASS |
+| Unsupported declarations before launch allocation | 3/3; preset on 2.1.1, lifecycle on 2.3.0/2.4.0 | PASS |
+| Native ready + lifecycleError instruction decoding | 2/2 on 2.3.0/2.4.0; distinct from earlier launch guards | PASS |
+| Final repository pnpm test | Pending controller final verification and baseline interruption/known-failure disposition | PENDING |
+
+Linux/macOS and wider provider lifecycle behavior are unverified by these rows.
+Exploratory driver/fixture failures are distinguished in the linked record.
 ## Native Windows host follow-up — 2026-11-25
 
 Unrestricted host shell; Node 24.21.0, Worktrunk 0.82.0, Orca 1.4.274.
