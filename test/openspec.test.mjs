@@ -62,11 +62,11 @@ test(
     );
     writeFileSync(
       join(dir, "execution.yaml"),
-      'version: 1\ntasks:\n  "1.1": {}\n',
+      'version: 2\ntasks:\n  "1.1": {}\n',
     );
     writeFileSync(
       join(root, "openspec/runner.yaml"),
-      "version: 1\nworktrees: git\nterminal: manual\n",
+      "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\nworktrees: git\nterminal: manual\n",
     );
     assert.equal(
       readiness(root, "runner-acceptance").instructions.state,
@@ -75,6 +75,30 @@ test(
     os("validate", "runner-acceptance", "--strict", "--json");
     git("add", ".");
     git("commit", "-m", "plan");
+    const fakeBin = mkdtempSync(join(tmpdir(), "openspec reviewer "));
+    const previousPath = process.env.PATH;
+    t.after(() => { process.env.PATH = previousPath; rmSync(fakeBin, { recursive: true, force: true }); });
+    const codex = join(fakeBin, "codex");
+    writeFileSync(codex, `#!/usr/bin/env node
+${codexDiagnostics}
+if (process.argv.includes('--version')) { console.log('fixture'); process.exit(0); }
+if (process.argv.includes('--help')) { console.log('--add-dir --model --cd'); process.exit(0); }
+if (process.argv[2] === 'app-server') {
+  require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+    const message = JSON.parse(line);
+    if (message.id) console.log(JSON.stringify({ id: message.id, error: { message: 'Fixture catalog unavailable' } }));
+  });
+} else
+(async () => {
+  const { Feature } = await import(${JSON.stringify(new URL("../dist/feature.js", import.meta.url).href)});
+  const f = new Feature(), change = 'runner-acceptance', j = f.read(change).jobs.at(-1);
+  f.begin(change, j.id, 'acceptance-review');
+  f.report(change, j.id, { attempt: j.id, session: 'acceptance-review', outcome: 'completed',
+    head: j.base, fingerprint: j.fingerprint, summary: 'Acceptance review', findings: [], verification: ['Read acceptance output'] });
+})().catch(e => { console.error(e); process.exitCode = 1; });
+`);
+    chmodSync(codex, 0o755);
+    process.env.PATH = fakeBin + (process.platform === "win32" ? ";" : ":") + previousPath;
     const r = new Runner(root),
       a = (await r.launch("runner-acceptance", ["1.1"], {
         model: "test-model",
@@ -113,23 +137,6 @@ test(
     const role = { harness: "codex", model: "test-model", effort: "high" };
     const settings = { implementation: role, review: role, repair: role };
     (await feature.approve("runner-acceptance", settings, feature.planPreview("runner-acceptance", settings).token));
-    const fakeBin = mkdtempSync(join(tmpdir(), "openspec reviewer "));
-    const previousPath = process.env.PATH;
-    t.after(() => { process.env.PATH = previousPath; rmSync(fakeBin, { recursive: true, force: true }); });
-    const codex = join(fakeBin, "codex");
-    writeFileSync(codex, `#!/usr/bin/env node
-${codexDiagnostics}
-if (process.argv.includes('--help')) { console.log('--add-dir --model --cd'); process.exit(0); }
-(async () => {
-  const { Feature } = await import(${JSON.stringify(new URL("../dist/feature.js", import.meta.url).href)});
-  const f = new Feature(), change = 'runner-acceptance', j = f.read(change).jobs.at(-1);
-  f.begin(change, j.id, 'acceptance-review');
-  f.report(change, j.id, { attempt: j.id, session: 'acceptance-review', outcome: 'completed',
-    head: j.base, fingerprint: j.fingerprint, summary: 'Acceptance review', findings: [], verification: ['Read acceptance output'] });
-})().catch(e => { console.error(e); process.exitCode = 1; });
-`);
-    chmodSync(codex, 0o755);
-    process.env.PATH = fakeBin + (process.platform === "win32" ? ";" : ":") + previousPath;
     const review = (await feature.launch("runner-acceptance", "review"));
     assert.equal((await feature.worker("runner-acceptance", review.id)).exitCode, 0);
     feature.approveFinal("runner-acceptance", feature.finalPreview("runner-acceptance").token);

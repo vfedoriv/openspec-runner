@@ -172,7 +172,10 @@ async function lifecycle(t, mode) {
   for (const name of ["yaml", "ink", "react", "string-width"]) symlinkSync(fileURLToPath(new URL(`../node_modules/${name}`, import.meta.url)), join(root, "node_modules", name));
   const ready = join(root, "ready"), stopped = join(root, "stopped"), release = join(root, "release");
   const executable = join(root, "copilot");
-  writeFileSync(executable, `#!${process.execPath}\nimport {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(ready)}, JSON.stringify({pid:process.pid,probe:process.ppid})); setInterval(()=>{},1000);`, { mode: 0o755 });
+  writeFileSync(executable, `#!${process.execPath}\nimport {writeFileSync} from 'node:fs';
+if (process.argv.includes('--version')) { console.log('fixture'); process.exit(0); }
+if (process.argv.includes('--help')) { console.log('--model --trust-folder --prompt --add-dir --allow-tool'); process.exit(0); }
+writeFileSync(${JSON.stringify(ready)}, JSON.stringify({pid:process.pid,probe:process.ppid})); setInterval(()=>{},1000);`, { mode: 0o755 });
   const sdk = join(root, "node_modules/@microsoft/copilot-sdk");
   writeFileSync(join(sdk, "package.json"), '{"type":"module","exports":"./index.js"}');
   writeFileSync(join(sdk, "index.js"), `

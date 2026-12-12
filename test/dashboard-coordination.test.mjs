@@ -217,10 +217,14 @@ test("coordination snapshot never writes files refs checks or worker tools", asy
   const historyArgs = ["-c", `core.hooksPath=${gitHooksPath()}`, "log", "--first-parent", "--full-history",
     "--diff-merges=first-parent", "--diff-filter=A", "--format=commit %H", "--name-only",
     git(f.storeRoot, "rev-parse", "HEAD"), "--", "runner/features/feature/approvals"];
+  const validationArgs = ["-c", `core.hooksPath=${gitHooksPath()}`, "log", "--first-parent", "--full-history",
+    "--diff-merges=first-parent", "--root", "--no-renames", "--no-abbrev", "--raw", "-z", "--format=", "--no-color",
+    "--no-show-signature", "--ignore-submodules=none", git(f.storeRoot, "rev-parse", "HEAD"), "--", "runner/features/feature"];
+  const allowedHistory = [historyArgs, validationArgs];
   executable(join(f.bin, "git"), `
 const cp = require('node:child_process'), fs = require('node:fs');
 const args = process.argv.slice(2), command = args[0] === '-c' ? args[2] : args[0];
-const historyRead = command === 'log' && JSON.stringify(args) === ${JSON.stringify(JSON.stringify(historyArgs))};
+const historyRead = command === 'log' && ${JSON.stringify(allowedHistory.map(args => JSON.stringify(args)))}.includes(JSON.stringify(args));
 const refsRead = JSON.stringify(args) === ${JSON.stringify(JSON.stringify(["-c", `core.hooksPath=${gitHooksPath()}`, "for-each-ref", "--format=%(refname)%00%(objectname)", "refs/heads"]))};
 if ((!historyRead && !refsRead && !['rev-parse','config','remote','rev-list','ls-tree','cat-file','merge-base'].includes(command)) ||
     (command === 'config' && !args.includes('--get')) || (command === 'remote' && !args.includes('get-url'))) {
@@ -241,7 +245,7 @@ process.stdout.write(output);
     visit(f.dir); return files;
   };
   const before = tree();
-  for (const extra of [["--output=" + join(f.dir, "forbidden-log-output")], ["--ext-diff", "-p"], ["--textconv", "-p"]]) {
+  for (const historyArgs of allowedHistory) for (const extra of [["--output=" + join(f.dir, "forbidden-log-output")], ["--ext-diff", "-p"], ["--textconv", "-p"]]) {
     const args = [...historyArgs.slice(0, 3), ...extra, ...historyArgs.slice(3)];
     const rejected = spawnSync(process.execPath, [join(f.bin, "git"), ...args], { cwd: f.storeRoot, encoding: "utf8" });
     assert.equal(rejected.error, undefined);
@@ -249,10 +253,10 @@ process.stdout.write(output);
     assert.match(rejected.stderr, /Forbidden Git operation log/);
   }
   const s = f.collect();
-  const historyReads = readFileSync(evidence, "utf8").trim().split("\n").map(line => JSON.parse(line));
-  assert.ok(historyReads.length > 0, "collector must read authoritative approval history");
-  for (const args of historyReads) assert.deepEqual(args, historyArgs);
   assert.deepEqual(s.errors, []);
+  const historyReads = readFileSync(evidence, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  for (const args of allowedHistory) assert.ok(historyReads.some(read => JSON.stringify(read) === JSON.stringify(args)), "collector must read approval and immutable record history");
+  for (const args of historyReads) assert.ok(allowedHistory.some(allowed => JSON.stringify(allowed) === JSON.stringify(args)));
   assert.equal(s.assignments[0].status.phase, "assigned");
   assert.deepEqual(tree(), before);
 });

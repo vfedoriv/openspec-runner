@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { featureFixture, executable, featureSettings, git } from "./feature-fixture.mjs";
 import { observeProcess } from "../../dist/platform-process.js";
 
-export const copilotSettings = { harness: "copilot", model: "auto" };
+export const copilotSettings = { harness: "copilot", model: "fixture-model" };
 const moduleUrl = name => new URL(`../../dist/${name}.js`, import.meta.url).href;
 export async function recoveryFixture(t, managed = false, options = {}) {
   const fixture = featureFixture(t, { unchecked: !managed });
@@ -13,7 +13,7 @@ export async function recoveryFixture(t, managed = false, options = {}) {
   if (!managed) {
     const config = JSON.parse(readFileSync(join(root, "openspec/runner.yaml"), "utf8"));
     config.defaultAgent = "copilot";
-    config.agents = { copilot: { defaultModel: "auto" } };
+    config.agents = { copilot: { defaultModel: copilotSettings.model } };
     writeFileSync(join(root, "openspec/runner.yaml"), JSON.stringify(config));
   }
   mkdirSync(join(root, ".github/hooks"), { recursive: true });

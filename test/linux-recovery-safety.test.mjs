@@ -136,7 +136,7 @@ test("supervisor Linux census happens inside the evidence lock callback",linux,a
   t.after(()=>{process.env.PATH=path;rmSync(dir,{recursive:true,force:true})});
   let inEvidence=false,inside=0,outside=0;
   mockBuiltin(t,'readdirSync',original=>function(path,...args){if(path==='/proc'){if(inEvidence)inside++;else outside++}return original.call(this,path,...args)});
-  const a={id:'attempt',agent:'copilot',path:dir,settings:{model:'auto',options:{startupTimeoutMs:250,completionTimeoutMs:1000}},worker:{token:'generation',log:join(dir,'log')}};
+  const a={id:'attempt',agent:'copilot',path:dir,settings:{model:'fixture-model',options:{startupTimeoutMs:250,completionTimeoutMs:1000}},worker:{token:'generation',log:join(dir,'log')}};
   await assert.rejects(superviseCopilot(a,common,'prompt',()=>{},fn=>{inEvidence=true;try{fn(a)}finally{inEvidence=false}}),/deadline/);
   // Cleanup's existing stopOwnedProcess has its own census outside evidence;
   // the supervisor's three periodic observations must all be inside the callback.
