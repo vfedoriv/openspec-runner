@@ -119,5 +119,3 @@ Task 2: minor (deferred): host-dependent Git line-ending warnings in final passi
 Ruling: Resume interrupted unchanged-code baseline from store-only-multi-repo onward in baseline-tail.log — usage-limit interruption killed original run; prior log preserves earlier named failures, tail covers interrupted/unstarted files. Final full pnpm test remains required; aggregate baseline counts cannot be claimed.
 Ruling: Extend Task 3 to planning-source scratch teardown and regression — external OpenSpec reads can create nested planning data before rmSync; cost is retained temporary trees and a preservation diagnostic potentially replacing the upstream error.
 ```
-
-
