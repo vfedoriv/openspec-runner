@@ -1,6 +1,6 @@
+import { windowsHelper } from "../../dist/windows-helper.js";
 import { existsSync, mkdirSync, readFileSync, readdirSync, lstatSync, chmodSync, writeFileSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, join, delimiter } from "node:path";
-import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { storePlanningFixture, git } from "./store-planning-fixture.mjs";
 import { executable } from "./feature-fixture.mjs";
@@ -8,8 +8,10 @@ import { Coordination } from "../../dist/coordination.js";
 import { Component } from "../../dist/component.js";
 import { readComponentBinding } from "../../dist/component-state.js";
 import { restoreWindowsContext, verifyWindowsContext, windowsContextRequest } from "../../dist/windows-context.js";
+import { phaseTiming } from "./phase-timing.mjs";
 
 export async function storeFeatureFixture(t, harness = "codex", options = {}) {
+  const phase = phaseTiming(`fixture ${harness}`);
   let cleanup;
   const f = storePlanningFixture({ after(fn) { cleanup = fn; } });
   const bin = join(f.dir, "bin"); mkdirSync(bin);
@@ -40,7 +42,7 @@ export async function storeFeatureFixture(t, harness = "codex", options = {}) {
           const shared = readdirSync(dirname(assignmentDir)).length > 1 || readdirSync(dirname(dirname(assignmentDir))).length > 1;
           if (shared) {
             verifyWindowsContext(request);
-            execFileSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", fileURLToPath(new URL("../../bin/windows-context.ps1", import.meta.url))], { input: JSON.stringify({ operation: "restore", sid: journal.sid, targets: [...journal.targets].reverse() }), windowsHide: true });
+            windowsHelper({ operation: "restore", sid: journal.sid, targets: [...journal.targets].reverse() });
             rmSync(assignmentDir, { recursive: true, force: true });
           } else restoreWindowsContext(request);
         }
@@ -107,17 +109,20 @@ if(args[0]==='app-server') {
       settings: { implementation: role, tasks: {}, review: role, repair: role, maxFixRounds: 2, setup: [], verifyIntegration: [] } } },
     taskMapping: { "1.1": [{ type: "merged", componentId: "api" }] }, verification: [], completion: { requireAllMerged: true } };
   const head = () => git(f.storeRoot, "rev-parse", "HEAD");
+  phase("repositories and executable fixtures");
   // Keep fixture YAML alias-free so it is also eligible for the settings editor.
   coordinator.init({ contract, manifest: JSON.parse(JSON.stringify(manifest)), expectedHead: head(), operationId: "init" });
   await coordinator.approve({ contract, id: "approval", operationId: "approve", expectedHead: head(),
     token: coordinator.approvalPreview({ contract }).token, approvedBy: "user" });
   const request = { contract, componentId: "api", owner: "owner" };
+  phase("initialize and approve");
   coordinator.assign({ ...request, id: "assignment", operationId: "assign", expectedHead: head(), token: coordinator.assignmentPreview(request).token });
   const component = new Component({ root: f.code, repository: "api", execute: f.input().execute });
   const selection = { storeRoot: f.storeRoot, featureId: "product", assignmentId: "assignment", owner: "owner" };
   execution = component.assignmentContext(selection).execution;
   executions.push(execution);
   const preview = await component.inspect(selection);
+  phase("assign and inspect");
   return { ...f, coordinator, contract, component, selection, preview, execution, bin, head,
     control(value) { writeFileSync(controlPath, JSON.stringify(value)); }, trackExecution(scope) { executions.push(scope); }, trackBinding(scope, binding) { savedBindings.push([scope, binding]); } };
 }

@@ -53,8 +53,8 @@ for (const id of supported) test(`${id} supervises implementation, review, repai
         lockPath:r.repo.stateDir+'/lock.json',attemptId:attempt,session,role,task:role?undefined:'1.1',cwd:process.cwd(),workerPid:process.ppid});
     }
     if(role) f.begin('demo',attempt,harness==='claude'?session:undefined); else r.begin('demo','1.1',attempt,harness==='claude'?session:undefined);
-    if(role!=='review') { const path=role==='repair'?'repair.txt':'result.txt';writeFileSync(path,'done'); execFileSync('git',['add',path]); execFileSync('git',['commit','-m','worker result']); }
-    const commit=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
+    if(role!=='review') { const path=role==='repair'?'repair.txt':'result.txt';writeFileSync(path,'done'); execFileSync('git',['add',path],{windowsHide:true}); execFileSync('git',['commit','-m','worker result'],{windowsHide:true}); }
+    const commit=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8',windowsHide:true}).trim();
     if(role) {const j=f.read('demo').jobs.find(j=>j.id===attempt);f.report('demo',attempt,{attempt,session,outcome:'completed',head:j.base,fingerprint:j.fingerprint,summary:role,verification:['checked'],...(role==='review'?{findings:JSON.parse(readFileSync(${JSON.stringify(findings)},'utf8'))}:{commit})});}
     else r.report('demo','1.1',attempt,{attempt,task:'1.1',session,outcome:'completed',commit,summary:'implemented',verification:['result checked']});
     await new Promise(r=>setTimeout(r,150));
@@ -109,8 +109,12 @@ for (const id of supported) test(`${id} supervises implementation, review, repai
   }
   const models = JSON.parse(execFileSync(process.execPath, [runnerBin, "models", "--agent", id, "--json"], { cwd: root, encoding: "utf8" }));
   assert.equal(models.exhaustive, id === "codex");
+  if (id === "copilot-vscode") {
+    assert.throws(() => execFileSync(process.execPath, [runnerBin, "planning-rules", "--agent", id, "--json"], { cwd: root, encoding: "utf8", stdio: "pipe" }), /planning policy excludes/);
+  } else {
   const rules = JSON.parse(execFileSync(process.execPath, [runnerBin, "planning-rules", "--agent", id, "--json"], { cwd: root, encoding: "utf8" }));
   assert.equal(rules.harness, id);
+  }
   let stoppedIdentity;
   const interruptedWorker = worker => {
     worker.pid = stoppedIdentity.pid; worker.processStart = stoppedIdentity.createdAt;

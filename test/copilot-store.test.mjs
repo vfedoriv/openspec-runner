@@ -49,7 +49,7 @@ test("Store hooks are disposable, preserve user files and bind only scoped root 
 
 test("Copilot CLI grants the selected Store runtime on launch and resume", () => {
   const scope = { root: resolve("store"), common: resolve("store/.git"), runtimeDir: resolve("store/.openspec-runner/owner/runtime"), contextPaths: [resolve("store/.openspec-runner/owner/runtime/context")] };
-  const harness = getHarness("copilot"), settings = { model: "auto" };
+  const harness = getHarness("copilot"), settings = { model: "gpt-5" };
   for (const invocation of [harness.initialInvocation(settings, resolve("worker"), resolve("code/.git"), "prompt", "", scope), harness.resumeInvocation(settings, resolve("worker"), resolve("code/.git"), "session", scope)]) {
     assert.ok(invocation.args.includes(scope.runtimeDir));
     assert.ok(!invocation.args.includes(scope.root));

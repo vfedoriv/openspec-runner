@@ -176,7 +176,7 @@ test("picker UI scopes cached catalogs by both cwd and harness", async () => {
   } finally {lifetime.abort();instance.unmount();instance.cleanup();stdin.destroy();}
 });
 
-test("single Fusion-labelled selector stays opaque, ignores Copilot effort metadata, and preserves stale saved choices", async () => {
+test("single Fusion-labelled selector stays opaque, preserves Copilot effort metadata, and preserves stale saved choices", async () => {
   const { registerHarness, getHarness } = await import("../dist/harnesses/registry.js");
   const { modelCatalog } = await import("../dist/model-catalog.js");
   const { catalogEntries, searchCatalog } = await import("../dist/dashboard-catalog.js");
@@ -187,7 +187,7 @@ test("single Fusion-labelled selector stays opaque, ignores Copilot effort metad
   try {
     const catalog = await modelCatalog("copilot");
     assert.equal(catalog.entries.length, 1);
-    assert.deepEqual(catalog.entries[0], {selector:"opaque:auto",label:"Copilot Fusion",providerLabel:"Copilot Fusion",source:"discovered",provenance:["discovered"],efforts:undefined,defaultEffort:undefined,effortSupport:"unsupported"});
+    assert.deepEqual(catalog.entries[0], {selector:"opaque:auto",label:"Copilot Fusion",providerLabel:"Copilot Fusion",source:"discovered",provenance:["discovered"],efforts:["low","high"],defaultEffort:"high",effortSupport:"supported"});
     assert.equal(searchCatalog(catalog.entries,"Fusion")[0].selector,"opaque:auto");
     const entries = catalogEntries(catalog,{tasks:[{harness:"copilot",assignment:{model:"stale-premium"}}]},"copilot");
     assert.deepEqual(entries.at(-1),{selector:"stale-premium",source:"saved",provenance:["saved"]});

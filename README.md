@@ -1698,9 +1698,18 @@ for native test coverage and the separate authenticated acceptance matrix.
 Tests use temporary repositories and fake Codex, Claude Code, Worktrunk, and
 Herdr executables.
 `pnpm test` reports when each test file starts and lists running files every
-15 seconds. A parent-process watchdog aborts the run if any file exceeds five
-minutes, including synchronous subprocess work. Set `OPENSPEC_TEST_TIMEOUT_MS`
-to adjust that limit on slower machines. To focus on a test while investigating a failure, build once
+15 seconds. On Windows the full suite starts longer integration files first
+and runs up to seven files at once. Other platforms also default to seven.
+Set `OPENSPEC_TEST_CONCURRENCY` to a positive
+integer to tune this limit, for example `1` to run one file at a time.
+For standard 64-bit Git for Windows installations, the test runner puts the
+installation's native Git directory first on its own PATH to avoid launching
+an extra process per command.
+
+A parent-process watchdog allows five minutes per file by default and longer
+for named integration suites, including synchronous subprocess work.
+Set `OPENSPEC_TEST_TIMEOUT_MS` to override all file limits.
+To focus on a test while investigating a failure, build once
 and run `node --test --test-name-pattern='test name' test/coordination-delivery.test.mjs`.
 The compatibility test uses installed OpenSpec when available and otherwise
 skips. Coverage includes model inheritance, validation, concurrency, duplicate
@@ -1927,3 +1936,7 @@ and no routing-disable control has been demonstrated. Successful launch or hook
 ownership does not prove effective application. See the
 [capability evidence](docs/verification/2026-12-11-copilot-model-policy-capabilities.md)
 for prompt-free evidence and the untested authenticated live/resume boundary.
+
+For a shorter development check, run `pnpm test:fast`. It builds and runs tests outside the native integration timeout list and reports how many files it omits. Use `pnpm test` for complete coverage. You can run selected files with `node test/helpers/run-tests.mjs test/store-execution.test.mjs` after building.
+
+Set `OPENSPEC_TEST_FULL_HARNESS_MATRIX=1` to run complete Store implementation, review and repair lifecycles for both Copilot adapters. The default Store matrix runs the complete CLI lifecycle and VS Code implementation and scoped-hook checks. Native Windows harness tests cover the full lifecycle for both adapters.

@@ -300,7 +300,7 @@ test("execution editor supports dependency graphs, explicit false and agent-only
 });
 
 
-test("harness changes validate untouched overrides and never borrow another harness default", async t => {
+test("harness changes clear dependent overrides and never borrow another harness default", async t => {
   const { featureFixture } = await import("./helpers/feature-fixture.mjs");
   const { root } = featureFixture(t, { unchecked: true });
   const execution = join(root, "openspec/changes/demo/execution.yaml");
@@ -309,8 +309,10 @@ test("harness changes validate untouched overrides and never borrow another harn
   const changed = editExecutionSettings("demo", { changes: [{ path: ["agent"], value: "claude" }] }, undefined, root);
   assert.equal(changed.changes[0].effective, undefined);
   assert.equal(changed.changes[0].modelSource, "Unresolved");
-  writeFileSync(execution, 'version: 2\ntasks:\n  "1.1": { model: test, effort: xhigh }\n');
-  assert.throws(() => editExecutionSettings("demo", { changes: [{ path: ["agent"], value: "copilot" }] }, undefined, root), /task 1.1|effort/i);
+  writeFileSync(execution, 'version: 2\ntasks:\n  "1.1": { model: test, effort: invalid }\n');
+  const switched = editExecutionSettings("demo", { changes: [{ path: ["agent"], value: "copilot" }] }, undefined, root);
+  assert.equal(switched.changes[0].effective.effort, undefined);
+  assert.throws(() => editExecutionSettings("demo", { changes: [{ path: ["agent"], value: "copilot" }, { path: ["tasks", "1.1", "effort"], value: "invalid" }] }, undefined, root), /task 1.1|effort/i);
   writeFileSync(execution, 'version: 2\ntasks:\n  "1.1": {}\n');
   const literal = editExecutionSettings("demo", taskPatch([{ id: "1.1", parallel: false }]), undefined, root);
   assert.equal(literal.changes.length, 1);

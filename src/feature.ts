@@ -159,9 +159,10 @@ export class Feature {
     return r;
   }
   private assertIdle(s: FeatureState) {
-    if (s.jobs.some(featureActive) || taskActive(this.runner.read(s.change)))
+    const execution = this.runner.read(s.change);
+    if (s.jobs.some(featureActive) || taskActive(execution))
       throw new Error("Feature has an active or unacknowledged worker; inspect before continuing");
-    if (s.transaction || this.runner.read(s.change)?.transaction)
+    if (s.transaction || execution?.transaction)
       throw new Error("Finish or abort pending integration first");
     if (s.jobs.some(j => j.role === "repair" && j.phase === "completed" && j.report?.outcome === "completed"))
       throw new Error("Integrate the completed repair before proceeding");
@@ -401,15 +402,19 @@ export class Feature {
       settings: s.approval![role], findings, round: role === "repair" ? s.fixRounds + 1 : s.fixRounds,
       terminal: terminalAdapter(this.runner.execution ? this.repo.root : s.planningRoot, s.delegated?.resources.terminal ?? p.config.terminal), worktrees };
   }
-  async verifiedJobPreview(change: string, role: "review" | "repair", retry = false) {
+  private async preflightJobPreview(change: string, role: "review" | "repair", retry = false) {
     const checked = this.jobPreview(change, role, retry), approval = this.read(change).approval!;
     await preflightSettings({ settings: checked.settings, modelPolicy: approval.modelPolicy, subject: "role", role }, this.repo.root);
+    return { checked, approval };
+  }
+  async verifiedJobPreview(change: string, role: "review" | "repair", retry = false) {
+    const { checked, approval } = await this.preflightJobPreview(change, role, retry);
     if (digest(this.jobPreview(change, role, retry)) !== digest(checked) || this.read(change).approval!.token !== approval.token)
       throw new Error("Feature launch inputs changed during provider preflight; preview again");
     return checked;
   }
   async launch(change: string, role: "review" | "repair", retry = false) {
-    const checked = await this.verifiedJobPreview(change, role, retry), approval = this.read(change).approval!;
+    const { checked, approval } = await this.preflightJobPreview(change, role, retry);
     const reserved = withOptionalStoreSettingsMutation(this.runner.execution?.store?.storeRoot, () => this.runner.lock(() => {
       this.runner.assertActionIdentity(change);
       const preview = this.jobPreview(change, role, retry), s = this.read(change), id = randomUUID();

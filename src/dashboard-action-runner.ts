@@ -60,9 +60,12 @@ export async function copyDashboardSettings(json: string, root: string, signal: 
   await dashboardChild(helper.command, helper.args, root, signal, false, helper.stdin);
 }
 
+export const dashboardChildTimeoutMs = 30_000;
+
 /** Async child boundary: no shell, independent streams, bounded bytes and complete cleanup. */
-export function dashboardChild(command: string, argv: string[], cwd: string, signal: AbortSignal, mutation = false, stdin?: Buffer, rawStdout = false): Promise<{ stdout: string; stderr: string }> {
+export function dashboardChild(command: string, argv: string[], cwd: string, signal: AbortSignal, mutation = false, stdin?: Buffer, rawStdout = false, timeoutMs = dashboardChildTimeoutMs): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) { reject(new Error("Invalid action timeout")); return; }
     if (signal.aborted) { reject(new Error("Action cancelled")); return; }
     const grouped = process.platform !== "win32";
     const invocation = resolveCommand({ executable: command, args: argv, cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
@@ -99,7 +102,7 @@ export function dashboardChild(command: string, argv: string[], cwd: string, sig
       }, 1000);
     };
     const abort = () => stop("Action cancelled");
-    const timer = mutation ? undefined : setTimeout(() => stop("Action timed out after 30 seconds"), 30_000);
+    const timer = mutation ? undefined : setTimeout(() => stop(`Action timed out after ${timeoutMs === dashboardChildTimeoutMs ? "30 seconds" : `${timeoutMs} milliseconds`}`), timeoutMs);
     if (!mutation) signal.addEventListener("abort", abort, { once: true });
     const cleanup = () => { clearTimeout(forceTimer); clearTimeout(timer); signal.removeEventListener("abort", abort); };
     const collect = (chunks: Buffer[]) => (chunk: Buffer) => {

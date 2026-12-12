@@ -7,7 +7,7 @@ test("Store launch rejects hosts without scoped write-denial support before disp
   const harness = getHarness("copilot"), original = harness.capabilities;
   harness.capabilities = async () => ({ supported: true, features: { storeReadPermissions: false }, reasons: [] });
   try {
-    await assert.rejects(superviseWorker({ modelPolicy: null, agent: "copilot", path: process.cwd(), settings: { model: "auto" } }, process.cwd(), "prompt", () => {}, undefined, {}), /Store workers require --deny-tool/);
+    await assert.rejects(superviseWorker({ modelPolicy: null, agent: "copilot", path: process.cwd(), settings: { model: "gpt-5" } }, process.cwd(), "prompt", () => {}, undefined, {}), /Store workers require --deny-tool/);
   } finally { harness.capabilities = original; }
 });
 test("editor launcher success cannot finish a worker before report and stop", () => {
@@ -24,5 +24,5 @@ test("editor launcher success cannot finish a worker before report and stop", ()
 
 
 test("legacy reserved CLI attempts require explicit retry before launching a new session", async () => {
-  await assert.rejects(worker.superviseCopilot({ id: "old", agent: "copilot", expectedSession: "reserved", path: process.cwd(), settings: { model: "auto" } }, process.cwd(), "prompt", () => {}, () => {}), /Legacy Copilot.*explicitly retry/);
+  await assert.rejects(worker.superviseCopilot({ id: "old", agent: "copilot", expectedSession: "reserved", path: process.cwd(), settings: { model: "gpt-5" } }, process.cwd(), "prompt", () => {}, () => {}), /Legacy Copilot.*explicitly retry/);
 });

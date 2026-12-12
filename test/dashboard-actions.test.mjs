@@ -122,7 +122,8 @@ test("child cancellation stops promptly while streams remain separate and saniti
 });
 
 test("unresponsive action child times out without accepting partial output", async () => {
-  await assert.rejects(runnerModule.dashboardChild(process.execPath, ["-e", "process.stdout.write('partial');setInterval(()=>{},1000)"], process.cwd(), new AbortController().signal), /timed out after 30 seconds/);
+  assert.equal(runnerModule.dashboardChildTimeoutMs, 30000);
+  await assert.rejects(runnerModule.dashboardChild(process.execPath, ["-e", "process.stdout.write('partial');setInterval(()=>{},1000)"], process.cwd(), new AbortController().signal, false, undefined, false, 500), /timed out after 500 milliseconds/);
 });
 
 test("finished ambiguous manual missing and feature-role sessions cannot auto resume", () => {

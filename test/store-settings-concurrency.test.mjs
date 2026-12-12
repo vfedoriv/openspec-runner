@@ -33,10 +33,32 @@ test("settings apply serializes a linked-worktree reservation and publishes befo
     const target=discoverStoreSettings({storeRoot:${JSON.stringify(f.root)}}).find(t=>t.kind==='runner'), patch={changes:[{path:['maxParallel'],value:2}]}, preview=editStoreSettings(target,patch);
     const original=fs.openSync;let paused=false;fs.openSync=function(path,...args){if(!paused&&path===target.path){paused=true;fs.writeFileSync(${JSON.stringify(ready)},'ready');const barrierStart=Date.now();while(!fs.existsSync(${JSON.stringify(release)})){if(Date.now()-barrierStart>15000)throw Error('Child barrier timed out');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);}}return original.call(this,path,...args)};syncBuiltinESMExports(); editStoreSettings(target,patch,preview.token);`);
   await wait(() => existsSync(ready));
-  const reservation = f.child(`import fs from 'node:fs'; import {withStoreSettingsMutation} from ${JSON.stringify(moduleUrl("store-settings-mutation"))}; import {assertStorePlanningClean} from ${JSON.stringify(moduleUrl("store-settings-guards"))};
+  // Force the owner to release between a real exclusive-create collision
+  // and the waiter's owner read, independent of process startup speed.
+  const contended = join(f.root, ".git/contended");
+  const reservation = f.child(`import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module'; import {withStoreSettingsMutation} from ${JSON.stringify(moduleUrl("store-settings-mutation"))}; import {assertStorePlanningClean} from ${JSON.stringify(moduleUrl("store-settings-guards"))};
+    const lock = ${JSON.stringify(join(f.root, ".git/openspec-runner/store-settings-mutation/lock.json"))};
+    const write = fs.writeFileSync;
+    fs.writeFileSync = function(path, ...args) {
+      try { return write.call(this, path, ...args); }
+      catch (error) {
+        if (path === lock && error.code === 'EEXIST') {
+          write(${JSON.stringify(contended)}, 'contended');
+          const deadline = Date.now() + 10000;
+          while (fs.existsSync(lock)) {
+            if (Date.now() > deadline) throw Error('Settings owner did not release lock');
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+          }
+        }
+        throw error;
+      }
+    };
+    syncBuiltinESMExports();
     withStoreSettingsMutation(${JSON.stringify(linked)},()=>{fs.writeFileSync(${JSON.stringify(acquired)},'acquired');try{assertStorePlanningClean(${JSON.stringify(f.root)},'openspec');process.exitCode=2}catch(e){if(!/committed/.test(e.message))throw e}});`);
-  await new Promise(r => setTimeout(r, 150)); assert.equal(existsSync(acquired), false);
-  writeFileSync(release, "release");
+  try {
+    await wait(() => existsSync(contended));
+    assert.equal(existsSync(acquired), false);
+  } finally { writeFileSync(release, "release"); }
   const a = await apply.done, b = await reservation.done;
   assert.equal(a.status, 0, a.output); assert.equal(b.status, 0, b.output); assert.equal(existsSync(acquired), true);
   assert.match(readFileSync(join(f.root, "openspec/runner.yaml"), "utf8"), /maxParallel: 2/);

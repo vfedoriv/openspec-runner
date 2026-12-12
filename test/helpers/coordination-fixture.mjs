@@ -1,3 +1,4 @@
+import { initializeTestRepository } from "./git-seed.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, readFileSync, statSync, chmodSync, readdirSync, lstatSync } from "node:fs";
@@ -15,8 +16,7 @@ export function coordinationFixture(t, options = {}) {
   dir = f.dir;
   git(f.root, "config", "openspec-runner.repository", "api");
   const storeRoot = join(f.dir, "store"); mkdirSync(storeRoot);
-  git(storeRoot, "init", "-b", "coordination"); git(storeRoot, "config", "user.name", "Test"); git(storeRoot, "config", "user.email", "test@example.test");
-  git(storeRoot, "config", "openspec-runner.repository", "contracts");
+  initializeTestRepository(storeRoot, { branch: "coordination", name: "Test", email: "test@example.test", repository: "contracts" });
   mkdirSync(join(storeRoot, "openspec/changes/shared"), { recursive: true });
   writeFileSync(join(storeRoot, "openspec/changes/shared/tasks.md"), "- [ ] 1.1 Deliver API\n");
   writeFileSync(join(storeRoot, "AGENTS.md"), "Shared guidance\n");

@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
+  lstatSync,
   readFileSync,
   writeFileSync,
   renameSync,
@@ -56,8 +57,12 @@ export function atomic(path: string, value: unknown): void {
   replaceJson(path, value);
 }
 export function repository(cwd = process.cwd()) {
-  const root = canonicalPath(git(cwd, "rev-parse", "--show-toplevel"));
-  const common = canonicalPath(resolve(root, git(root, "rev-parse", "--git-common-dir")));
+  // A relative common directory would be relative to cwd, which can be a
+  // subdirectory of a linked worktree. Ask Git for both absolute paths at once.
+  const paths = git(cwd, "rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir").split(/\r?\n/);
+  // Fall back to separate reads for paths containing newlines or older Git.
+  const root = canonicalPath(paths.length === 2 ? paths[0] : git(cwd, "rev-parse", "--show-toplevel"));
+  const common = canonicalPath(paths.length === 2 ? paths[1] : resolve(root, git(root, "rev-parse", "--git-common-dir")));
   return { root, common, stateDir: resolve(common, "openspec-runner") };
 }
 export function assertRepositoryIdentity(options: { root: string; repository: string }) {
@@ -87,6 +92,9 @@ export function locked<T>(dir: string, fn: () => T): T {
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
           continue;
         }
+        // The owner can release the lock between EEXIST and our owner
+        // check. Retry exclusive creation only if the entry is now gone.
+        if (attempt(() => !lstatSync(file, { throwIfNoEntry: false }))) continue;
       }
     // Stale-lock removal is explicit: unlinking automatically races another contender.
     if (error?.code === "EEXIST")
@@ -114,3 +122,11 @@ export function workerRunnerCommand(args: string[], agent: string): string {
   return shellCommand([...command, ...args]);
 }
 export const clean = (cwd: string) => git(cwd, "--no-optional-locks", "status", "--porcelain") === "";
+
+/** Read related commit metadata in one fresh Git invocation. */
+export function commitMetadata(root: string, revision: string): { parents: string[]; message: string } {
+  const output = gitRaw(root, "show", "-s", "--format=%P%x00%B", revision);
+  const separator = output.indexOf("\0");
+  if (separator < 0) throw new Error("Git returned incomplete commit metadata");
+  return { parents: output.slice(0, separator).trim().split(" "), message: output.slice(separator + 1).trim() };
+}

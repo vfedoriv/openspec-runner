@@ -1,3 +1,4 @@
+import { initializeTestRepository } from "./git-seed.mjs";
 import { codexDiagnostics } from "./codex-diagnostics.mjs";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -26,7 +27,7 @@ export function featureFixture(t, options = {}) {
     for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     rmSync(dir, { recursive: true, force: true });
   });
-  git(root, "init", "-b", "main"); git(root, "config", "user.name", "Feature Test"); git(root, "config", "user.email", "feature@example.invalid");
+  initializeTestRepository(root, { name: "Feature Test", email: "feature@example.invalid" });
   mkdirSync(join(root, "openspec/changes/demo"), { recursive: true });
   writeFileSync(join(root, "openspec/runner.yaml"), JSON.stringify({ version: 2, defaultAgent: "codex", agents: { codex: { defaultModel: "session" } }, worktrees: "git", terminal: "manual", cleanup: "manual",
     verifyIntegration: options.checks ?? [] }));

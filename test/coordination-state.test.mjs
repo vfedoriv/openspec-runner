@@ -163,20 +163,55 @@ test("unchanged Store reads avoid repeated Git work without sharing mutable snap
   assert.equal(store.readSnapshot({ revision: snapshot.head }).records.filter(record => record.kind === "approval").length, 1);
 });
 
-test("approval authority reads introductions in one Git traversal across unrelated history", t => {
+test("cold Store reads and approval authority use bounded Git calls across unrelated history", t => {
   const { root, write } = fixture(t); write(approval());
   for (let index = 0; index < 8; index++) git(root, "commit", "--allow-empty", "-m", `Unrelated ${index}`);
-  const store = new CoordinationStore({ root, featureId: "feature" }), snapshot = store.readSnapshot();
   const realGit = execFileSync(process.platform === "win32" ? "where.exe" : "which", ["git"], { encoding: "utf8" }).trim().split(/\r?\n/)[0];
   const bin = mkdtempSync(join(tmpdir(), "runner-authority-git-")), log = join(bin, "calls");
   t.after(() => rmSync(bin, { recursive: true, force: true }));
   writeGitWrapper(join(bin, "git"), realGit, `fs.appendFileSync(${JSON.stringify(log)}, args.join(' ') + '\\n');`);
   const previousPath = process.env.PATH; process.env.PATH = `${bin}${process.platform === "win32" ? ";" : ":"}${previousPath}`;
   try {
+    const store = new CoordinationStore({ root, featureId: "feature" }), snapshot = store.readSnapshot();
+    const reads = readFileSync(log, "utf8").trim().split("\n").length;
+    assert.ok(reads <= 6, `Cold Store read launched ${reads} Git processes`);
     assert.equal(store.authoritativeApproval({ snapshot }).id, "approval");
-    const calls = readFileSync(log, "utf8").trim().split("\n");
+    const calls = readFileSync(log, "utf8").trim().split("\n").slice(reads);
     assert.ok(calls.length <= 2, `Authority launched ${calls.length} Git processes`);
   } finally { process.env.PATH = previousPath; }
+});
+
+test("Store history checks the merge against its first parent and ignores side-branch edits", t => {
+  const { root, write } = fixture(t);
+  write(approval());
+  const record = "runner/features/feature/approvals/approval.json";
+  git(root, "switch", "-c", "side");
+  writeFileSync(join(root, record), "{}");
+  git(root, "commit", "-am", "Side branch edit");
+  git(root, "switch", "coordination");
+  git(root, "merge", "-s", "ours", "--no-ff", "side", "-m", "Keep approved record");
+  const store = new CoordinationStore({ root, featureId: "feature" });
+  assert.equal(store.readSnapshot().records.length, 1);
+  git(root, "switch", "-c", "import", "HEAD^1");
+  git(root, "merge", "--no-ff", "side", "-m", "Import changed bytes");
+  assert.throws(() => store.readSnapshot(), /record bytes changed/);
+});
+
+test("cold Store reads reject temporary changes and deletion even if record bytes are restored", t => {
+  const { root, write } = fixture(t);
+  write(approval());
+  const record = "runner/features/feature/approvals/approval.json", original = git(root, "rev-parse", "HEAD");
+  for (const remove of [false, true]) {
+    git(root, "switch", "-c", remove ? "delete" : "rewrite", original);
+    if (remove) git(root, "rm", record);
+    else writeFileSync(join(root, record), "{}");
+    git(root, "commit", "-am", "Tamper");
+    git(root, "checkout", original, "--", record);
+    git(root, "commit", "-m", "Restore original");
+    const store = new CoordinationStore({ root, featureId: "feature" });
+    assert.throws(() => store.readSnapshot(), remove ? /record deleted/ : /record bytes changed/);
+    assert.equal(store.readSnapshot({ revision: original }).records.length, 1);
+  }
 });
 
 test("lost index refresh after record commit recovers the exact commit without dirty index state", (t) => {
@@ -301,7 +336,7 @@ test("settings candidate replay keeps old approval and assignment snapshots immu
   assert.throws(() => decodeRecord({ value: bad }), /digest/);
   for (const contextWindowTokens of [null, -1, 0, 1.5]) {
    const malformed = structuredClone(current); malformed.settings.implementation.contextWindowTokens = contextWindowTokens;
-   assert.throws(() => decodeRecord({ value: malformed }), /integer/);
+   assert.throws(() => decodeRecord({ value: malformed }), /integer|positive contextWindowTokens/);
   }
  });
 

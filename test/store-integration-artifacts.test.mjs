@@ -4,10 +4,11 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { assertStoreCodeIndex, assertStoreCodeHistory } from "../dist/store-submission.js";
 import { Feature } from "../dist/feature.js";
 import { saveFeature } from "../dist/feature-state.js";
 import { storeFeatureFixture } from "./helpers/store-feature-fixture.mjs";
-import { git } from "./helpers/store-planning-fixture.mjs";
+import { git, storePlanningFixture } from "./helpers/store-planning-fixture.mjs";
 
 if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
   test("Store integration artifacts in a standard Windows child", () => {
@@ -33,7 +34,7 @@ if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
     taskPending.transaction = { tasks: ["1.1"], current: "1.1", before: task.base, marker: `openspec-runner:${task.id}`, phase: "checking" };
     const stage = name => { mkdirSync(dirname(join(path, name)), { recursive: true }); writeFileSync(join(path, name), "evidence\n", "utf8"); git(path, "add", "--", name); };
     const exercise = async (role, pending, before, worker, marker, invoke, read, save) => {
-      for (const name of ["openspec/changes/other/tasks.md", ".openspec-runner/state.json", "OpenSpec/other.md", ".OPENSPEC-RUNNER/evidence.json"]) {
+      for (const name of ["openspec/changes/other/tasks.md", ".openspec-runner/state.json"]) {
         await t.test(`${role} rejects ${name} before commit`, () => {
           git(path, "reset", "--hard", before); save(structuredClone(pending));
           git(path, "merge", "--no-ff", "--no-commit", worker); stage(name);
@@ -41,8 +42,9 @@ if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
           assert.throws(invoke, /planning|runtime|artifact/i);
           assert.equal(git(path, "rev-parse", "HEAD"), before);
           assert.equal(git(path, "write-tree"), index);
-          assert.ok(read().transaction);
-          assert.notEqual(role === "task" ? read().attempts.at(-1).phase : read().jobs.at(-1).phase, "integrated");
+          const state = read();
+          assert.ok(state.transaction);
+          assert.notEqual(role === "task" ? state.attempts.at(-1).phase : state.jobs.at(-1).phase, "integrated");
         });
         await t.test(`${role} rejects polluted committed recovery ${name}`, () => {
           git(path, "reset", "--hard", before); save(structuredClone(pending));
@@ -51,8 +53,9 @@ if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
           const head = git(path, "rev-parse", "HEAD");
           assert.throws(invoke, /planning|runtime|artifact/i);
           assert.equal(git(path, "rev-parse", "HEAD"), head);
-          assert.ok(read().transaction);
-          assert.notEqual(role === "task" ? read().attempts.at(-1).phase : read().jobs.at(-1).phase, "integrated");
+          const state = read();
+          assert.ok(state.transaction);
+          assert.notEqual(role === "task" ? state.attempts.at(-1).phase : state.jobs.at(-1).phase, "integrated");
         });
       }
       git(path, "reset", "--hard", before); save(structuredClone(pending));
@@ -71,3 +74,19 @@ if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
   });
 }
 
+
+// Exercise the complete spelling matrix directly, keeping native lifecycle
+// coverage above for both task and repair transactions and recovery states.
+test("Store artifact guards reject every protected path spelling", t => {
+  const f = storePlanningFixture(t);
+  const base = git(f.code, "rev-parse", "HEAD");
+  for (const name of ["openspec/changes/other/tasks.md", ".openspec-runner/state.json", "OpenSpec/other.md", ".OPENSPEC-RUNNER/evidence.json"]) {
+    git(f.code, "reset", "--hard", base);
+    mkdirSync(dirname(join(f.code, name)), { recursive: true });
+    writeFileSync(join(f.code, name), "evidence\n");
+    git(f.code, "add", "--", name);
+    assert.throws(() => assertStoreCodeIndex(f.code), /artifact|planning|runtime/i);
+    git(f.code, "commit", "-m", "Forbidden artifact");
+    assert.throws(() => assertStoreCodeHistory(f.code, base, "HEAD"), /artifact|planning|runtime/i);
+  }
+});

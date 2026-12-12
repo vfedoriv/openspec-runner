@@ -1,3 +1,4 @@
+import { commitMetadata } from "./system.js";
 import { validateResolvedSettings } from "./harnesses/types.js";
 import { decodeModelPolicySnapshot } from "./model-policy.js";
 import type { ModelPolicySnapshot } from "./model-policy-types.js";
@@ -826,8 +827,6 @@ export class CoordinationStore {
   readonly root: string;
   readonly featureId: string;
   readonly directory: string;
-  private validatedHead?: string;
-  private immutableObjects = new Map<string, string>();
   private cachedSnapshot?: CoordinationSnapshot;
   private cachedApproval?: { key: string; id?: string };
   constructor(options: { root: string; featureId: string }) {
@@ -865,29 +864,29 @@ export class CoordinationStore {
     });
   }
   private validateHistory(head: string) {
-    if (head === this.validatedHead) return;
-    const history = git(this.root, "rev-list", "--first-parent", "--reverse", head).split("\n");
-    const previousIndex = this.validatedHead ? history.indexOf(this.validatedHead) : -1;
-    const objects = previousIndex >= 0 ? new Map(this.immutableObjects) : new Map<string, string>();
-    for (const revision of history.slice(previousIndex + 1)) {
-      const records = this.entries(revision).filter(entry => entry.path !== `${this.directory}/manifest.yaml`);
-      const present = new Set(records.map(entry => entry.path));
-      for (const path of objects.keys()) if (!present.has(path)) throw new Error(`Immutable coordination record deleted after authoritative introduction: ${path}`);
-      for (const entry of records) {
-        const original = objects.get(entry.path);
-        if (original && original !== entry.object) throw new Error(`Immutable coordination record bytes changed after authoritative introduction: ${entry.path}`);
-        objects.set(entry.path, entry.object);
-      }
+    // Compare every commit to its first parent in one traversal. A rename
+    // must surface as a deletion, and a merge can introduce a new record.
+    const changes = gitRaw(this.root, "log", "--first-parent", "--full-history", "--diff-merges=first-parent",
+      "--root", "--no-renames", "--no-abbrev", "--raw", "-z", "--format=", "--no-color", "--no-show-signature",
+      "--ignore-submodules=none", head, "--", this.directory).split("\0");
+    if (changes.pop() !== "") throw new Error("Incomplete coordination history");
+    for (let i = 0; i < changes.length; i += 2) {
+      const match = /^:(\d+) (\d+) ([a-f0-9]+) ([a-f0-9]+) ([ADMT])$/.exec(changes[i]);
+      if (!match) throw new Error("Invalid coordination history entry");
+      const path = safeContextPath(changes[i + 1]);
+      const [, , mode, before, after, status] = match;
+      if (status !== "D" && !["100644", "100755"].includes(mode)) throw new Error("Coordination history cannot contain symlinks or non-files");
+      if (path === `${this.directory}/manifest.yaml`) continue;
+      if (status === "D") throw new Error(`Immutable coordination record deleted after authoritative introduction: ${path}`);
+      if (status !== "A" && before !== after) throw new Error(`Immutable coordination record bytes changed after authoritative introduction: ${path}`);
     }
-    this.immutableObjects = objects;
-    this.validatedHead = head;
   }
   readSnapshot(options: { revision?: string } = {}): CoordinationSnapshot {
     const head = options.revision ?? git(this.root, "rev-parse", "HEAD");
-    this.validateHistory(head);
     // Only committed identities are cached; callers receive their own mutable copy.
     if (this.cachedSnapshot?.head === head) return structuredClone(this.cachedSnapshot);
     const entries = this.entries(head), manifestEntry = entries.find(e => e.path === `${this.directory}/manifest.yaml`);
+    this.validateHistory(head);
     committedBlobs({ root: this.root, objects: entries.map(entry => entry.object) });
     if (!manifestEntry) throw new Error(`Missing committed feature manifest: ${this.featureId}`);
     const manifest = decodeManifest({ value: committedBlob({ root: this.root, object: manifestEntry.object }).toString("utf8") });
@@ -998,9 +997,8 @@ export class CoordinationStore {
     const currentEntries = this.entries(head), existing = currentEntries.find(e => e.path === options.path);
     const payloadDigest = createHash("sha256").update(options.bytes).digest("hex");
     if (existing && !committedBlob({ root: this.root, object: existing.object }).equals(options.bytes)) throw new Error("Immutable record bytes differ for existing identity");
-    const message = git(this.root, "show", "-s", "--format=%B", head);
     const marker = `Runner-Operation: ${options.operationId}\nRunner-Payload: ${payloadDigest}`;
-    const parents = git(this.root, "show", "-s", "--format=%P", head).split(" ");
+    const { parents, message } = commitMetadata(this.root, head);
     const recovered = !!existing && message.includes(marker) && parents.length === 1 && parents[0] === options.expectedHead;
     if (head !== options.expectedHead && !recovered) throw new Error(`Coordination head changed: expected ${options.expectedHead}, found ${head}; reconcile Git history`);
     if (existing) {
