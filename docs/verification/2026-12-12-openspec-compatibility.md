@@ -12,7 +12,31 @@ Host: Microsoft Windows 10.0.26300 (Windows 11 Pro), x64, PowerShell 7.7.0, Node
 | Launch guards before allocation | 1 PASS | 1 PASS | 1 PASS | 3 |
 | Native ready + lifecycleError rejected by decoder | n/a | 1 PASS | 1 PASS | 2 |
 
-Final `pnpm test` is pending controller final verification. Baseline interruption/known failures remain pending controller disposition. Native passes do not claim completion of that repository gate or the wider lifecycle acceptance matrix.
+Final `pnpm test` on source `654dcee` completed with exit 1 on the host above. Nine failures match the unchanged-code baseline by exact test name and distinguishing diagnostic; a tenth failure exposed outdated fake OpenSpec operation-help output in the Store settings acceptance fixture. Test-only commit `e14bd1c` corrects the fake operation help; the previously failing phased Store settings case passed on the focused rerun. The full repository gate is not green, and native passes do not establish the wider lifecycle acceptance matrix.
+
+| Repository check | Result |
+|---|---|
+| `pnpm test` (includes TypeScript build) | 1145 tests; 925 pass, 10 fail, 210 skipped; 0 cancelled, 0 todo |
+| `pnpm pack --dry-run` | PASS |
+| Local documentation link check | 35 links resolve |
+
+The full run took 2895240.8466 ms. The unchanged-code baseline at `ba97180e53120132451a36696db0b9d34d4e9ecc` was interrupted during `store-only-multi-repo`; its original log has no complete aggregate. The resumed tail reports 99 tests, 93 pass, 1 fail and 5 skipped. A separate direct diagnostic rerun reproduced the earlier eight failures (8 tests, 8 fail). These overlapping records establish the nine known failures below; their counts must not be added into an invented full baseline total.
+
+| Baseline failure recurring in final run | Matching distinguishing diagnostic |
+|---|---|
+| current snapshots require valid policy and portable context settings | Expected `/integer/`; actual `Unsupported resolved settings; regenerate and obtain fresh approval using effort and a positive contextWindowTokens`. |
+| Copilot CLI grants the selected Store runtime on launch and resume | `Unsupported Copilot model or effort`. |
+| Store launch rejects hosts without scoped write-denial support before dispatch | Expected `/Store workers require --deny-tool/`; actual `Unsupported Copilot model or effort`. |
+| single Fusion-labelled selector stays opaque, ignores Copilot effort metadata, and preserves stale saved choices | Actual efforts low/high, defaultEffort high, effortSupport supported; expected undefined/undefined/unsupported. |
+| harness changes validate untouched overrides and never borrow another harness default | Missing expected exception matching `/task 1.1\|effort/i`. |
+| shared real fixture initializes explicit Copilot model without Codex configuration | `Copilot requires an explicit model; calling-session inheritance is unavailable`. |
+| hooks-disabled scenario accepts exact early launch rejection without any worker | Actual `FAIL`; expected `BLOCKED`. |
+| repair acceptance fixture plants an independently reviewable LF policy defect | `Copilot requires an explicit model; calling-session inheritance is unavailable`. |
+| copilot-vscode supervises implementation, review, repair and integration | `planning-rules --agent copilot-vscode --json` exits 1: `Unknown harness or planning policy excludes this harness`. |
+
+The additional failure is `Store settings acceptance in a standard Windows child`, with nested `phased disposable Store settings preserve cancel bytes and isolate every save`: expected exit 0, got 1 after `OpenSpec config path capability unavailable; inspect installed help`. Its fake CLI returned generic `--json --string` help for config path/unset, which fails the new positive operation-help requirement. The child reported 4 tests, 3 pass and 1 fail; those nested counts are already represented by the outer test and must not be added to the full-suite totals. Diagnostic matching above excludes timings, absolute checkout paths and incidental asynchronous stack frames.
+
+After `e14bd1c`, `node test/helpers/run-tests.mjs test/store-settings-acceptance.test.mjs` still exited 1: its outer standard-Windows-child test failed, with nested 4 tests, 3 pass and 1 fail. The original phased Store settings case, renewal/import replacement case and launch contention case passed. The import contention case instead received `Repository is locked` where it expected `/committed|planning.*bytes|dirty|changed/i`. A subsequent standard-Windows-child run selecting that import contention case passed: 1 test, 1 pass, 0 fail, 0 skipped in 30269.8188 ms. This records an observed lock-timing flake; synchronization was not changed or established fixed. No further full-suite run was performed after the fixture-only change, so the last whole-suite result remains 1145/925/10/210, not a claimed nine-failure rerun. Production code was unchanged by the fixture repair; focused evidence covers the corrected fake-help case, while the repository release gate remains non-green.
 
 ## CLI provenance and isolation
 
@@ -82,3 +106,18 @@ Separately, native `instructions apply` on both newer versions exited 0 with `st
 ## Exploratory failures retained separately
 
 Four initial 2.1.1 Store driver attempts failed during preparation; only the subsequently completed six-operation PASS run is counted. Initial lifecycle fixtures used a session model and stopped at fake-provider version discovery, or asserted the wrong diagnostic. A duplicate action-map-key fixture made native 2.3.0/2.4.0 return ready plus `Duplicate action id 'check' in lifecycle.actions.`, because upstream deliberately parses with `uniqueKeys: false`; runner launch rejected it earlier at YAML uniqueness parsing. That exploratory case is distinct from the final valid-YAML duplicate-trigger decoder proof. An intermediate one-trigger fixture did not reproduce lifecycleError and was superseded. None of these exploratory failures is counted as an acceptance pass.
+
+## Execution rulings and deferred minor finding
+
+The following ledger entries preserve the implementation decisions, costs and deferred finding verbatim.
+
+```text
+Ruling: Use PowerShell to generate briefs, review packages and ledger — bundled bash resolves as WSL and cannot access Windows skill paths — equivalent artifacts retain all requirements.
+Ruling: Use isolated worktree at declared desktop location — authorized implementation requires isolation and preserves unrelated staged IDE files in original checkout.
+Ruling: Baseline suite runs in unchanged original checkout, log in plan scratch — avoids compiled-output races while implementation builds in worktree. Initial worktree baseline was interrupted before implementation builds.
+Task 2: minor (deferred): host-dependent Git line-ending warnings in final passing fixture output; isolate fixture Git configuration.
+Ruling: Resume interrupted unchanged-code baseline from store-only-multi-repo onward in baseline-tail.log — usage-limit interruption killed original run; prior log preserves earlier named failures, tail covers interrupted/unstarted files. Final full pnpm test remains required; aggregate baseline counts cannot be claimed.
+Ruling: Extend Task 3 to planning-source scratch teardown and regression — external OpenSpec reads can create nested planning data before rmSync; cost is retained temporary trees and a preservation diagnostic potentially replacing the upstream error.
+```
+
+
