@@ -43,3 +43,55 @@ and provider controls remain outside scope. No global configuration was saved.
 The parent-request boundary remains unchanged, with no routing-disable proof and
 no effective model/effort/tier observations. Authenticated prompt-bearing initial
 and resume checks were not performed and require separate authorization.
+
+## Independent final branch verification
+
+Root independently verified baseline `8e8a5f6`: `pnpm run build` exited 0.
+The explicit twelve-file focused union exited 0: 197 total, 180 passed,
+17 unchanged Windows platform skips, 0 failed; duration 208528.9526 ms.
+The union was the eleven changed files listed in
+`.superpowers/sdd/2026-12-11-copilot-cli-model-policy/final-test-files.txt`
+plus `test/model-policy-enforcement.test.mjs`:
+
+- `test/copilot-config.test.mjs`
+- `test/copilot-model-discovery.test.mjs`
+- `test/copilot-model-policy-capabilities.test.mjs`
+- `test/copilot-model-policy-enforcement.test.mjs`
+- `test/copilot-model-policy-state.test.mjs`
+- `test/copilot-model-policy.test.mjs`
+- `test/dashboard-planning-interaction.test.mjs`
+- `test/dashboard-planning-review.test.mjs`
+- `test/dashboard-planning.test.mjs`
+- `test/model-policy-cli.test.mjs`
+- `test/model-policy.test.mjs`
+- `test/model-policy-enforcement.test.mjs`
+
+This included actual CLI JSON/check/recommendation/guidance/dry-run fixtures.
+The final fix wave did not rerun that union.
+
+## Final review fixes and covering rerun
+
+The child probe now omits null/non-object/array rows and rows whose id is not a
+string. Optional names are emitted only when strings. Valid string ids retain
+all bytes, including whitespace and protocol DEL/ESC fixtures; catalog selector
+validation remains a separate boundary. Nested provider/config payloads in ids
+or names cannot cross child or public discovery JSON. Missing metadata remains
+unknown, genuine empty lists remain explicit, and timeout/signal/stop behavior
+was unchanged. The primary README assignment table now describes harness-specific
+model, effort, numeric context, tier, omission/null and patch-removal semantics.
+
+RED: `node --test --test-name-pattern="excludes malformed SDK identities|omits non-object SDK model rows" test/copilot-model-discovery.test.mjs`
+exited 1: 3 total, 0 passed, 3 failed, 0 skipped; duration 1232.5593 ms.
+Both child and public identity assertions exposed nested
+`identity-secret-sentinel` payloads; the non-object row fixture lost the valid
+row because normalization failed. An initial combined null/identity fixture also
+failed (2 total, 2 failed; 923.1259 ms) before it was separated to expose leakage
+directly rather than have null handling mask it.
+
+GREEN: `pnpm run build` completed successfully, followed by
+`node --test test/copilot-model-discovery.test.mjs test/copilot-model-policy-capabilities.test.mjs`
+exit 0: 47 total, 30 passed, 17 unchanged Windows platform skips, 0 failed;
+duration 15565.4158 ms. This covers both secret-exclusion boundaries, malformed
+rows, valid opaque selectors, unknown/empty metadata and CLI capability fixtures.
+No authenticated prompt, global configuration save, dependency change or live
+initial/resume execution was performed.

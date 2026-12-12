@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const execute = promisify(execFile);
 const dist = fileURLToPath(new URL("../dist", import.meta.url));
 
-async function discover(t, { kind = "file", sdk = true, windows = false, discover = true, spaces = false, control = false, uncertain = false, interruptSignal = "SIGINT", selector = "fixture-exact-selector", catalog = false, invalidUtf8 = false, metadata = {}, failure } = {}) {
+async function discover(t, { kind = "file", sdk = true, windows = false, discover = true, spaces = false, control = false, uncertain = false, interruptSignal = "SIGINT", selector = "fixture-exact-selector", catalog = false, invalidUtf8 = false, metadata = {}, rows, rawProbe = false, failure } = {}) {
   const root = mkdtempSync(join(tmpdir(), "copilot-discovery-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const cwd = join(root, "unrelated checkout"), bin = join(root, spaces ? "PATH bin $literal & spaces" : "isolated-bin");
@@ -48,7 +48,7 @@ async function discover(t, { kind = "file", sdk = true, windows = false, discove
     export class CopilotClient {
       constructor(options) { if (readFileSync(process.env.COPILOT_HOME + "/settings.json", "utf8") !== '{"model":"unchanged","token":"fixture-secret"}\\n') throw Error("Provider config mutation"); if(options.mode !== "coding-agent" || options.connection || options.runtime.workingDirectory !== process.cwd() || options.runtime.baseDirectory !== undefined) throw Error("v2 explicit runtime/cwd/config contract"); record({ constructor: options }); }
       async start() { record('start'); if (${JSON.stringify(failure)} && !['list','stop'].includes(${JSON.stringify(failure)})) throw Error(${JSON.stringify(failure)} + ' secret-provider-detail'); }
-      async listModels() { record('listModels'); if (${JSON.stringify(failure)} === 'list') throw Error('authentication required secret-provider-detail'); return [{ id: ${JSON.stringify(selector)}, name: 'Fixture model', ...${JSON.stringify(metadata)} }]; }
+      async listModels() { record('listModels'); if (${JSON.stringify(failure)} === 'list') throw Error('authentication required secret-provider-detail'); return ${rows === undefined ? `[{ id: ${JSON.stringify(selector)}, name: 'Fixture model', ...${JSON.stringify(metadata)} }]` : JSON.stringify(rows)}; }
       async createSession() { record('INFERENCE'); throw Error('No inference permitted'); }
       async stop() { record('stop'); if (${JSON.stringify(failure)} === 'stop') return [Error('secret-provider-detail')]; return []; }
     }
@@ -65,6 +65,7 @@ async function discover(t, { kind = "file", sdk = true, windows = false, discove
     ${catalog ? "const { modelCatalog } = await import('./dist/model-catalog.js');" : ""}
     console.log(JSON.stringify(await ${catalog ? `modelCatalog('copilot', ${JSON.stringify(cwd)})` : `copilotHarness.models({ discover: ${discover}, cwd: ${JSON.stringify(cwd)} })`}));
   `);
+  if (rawProbe) writeFileSync(script, `process.argv[2] = ${JSON.stringify(executable)}; await import("./dist/harnesses/copilot-model-probe.js");`);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "path"));
   env.PATH = bin;
   env.COPILOT_HOME = providerHome;
@@ -274,4 +275,29 @@ test("Copilot genuine empty capability lists remain explicit", async t => {
   const { result } = await discover(t, { metadata: { supportedReasoningEfforts: [], supportedContextTiers: [] } });
   assert.deepEqual(result.models[0].supportedReasoningEfforts, []);
   assert.deepEqual(result.models[0].supportedContextTiers, []);
+});
+
+// Removing runtime identity validation must expose nested SDK data at both boundaries.
+for (const rawProbe of [true, false]) {
+  test(`Copilot ${rawProbe ? "child probe" : "public discovery"} excludes malformed SDK identities`, async t => {
+    const secret = { providerConfig: { secret: "identity-secret-sentinel" } };
+    const rows = [
+      ...[secret, [secret], null, 42, true].map(id => ({ id, name: secret })),
+      ...[secret, [secret], null, 42, true].map((name, index) => ({ id: `valid-${index}`, name })),
+      { id: "  Opaque-Selector  ", name: "Valid name" },
+    ];
+    const { result } = await discover(t, { rows, rawProbe });
+    const models = rawProbe ? result : result.models;
+    assert.deepEqual(models, [
+      { id: "valid-0" }, { id: "valid-1" }, { id: "valid-2" },
+      { id: "valid-3" }, { id: "valid-4" },
+      { id: "  Opaque-Selector  ", name: "Valid name" },
+    ]);
+    assert.doesNotMatch(JSON.stringify(result), /identity-secret-sentinel|providerConfig/);
+  });
+}
+
+test("Copilot discovery omits non-object SDK model rows", async t => {
+  const { result } = await discover(t, { rows: [null, [], 42, true, "invalid", { id: "valid" }] });
+  assert.deepEqual(result.models, [{ id: "valid" }]);
 });

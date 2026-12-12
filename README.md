@@ -924,12 +924,18 @@ tasks:
 
 | Field | Meaning |
 |---|---|
-| `model` | Model identifier, or `session`; omission also inherits the launch session |
-| `effort` | Explicit supported Codex effort, or intentional Claude CLI default by omission |
+| `model` | Harness-specific model identifier. Codex supports `session` and calling-session inheritance; Claude resolves task or inherited/config models (`session` requires an inherited model); Copilot requires a concrete task or role/config model. Copilot rejects exact `auto`, `fusion`, and `session` |
+| `effort` | Supported effort for the selected Codex, Claude, or Copilot model. Task omission inherits a compatible same-model/harness setting; task null selects the harness default; a settings patch with `remove: true` restores inheritance |
 | `taskType` | Explicit declared classification required by typed implementation rules |
-| `contextWindowTokens` | Optional supported runtime context override; separate from declared capacity |
+| `contextWindowTokens` | Optional supported numeric runtime context override for Codex; unsupported for Claude and forbidden for Copilot. Task omission inherits for the same model/harness; null selects the harness default and a settings patch with `remove: true` restores inheritance. Separate from declared capacity |
+| `contextTier` | Copilot only: `default` or `long_context`. Task omission inherits a compatible same-model/harness tier; task null selects the harness default (no flag); explicit `default` sends `--context default`; a settings patch with `remove: true` restores inheritance |
 | `dependsOn` | Task numbers that must be integrated before launch |
 | `parallel` | Whether the task may overlap other explicitly parallel tasks; omission is `false` |
+
+Profiles and role inputs are complete settings tuples: omitted effort/tier uses the
+harness default and null is invalid. Applying a Copilot profile writes task null
+for omitted dimensions; changing model/harness clears dependent dimensions unless
+a complete compatible replacement is supplied.
 
 Dependencies must reference existing tasks and the graph must be acyclic.
 Previously completed checkboxes in the initial committed baseline count as
