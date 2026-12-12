@@ -22,7 +22,7 @@ and [compact native receipts](verification/2026-12-12-openspec-compatibility-nat
 | Native Store smoke | 8 scenarios per release; 24/24 total | PASS |
 | Unsupported declarations before launch allocation | 3/3; preset on 2.1.1, lifecycle on 2.3.0/2.4.0 | PASS |
 | Native ready + lifecycleError instruction decoding | 2/2 on 2.3.0/2.4.0; distinct from earlier launch guards | PASS |
-| Final repository pnpm test | Pending controller final verification and baseline interruption/known-failure disposition | PENDING |
+| Final repository pnpm test | Completed: 1145 tests, 925 pass, 10 fail, 210 skipped; 9 baseline failures. Fixture corrected and focused case passed; observed contention flake passed isolated rerun. See [verification](verification/2026-12-12-openspec-compatibility.md). | NON-GREEN |
 
 Linux/macOS and wider provider lifecycle behavior are unverified by these rows.
 Exploratory driver/fixture failures are distinguished in the linked record.
