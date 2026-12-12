@@ -204,3 +204,12 @@ test("exclusive creation never overwrites a file appearing at publication", asyn
  await assert.rejects(settings.editUpstreamStoreSettings(target, p, preview.token), /EEXIST|exist/i);
  assert.equal(readFileSync(target.path, "utf8"), "concurrent publication\n");
 });
+
+test("settings refuse unsupported declarations while preserving their source", () => {
+  for (const declaration of ["preset: team", "lifecycle: {}", "store: {id: team}", "operations: {apply: {before: [review]}}"] ) {
+    const source = Buffer.from(`schema: spec-driven\n${declaration}\n`);
+    const before = Buffer.from(source);
+    assert.throws(() => api.openSpecSettingsPatch(source, patch(["context"], "new"), caps), /unsupported/i);
+    assert.deepEqual(source, before);
+  }
+});

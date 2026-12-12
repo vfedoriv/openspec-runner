@@ -1,3 +1,4 @@
+import { assertSupportedOpenSpecConfiguration, assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
 import { isMap, parseDocument, visit } from "yaml";
 export { readStoreConnections, editStoreConnections, storeConnectionArguments } from "./store-connections.js";
 import { isAbsolute } from "node:path";
@@ -11,6 +12,7 @@ export type OpenSpecSettingsCapabilities = { version?: string; schemas: string[]
 export async function readOpenSpecSettingsCapabilities(cwd: string): Promise<OpenSpecSettingsCapabilities> {
   const result: OpenSpecSettingsCapabilities = { schemas: [], reasons: [] };
   try {
+    assertSupportedOpenSpecDeclarations(cwd);
     result.version = run("openspec", ["--version"], cwd, 10000);
     const help = run("openspec", ["schemas", "--help"], cwd, 10000);
     if (!help.includes("--json")) throw new Error("OpenSpec schemas --json is unavailable; upgrade OpenSpec");
@@ -41,6 +43,7 @@ const own = (v: object, key: string) => Object.prototype.hasOwnProperty.call(v, 
 const list = (v: unknown) => Array.isArray(v) && v.every(item => typeof item === "string");
 export function validateOpenSpecSettings(value: unknown, capabilities?: OpenSpecSettingsCapabilities, ownerId?: string) {
   if (!object(value)) throw new Error("OpenSpec settings require a mapping");
+  assertSupportedOpenSpecConfiguration(value);
   if (typeof value.schema !== "string" || !value.schema.trim()) throw new Error("An explicit nonempty schema is required");
   if (capabilities && !capabilities.schemas.includes(value.schema)) throw new Error(`Unknown OpenSpec schema: ${value.schema}; select an available project schema`);
   if (value.context !== undefined && (typeof value.context !== "string" || Buffer.byteLength(value.context) > 51200)) throw new Error("Context must be text at most 51,200 UTF-8 bytes");

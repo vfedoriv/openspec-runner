@@ -1,3 +1,4 @@
+import { assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
 import { existsSync, readFileSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { storeProjectRoot } from "./store-setup.js";
@@ -68,6 +69,7 @@ async function diagnose(cwd: string, selected?: string, planningProject?: string
   }, assignment => `Current Store assignment ${assignment}`);
 
   inspect("openspec", () => run("openspec", ["--version"], planningProject ?? root, 10000), version => `OpenSpec ${version || "CLI responded"}`);
+  inspect("openspec-declarations", () => assertSupportedOpenSpecDeclarations(planningProject ?? root, scope?.change), () => "OpenSpec declarations support runner operations");
   const harness = getHarness(selected ?? config?.defaultAgent);
   const configured = config?.agents[harness.id];
   const model = configured?.defaultModel ?? config?.defaultModel;

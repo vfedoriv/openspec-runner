@@ -958,7 +958,7 @@ override restores inheritance after the next read.
 
 OpenSpec project edits require recognized 2.1 public schema/context capabilities
 and a root matching the selected planning project. Machine connection operations
-require the supported 2.1.1 public CLI command/help contract. Missing or incompatible
+require verified OpenSpec 2.1.1, 2.3.0 or 2.4.0 and the public CLI help contract for the selected operation. Missing or incompatible
 OpenSpec leaves runner settings independently available and reports the blocked
 upstream operation. Existing unknown upstream keys are retained; unsupported
 harness options cannot be edited. Legacy runner/manifest formats are not silently
@@ -981,3 +981,24 @@ or worktrees by hand to force a replacement through.
 
 See the [model policy guide](model-policy-guide.md) for CLI scoping, access and
 mapping precedence, catalog provenance and current-v2 regeneration.
+
+
+OpenSpec Store discovery runs help only and does not execute configured actions or
+change global settings.
+
+| OpenSpec release | Store operations |
+| --- | --- |
+| 2.1.1 | List, doctor, register, unregister, setup, select/clear default |
+| 2.3.0 | Same verified contracts as 2.1.1 |
+| 2.4.0 | Same verified contracts as 2.1.1 |
+| Other releases | Inspection with proven read contracts; mutations blocked |
+
+Each mutation checks its own flags, binds version, help, executable and project
+identity to its preview, then validates response JSON and observed postconditions.
+Missing setup flags block setup without disabling unrelated default selection.
+Native platform verification is reported separately; this table describes runner
+contract checks. Configured presets, lifecycle actions and new map-form Store
+pointers are unsupported for new runner operations until consumers are implemented.
+Remove unsupported declarations in a reviewed change or use upstream OpenSpec.
+Resolve conflicting config.yaml/config.yml files first. Passive dashboard views
+and recovery records remain available; doctor reports problems without running actions.

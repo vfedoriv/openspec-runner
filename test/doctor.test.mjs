@@ -141,3 +141,18 @@ test("doctor reports an uncommitted runner config and still probes its backends"
   assert.equal(checks.find(item => item.id === "config-commit").status, "blocked");
   assert.equal(checks.find(item => item.id === "worktrees").status, "ready");
 });
+
+test("doctor reports unsupported OpenSpec declarations without dropping existing checks", t => {
+  const f = fixture(t);
+  f.config({ version: 2, defaultAgent: "codex", agents: { codex: { defaultModel: "session" } }, worktrees: "git", terminal: "manual" });
+  writeFileSync(join(f.root, "openspec", "config.yml"), "preset: team\n");
+  const response = f.invoke("--json");
+  const report = JSON.parse(response.stdout);
+  const checks = Object.fromEntries(report.checks.map(check => [check.id, check]));
+  assert.equal(response.status, 1);
+  assert.equal(checks["openspec-declarations"].status, "blocked");
+  assert.match(checks["openspec-declarations"].message, /preset.*unsupported/i);
+  assert.equal(checks.openspec.status, "ready");
+  assert.ok(checks.harness);
+  assert.ok(checks.live);
+});
