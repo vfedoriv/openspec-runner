@@ -21,6 +21,10 @@ Start with the guide for the workflow you want to use.
 | [Shared recovery verification](SHARED_RECOVERY_VERIFICATION.md) | Maintainers checking assignment retirement and nested Store archives | Retained evidence, interruption/race tests and exact archive scope |
 | [Maintenance priorities](maintenance-priorities.md) | Maintainers choosing the next fixes | Current required gates and deferred work |
 
+## Proposed improvements
+
+The [OpenSpec 2.3 and 2.4 adoption roadmap](superpowers/plans/2026-12-12-openspec-roadmap.md) links the design, feature plans, dependencies and release checks. Its proposed commands and settings describe future work.
+
 ## Verification maintenance
 
 - [Dated acceptance evidence](verification/2026-11-21-acceptance.md)
