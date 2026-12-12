@@ -1,3 +1,4 @@
+import { readOperation } from "./openspec-instructions.js";
 import { withOptionalStoreSettingsMutation } from "./store-settings-mutation.js";
 import { assertSettingsPolicy, assertObservedModelPolicy, preflightSettings, createPolicyPreflight } from "./model-policy-enforcement.js";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -727,6 +728,7 @@ export class Feature {
       if (!s.archive) {
         const preview = this.finalPreview(change);
         if (s.finalApproval?.token !== preview.token) throw new Error("Final user approval is required before archival");
+        readOperation(path, "archive", change);
         const dir = resolve(path, "openspec/changes/archive");
         s.archive = { before: r.head, marker: `openspec-runner-archive:${randomUUID()}`, phase: "started",
           directories: existsSync(dir) ? readdirSync(dir) : [] };
@@ -738,6 +740,7 @@ export class Feature {
         if (head === tx.before) {
           if (tx.phase === "started" && existsSync(resolve(path, "openspec/changes", change))) {
             if (!clean(path)) throw new Error("Partial archival edits require inspection; finish OpenSpec archival before retrying");
+            readOperation(path, "archive", change);
             run("openspec", ["archive", change, "--yes", "--json"], path);
           }
           if (existsSync(resolve(path, "openspec/changes", change))) throw new Error("OpenSpec did not archive the active change");

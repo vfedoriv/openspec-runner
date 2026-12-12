@@ -135,3 +135,14 @@ test("missing unset help blocks default clearing before any mutation", t => {
   const calls = readFileSync(join(f.root, "calls"), "utf8").trim().split("\n").map(JSON.parse);
   assert.equal(calls.filter(args => args[1] === "unset" && !args.includes("--help")).length, 0);
 });
+
+test("unregister impact recognizes scalar and dedicated checkout map pointers", t => {
+  const f = fixture(t); mkdirSync(join(f.store, "openspec"));
+  const path = join(f.store, "openspec", "config.yaml");
+  for (const pointer of ["store: team\n", "store:\n  id: team\n  checkout: dedicated\n"]) {
+    writeFileSync(path, pointer);
+    const result = f.run('console.log(JSON.stringify(api.editStoreConnections({kind:"unregister",id:"team"})))');
+    assert.ok(result.before.localReferences.some(reference => reference.id === "team" && reference.path === path));
+    assert.equal(readFileSync(path, "utf8"), pointer);
+  }
+});

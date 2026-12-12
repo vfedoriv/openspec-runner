@@ -112,7 +112,8 @@ function localReferences(stores: StoreConnections["stores"]) {
         if (!bytes) continue;
         const value = parse(Buffer.from(bytes, "base64").toString("utf8"), { uniqueKeys: true });
         for (const reference of value?.references ?? []) { const id = typeof reference === "string" ? reference : reference?.id; if (typeof id === "string") references.push({ id, path }); }
-        if (typeof value?.store === "string") references.push({ id: value.store, path });
+        const pointer = typeof value?.store === "string" ? value.store : value?.store?.id;
+        if (typeof pointer === "string") references.push({ id: pointer, path });
       } catch (error) { observations.push({ path, error: String(error) }); }
     }
   }

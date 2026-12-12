@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join, delimiter } from "node:path";
 import { deliveredStoreFixture } from "./helpers/store-coordination-fixture.mjs";
 import { coordinationRuntimePath } from "../dist/coordination-runtime.js";
@@ -21,10 +21,13 @@ test("Store archives three component projects and shared planning in one recover
   assert.deepEqual(new Set(Object.values(preview.targets).map(target => target.repository)), new Set(["contracts"]));
   assert.equal(new Set(Object.values(preview.targets).map(target => target.base)).size, 1);
   const bin = join(f.dir, "bin"); mkdirSync(bin);
-  const control = join(f.dir, "archive-control.json"); writeFileSync(control, JSON.stringify({ fail: true }));
+  const control = join(f.dir, "archive-control.json"); writeFileSync(control, JSON.stringify({ fail: true, lifecycleError: true }));
   executable(join(bin, "openspec"), `
 const fs=require('node:fs'),path=require('node:path');
 const state=JSON.parse(fs.readFileSync(${JSON.stringify(control)},'utf8'));
+if(process.argv[2]==='instructions'){console.log(JSON.stringify(state.lifecycleError&&path.basename(process.cwd())==='web'?{state:'ready',lifecycleError:{message:'duplicate action',issues:['duplicate ID'],fix:'Rename it'}}:{}));process.exit(0);}
+if(process.argv[2]!=='archive') throw new Error('Unexpected command');
+state.archiveCalls=(state.archiveCalls||0)+1;fs.writeFileSync(${JSON.stringify(control)},JSON.stringify(state));
 const change=process.argv[3],root=path.join(process.cwd(),'openspec');
 const destination=path.join(root,'changes','archive','2026-11-19-'+change);
 fs.mkdirSync(path.dirname(destination),{recursive:true});fs.renameSync(path.join(root,'changes',change),destination);
@@ -42,6 +45,10 @@ console.log('Archived '+process.cwd());
   git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Unrelated Store documentation");
   assert.equal(f.c.archivePreview({ scope }).token, preview.token);
   const input = { scope, id: "archive", operationId: "archive", expectedHead: f.head(), token: preview.token };
+  assert.throws(() => f.c.prepareArchive(input), /duplicate/i);
+  const archiveInvocations = JSON.parse(readFileSync(control, "utf8")).archiveCalls ?? 0;
+  assert.equal(archiveInvocations, 0);
+  writeFileSync(control, JSON.stringify({ fail: true }));
   assert.throws(() => f.c.prepareArchive(input), /Interrupted archive result/);
   const interrupted = f.c.inspectArchivePreparation({ operationId: "archive" });
   assert.equal(interrupted.targets.api.stage, "prepared"); assert.equal(interrupted.targets.web.stage, "failed");

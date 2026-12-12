@@ -1,5 +1,6 @@
 import { createModelPolicySnapshot, parseModelPolicy } from "./model-policy.js";
 import { readModelPolicy } from "./model-policy-source.js";
+import { assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -204,6 +205,7 @@ function withCommittedProject<T>(options: PinOptions, inspect: (root: string, cw
   }
 }
 function pinProject(options: PinOptions, root: string, cwd: string): StorePlanningSource {
+  assertSupportedOpenSpecDeclarations(cwd, options.change);
   const project = projectPath(options.openspecRoot), changeRoot = resolve(cwd, "openspec/changes", options.change);
   const context = resolveContext({ cwd, change: options.change, execute: options.execute, expectedProjectRoot: cwd });
   unredirectedStorePath(context.changeRoot);

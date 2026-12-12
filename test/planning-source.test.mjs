@@ -234,3 +234,29 @@ test("pinning retries when a finishing preview removes the runtime before scratc
   assert.equal(loadSourcePlan(absent).modelPolicy, null);
   assert.equal(absent.fingerprint, source.fingerprint);
  });
+
+test("ready lifecycle errors in the exact committed component block Store readiness", t => {
+  const f = storePlanningFixture(t), input = f.input(), source = pinStorePlan(input);
+  let validations = 0;
+  assert.throws(() => planning.validateStorePlanReadiness({ storeRoot: f.storeRoot, source, execute: request => {
+    if (request.args[0] === "instructions") return JSON.stringify({ state: "ready", lifecycleError: { message: "duplicate action", issues: ["duplicate ID"], fix: "Rename it" } });
+    if (request.args[0] === "validate") validations++;
+    return input.execute(request);
+  } }), /duplicate/i);
+  assert.equal(validations, 0);
+});
+
+test("Store pin discovery rejects committed presets before invoking an old CLI", t => {
+  const f = storePlanningFixture(t);
+  f.write("components/api/openspec/config.yaml", "schema: spec-driven\npreset: team\n");
+  git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Select unsupported preset");
+  let reads = 0;
+  assert.throws(() => pinStorePlan({ ...f.input(), revision: git(f.storeRoot,"rev-parse","HEAD"), execute: () => { reads++; return "{}"; } }), /preset.*unsupported/i);
+  assert.equal(reads, 0);
+});
+
+test("passive local plan inspection remains readable with unsupported presets", t => {
+  const f = storePlanningFixture(t), root = join(f.storeRoot, "components/api");
+  f.write("components/api/openspec/config.yaml", "schema: spec-driven\npreset: team\n");
+  assert.doesNotThrow(() => loadSourcePlan({ kind: "local", root, change: "demo" }));
+});

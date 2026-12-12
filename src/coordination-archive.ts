@@ -1,3 +1,4 @@
+import { readOperation } from "./openspec-instructions.js";
 import { coordinationJournalPath, coordinationRuntimePath } from "./coordination-runtime.js";
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -132,6 +133,18 @@ export function prepareApprovedArchive(options: { store: CoordinationStore; inpu
       return { path: `${store.directory}/events/${record.id}.json`, created: false, head: journal.expectedHead, operationId: record.operationId };
     });
     if (options.preview().token !== data.preview.token || !options.authorized(data.preview)) throw new Error("Archive approved inputs drifted since durable intent");
+    // Inspect every still-pending project at its approved base before the first
+    // archive or task edit. A later target must not invalidate a partial batch.
+    for (const [id, target] of Object.entries(data.preview.targets)) {
+      if (data.targets[id].stage !== "reserved") continue;
+      const root = options.roots[id], path = `${data.targets[id].path}-instructions`;
+      exactCheckout({ root, commit: target.base, path });
+      try {
+        const cwd = resolve(path, dirname(target.openspecRoot ?? "openspec"));
+        if (!containedPath(path, cwd) || !unredirectedPath(cwd)) throw new Error("Archive instruction project is redirected or outside checkout");
+        readOperation(cwd, "archive", target.change);
+      } finally { removeExactCheckout({ root, path }); }
+    }
     write({ id: `${input.id}-started`, operationId: `${input.operationId}-started`, payload: { type: "operation-started", targetOperationId: input.operationId, action: "archive", snapshotToken: input.token } });
     const results = [];
     for (const id of Object.keys(data.preview.targets)) {
@@ -145,6 +158,7 @@ export function prepareApprovedArchive(options: { store: CoordinationStore; inpu
         const paths = archivePaths(target.openspecRoot ?? "openspec", target.change);
         const cwd = resolve(receipt.path, dirname(target.openspecRoot ?? "openspec"));
         if (!containedPath(receipt.path, cwd) || !unredirectedPath(cwd) || !unredirectedPath(resolve(receipt.path, paths.tasks))) throw new Error("Archive planning root is redirected or outside checkout");
+        readOperation(cwd, "archive", target.change);
         if (target.tasksContent !== undefined) writeFileSync(resolve(receipt.path, paths.tasks), target.tasksContent);
         receipt.stage = "running"; save();
         try {

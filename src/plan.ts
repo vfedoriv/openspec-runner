@@ -1,4 +1,6 @@
 import { createModelPolicySnapshot } from "./model-policy.js";
+import { readInstructionResponse } from "./openspec-instructions.js";
+import { assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
 import type { ModelPolicySnapshot } from "./model-policy-types.js";
 import { readModelPolicy } from "./model-policy-source.js";
 import {
@@ -441,14 +443,10 @@ function openspecJson<T>(root: string, args: string[], execute?: OpenSpecExecuto
   }
 }
 export function readiness(root: string, change: string) {
+  assertSupportedOpenSpecDeclarations(root, change);
   const status = openspecJson(root, ["status", "--change", change, "--json"]);
   return { status, instructions: applyInstructions(root, change) };
 }
 export function applyInstructions(root: string, change: string, execute?: OpenSpecExecutor) {
-  const instructions = openspecJson<any>(root, ["instructions", "apply", "--change", change, "--json"], execute);
-  if (!["ready", "all_done"].includes(instructions.state))
-    throw new Error(
-      `OpenSpec is not ready: ${instructions.instruction ?? instructions.state}`,
-    );
-  return instructions;
+  return readInstructionResponse(root, "apply", change, execute);
 }
