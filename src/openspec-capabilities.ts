@@ -23,6 +23,19 @@ export function supportsOpenSpecFlags(help: string, flags: string[]): boolean {
   const tokens = new Set(help.match(/--[a-z][a-z0-9-]*/g) ?? []);
   return flags.every(flag => tokens.has(flag));
 }
+/** Commands without distinguishing flags still need positive command-specific help. */
+export function supportsOpenSpecCommand(help: string, command: string[]): boolean {
+  const contract = storeCommandContracts.find(candidate => candidate.command.join(" ") === command.join(" "));
+  if (!contract || !supportsOpenSpecFlags(help, contract.flags)) return false;
+  if (contract.flags.length) return true;
+  return help.split(/\r?\n/).some(line => {
+    const usage = /^\s*Usage:\s+openspec(?:\.exe)?\s+(.+)$/i.exec(line);
+    if (!usage) return false;
+    const words = usage[1].trim().split(/\s+/);
+    return command.every((word, index) => words[index] === word) &&
+      words.slice(command.length).every(word => /^[\[<]/.test(word));
+  });
+}
 export function verifiedOpenSpecVersion(version: string): boolean {
   return verifiedOpenSpecReleases.some(release => version === release || version.startsWith(`${release} `) || version.startsWith(`${release}\n`));
 }
@@ -34,9 +47,9 @@ export function probeOpenSpec(cwd: string, requested: Capability[], execute: Ope
     try {
       if (!verifiedOpenSpecVersion(version)) throw new Error(`Unverified OpenSpec ${version}; verified releases: ${verifiedOpenSpecReleases.join(", ")}`);
       if (capability !== "stores") throw new Error(`${capability} is unsupported for new runner operations; remove the declaration or use upstream OpenSpec and renew approval`);
-      for (const { command, flags } of storeCommandContracts) {
+      for (const { command } of storeCommandContracts) {
         const help = execute({ command: "openspec", args: [...command, "--help"], cwd });
-        if (!supportsOpenSpecFlags(help, flags)) throw new Error(`OpenSpec ${command.join(" ")} capability unavailable; inspect installed help`);
+        if (!supportsOpenSpecCommand(help, command)) throw new Error(`OpenSpec ${command.join(" ")} capability unavailable; inspect installed help`);
       }
       features[capability] = { available: true };
     } catch (error) { features[capability] = { available: false, reason: error instanceof Error ? error.message : String(error) }; }

@@ -1,4 +1,4 @@
-import { verifiedOpenSpecVersion, storeCommandContracts, supportsOpenSpecFlags, assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
+import { verifiedOpenSpecVersion, supportsOpenSpecCommand, assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
@@ -124,8 +124,7 @@ function capabilities(cwd: string, op?: StoreConnectionOperation) {
   const commands = [["store", "list"], ["store", "doctor"], ["config", "list"], ["config", "path"], ...(op ? op.kind === "default-store" ? [["config", op.id === null ? "unset" : "set"]] : [["store", op.kind]] : [])];
   const help = commands.map(command => plain([...command, "--help"], cwd));
   commands.forEach((command, index) => {
-    const required = storeCommandContracts.find(contract => contract.command.join(" ") === command.join(" "))?.flags ?? [];
-    if (!supportsOpenSpecFlags(help[index], required)) throw new Error(`OpenSpec ${command.join(" ")} capability unavailable; inspect installed help`);
+    if (!supportsOpenSpecCommand(help[index], command)) throw new Error(`OpenSpec ${command.join(" ")} capability unavailable; inspect installed help`);
   });
   const resolved = resolveCommand({ executable: "openspec", args: [], cwd });
   if (!isAbsolute(resolved.executable)) {

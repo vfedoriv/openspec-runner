@@ -6,7 +6,7 @@ function fixture(version, missing = false) {
   let mutationCalls = 0;
   const execute = ({ args }) => {
     if (args[0] === "--version") return version;
-    if (args.includes("--help")) return missing && args[1] === "setup" ? "--json --path" : help;
+    if (args.includes("--help")) return missing && args[1] === "setup" ? "--json --path" : `Usage: openspec ${args.slice(0, -1).join(" ")} [options]\n${help}`;
     mutationCalls++;
     throw new Error("Discovery must not mutate");
   };
@@ -48,4 +48,20 @@ test("non-Store capabilities remain explicitly unsupported without upstream call
   const result = api.probeOpenSpec(process.cwd(), ["presets", "lifecycle", "dedicated", "updateAsks"], request => { calls.push(request.args); return "2.4.0"; });
   assert.ok(Object.values(result.features).every(support => !support.available && /unsupported/.test(support.reason)));
   assert.deepEqual(calls, [["--version"]]);
+});
+
+
+test("no-flag commands require their own successful usage evidence", () => {
+  for (const command of ["unset", "path"]) for (const output of ["", "Usage: openspec config list [options]", `Usage: openspec config ${command}-other [options]`]) {
+    const result = api.probeOpenSpec(process.cwd(), ["stores"], ({ args }) => args[0] === "--version" ? "2.1.1" : args[0] === "config" && args[1] === command ? output : `Usage: openspec ${args.slice(0, -1).join(" ")} [options]\n${help}`);
+    assert.equal(result.features.stores.available, false, `${command}: ${JSON.stringify(output)}`);
+  }
+});
+
+test("no-flag usage matching accepts native forms and whitespace without prefix matches", () => {
+  assert.equal(api.supportsOpenSpecCommand("Usage: openspec config unset [options] <key>\r\n", ["config", "unset"]), true);
+  assert.equal(api.supportsOpenSpecCommand("  Usage:  openspec  config path [options]\r\n", ["config", "path"]), true);
+  assert.equal(api.supportsOpenSpecCommand("Usage: openspec config unset-other [options] <key>", ["config", "unset"]), false);
+  assert.equal(api.supportsOpenSpecCommand("Usage: openspec config unset other [options]", ["config", "unset"]), false);
+  assert.equal(api.supportsOpenSpecCommand("", ["config", "unset"]), false);
 });
