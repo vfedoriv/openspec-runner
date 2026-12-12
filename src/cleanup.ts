@@ -8,6 +8,7 @@ import { inspectOrcaWorktree } from "./orca-worktrees.js";
 import type { State, TaskAttempt } from "./runner.js";
 import { agentMayBeActive, refreshCopilotEvidence } from "./harnesses/lifecycle.js";
 import { samePath, containedPath, unredirectedPath } from "./platform-paths.js";
+import { assertRemovablePlanningTree } from "./store-cleanup.js";
 
 export interface CleanupResult {
   attempt: string;
@@ -56,6 +57,8 @@ export function inspectCleanup(repo: ReturnType<typeof repository>, s: State, a:
     return skip("Worktree registration is stale; inspect it before cleanup");
   if (!unredirectedPath(a.path))
     return skip("Worktree path is redirected; ownership is uncertain");
+  try { assertRemovablePlanningTree(a.path); }
+  catch (error: any) { return skip(error.message); }
   const actual = repository(a.path);
   const gitDir = git(a.path, "rev-parse", "--absolute-git-dir");
   if (!samePath(actual.common, repo.common) ||
@@ -121,6 +124,7 @@ export function inspectCleanup(repo: ReturnType<typeof repository>, s: State, a:
 }
 
 export function removeInspectedWorktree(root: string, a: TaskAttempt, inspected: CleanupResult, approved: boolean) {
+  assertRemovablePlanningTree(a.path);
   if (inspected.status === "confirmation-required" && !approved) throw new Error("User confirmation required");
   inspectOrcaWorktree(root, a);
   // A retained ref protects detached/moved HEADs; normal attempt branches already protect their commit.

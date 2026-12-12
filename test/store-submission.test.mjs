@@ -1,11 +1,27 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validateStoreSubmission } from "../dist/store-submission.js";
 import { deliveredPlan } from "../dist/coordination-delivery.js";
 import { loadSourcePlan, pinStorePlan } from "../dist/planning-source.js";
 import { storePlanningFixture, git } from "./helpers/store-planning-fixture.mjs";
+
+test("committed Store inspection preserves nested planning created by an external tool", t => {
+  const f = storePlanningFixture(t), input = f.input();
+  let nestedFile;
+  assert.throws(() => pinStorePlan({ ...input, execute(request) {
+    const result = input.execute(request);
+    if (request.args[0] === "status") {
+      const nested = join(request.cwd, "openspec/.local/team");
+      mkdirSync(nested, { recursive: true });
+      nestedFile = join(nested, "planning.md");
+      writeFileSync(nestedFile, "keep");
+    }
+    return result;
+  } }), /Store|checkout/);
+  assert.equal(readFileSync(nestedFile, "utf8"), "keep");
+});
 
 test("Store task evidence binds approved scope, worker ancestry and integration marker", t => {
   const f = storePlanningFixture(t), source = pinStorePlan(f.input());

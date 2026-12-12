@@ -9,6 +9,7 @@ import { clean, git, gitRaw } from "./system.js";
 import type { VerificationEvidence } from "./coordination-state.js";
 import { resolveCommand } from "./platform-command.js";
 import { containedPath, samePath } from "./platform-paths.js";
+import { assertRemovablePlanningTree } from "./store-cleanup.js";
 
 /** Read committed planning bytes without moving refs, creating Git worktrees or trusting checkout files. */
 export function committedPlan(options: { root: string; change: string; commit: string }) {
@@ -92,5 +93,8 @@ export function exactCheckout(options: { root: string; commit: string; path: str
   return options.path;
 }
 export function removeExactCheckout(options: { root: string; path: string }) {
-  if (existsSync(options.path)) git(options.root, "worktree", "remove", "--force", options.path);
+  if (existsSync(options.path)) {
+    assertRemovablePlanningTree(options.path);
+    git(options.root, "worktree", "remove", "--force", options.path);
+  }
 }

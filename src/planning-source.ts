@@ -14,6 +14,7 @@ import {
   tasksFrom, uncheckedTaskContent, type Config, type Plan,
 } from "./plan.js";
 import { samePath } from "./platform-paths.js";
+import { assertRemovablePlanningTree } from "./store-cleanup.js";
 import { assertRepositoryIdentity, git, repository, run } from "./system.js";
 
 export interface StorePlanningSource {
@@ -197,7 +198,11 @@ function withCommittedProject<T>(options: PinOptions, inspect: (root: string, cw
     }
     return inspect(store.root, resolve(scratch, project));
   } finally {
-    if (scratch) rmSync(unredirectedStorePath(runtime, scratch), { recursive: true, force: true });
+    if (scratch) {
+      const removable = unredirectedStorePath(runtime, scratch);
+      assertRemovablePlanningTree(removable);
+      rmSync(removable, { recursive: true, force: true });
+    }
     if (createdRuntime) {
       try { rmdirSync(runtime); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOTEMPTY") throw error; }

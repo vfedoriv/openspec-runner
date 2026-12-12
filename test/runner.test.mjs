@@ -33,6 +33,7 @@ import {
   models,
 } from "../dist/codex.js";
 import { createWorktree } from "../dist/adapters.js";
+import { inspectCleanup, removeInspectedWorktree } from "../dist/cleanup.js";
 import { init } from "../dist/cli.js";
 import { locked } from "../dist/system.js";
 import { readCurrentSummary } from "../dist/summary-service.js";
@@ -157,6 +158,29 @@ function complete(r, a, filename = `${a.task}.txt`, text = "done\n") {
   worker.report("demo", a.task, a.id, report);
   return report;
 }
+
+test("cleanup protects a nested Store after unbind and after preview", async t => {
+  const { runner: r, bin } = fixture(t, { cleanup: "manual" });
+  const a = (await r.launch("demo", ["1.1"], settings))[0];
+  complete(r, a); exited(r, a, bin); r.integrate("demo", ["1.1"]);
+  const state = r.read("demo"), recorded = state.attempts.find(item => item.id === a.id);
+  const preview = inspectCleanup(r.repo, state, recorded);
+  assert.equal(preview.status, "eligible");
+  git(a.path, "config", "core.autocrlf", "false");
+  const local = join(a.path, "openspec/.local"), nested = join(local, "team");
+  mkdirSync(nested, { recursive: true });
+  writeFileSync(join(local, "binding.json"), '{"store":"team"}');
+  git(nested, "init");
+  const nestedFile = join(nested, "planning.md"); writeFileSync(nestedFile, "keep");
+  rmSync(join(local, "binding.json")); // Upstream unbind leaves the checkout behind.
+  const inspected = inspectCleanup(r.repo, state, recorded);
+  assert.equal(inspected.status, "skipped");
+  for (const approved of [false, true]) {
+    const removeAfterBind = () => removeInspectedWorktree(r.repo.root, recorded, preview, approved);
+    assert.throws(() => removeAfterBind(), /Store|checkout/);
+  }
+  assert.equal(readFileSync(nestedFile, "utf8"), "keep");
+});
 test("task parser ignores fences and rejects unnumbered/duplicate checkboxes", () => {
   assert.equal(
     tasksFrom("```\n- [ ] 1.1 fake\n```\n- [x] 2.1 Real")[0].id,
