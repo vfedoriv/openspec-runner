@@ -1,8 +1,10 @@
 # Preset resolution and approval snapshots implementation plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Resolve preset inputs in the selected planning project and bind their effective content to local and coordinated approvals.
+
+**Implementation record (2026-12-13):** Completed on `codex/openspec-presets`; see [verification, review fixes and deferred minor refinements](../../verification/2026-12-13-openspec-presets.md). Tasks 1–2 and 3–4 were grouped to keep shared source and record contracts coherent.
 
 **Architecture:** Keep Git file fingerprints stable and add a versioned digest for effective inputs. Resolve once per explicit preview, compare before mutation and carry protected data through local and coordinated records.
 
@@ -53,7 +55,7 @@ Hash a canonical body excluding its own digest. Sort mapping keys and preserve a
 
 **Interfaces** · `inspectPreset(cwd: string, change: string, execute?: OpenSpecExecutor): PresetSelection` returns `{schema:string, preset?:{name:string, collectionIndex:number}, taskPath:string}`. Add `presets inspect CHANGE --json` and explicit Store project options. Allow `--preset-map FILE` for inspection and approval, retaining only the local mapping selection for a later explicit recheck. Reject stale identities. Cover a map missing from another clone.
 
-- [ ] Add the regression case **an inherited schema is valid only for a verified preset**. Assert the following against the fixture result.
+- [x] Add the regression case **an inherited schema is valid only for a verified preset**. Assert the following against the fixture result.
 
 ```js
 assert.equal(selected.schema, "spec-driven");
@@ -62,11 +64,11 @@ assert.equal(explicitSchema.preset, undefined);
 assert.equal(unsupportedTasks.code, "unsupported-task-source");
 ```
 
-- [ ] Run `pnpm run build && node test/helpers/run-tests.mjs test/openspec-presets.test.mjs test/openspec-settings.test.mjs test/store-settings.test.mjs`. Confirm the new expectation fails for the missing behavior.
-- [ ] Compare status JSON, `.openspec.yaml` and project collections. Validate an explicit schema when present and support a verified inherited schema. Leave unverified preset-only documents inspectable with reasons. Never inject a default schema during unrelated edits. Preserve unknown keys and comments.
-- [ ] Accept the current `tasks.md` location and numbered checkbox IDs. Reject incompatible task paths or disabled tracking at execution with remediation. Cover multiple collections, duplicate names, missing links, old CLIs and stale project roots.
-- [ ] Repeat the focused command. Require the new case and existing cases to pass.
-- [ ] Review the staged paths and commit this unit.
+- [x] Run `pnpm run build && node test/helpers/run-tests.mjs test/openspec-presets.test.mjs test/openspec-settings.test.mjs test/store-settings.test.mjs`. Confirm the new expectation fails for the missing behavior.
+- [x] Compare status JSON, `.openspec.yaml` and project collections. Validate an explicit schema when present and support a verified inherited schema. Leave unverified preset-only documents inspectable with reasons. Never inject a default schema during unrelated edits. Preserve unknown keys and comments.
+- [x] Accept the current `tasks.md` location and numbered checkbox IDs. Reject incompatible task paths or disabled tracking at execution with remediation. Cover multiple collections, duplicate names, missing links, old CLIs and stale project roots.
+- [x] Repeat the focused command. Require the new case and existing cases to pass.
+- [x] Review the staged paths and commit this unit.
 
 ```sh
 git add -- src/openspec-presets.ts src/openspec-settings.ts src/store-settings.ts src/dashboard-settings.tsx src/cli.ts test/openspec-presets.test.mjs test/openspec-settings.test.mjs test/store-settings.test.mjs
@@ -79,7 +81,7 @@ git commit -m "Resolve change-specific OpenSpec presets"
 
 **Interfaces** · `resolveInstructionSnapshot(cwd: string, change: string, execute?: OpenSpecExecutor, repositories?: Readonly<Record<string,string>>): InstructionSnapshot | undefined` and `decodeInstructionSnapshot(value: unknown): InstructionSnapshot`.
 
-- [ ] Add the regression case **mutating guidance changes the digest while relocating a snapshot does not**. Assert the following against the fixture result.
+- [x] Add the regression case **mutating guidance changes the digest while relocating a snapshot does not**. Assert the following against the fixture result.
 
 ```js
 assert.notEqual(original.digest, edited.digest);
@@ -88,11 +90,11 @@ assert.throws(() => decodeInstructionSnapshot(tampered), /digest/);
 assert.deepEqual(resolved.apply.guidance, ["preset", "project"]);
 ```
 
-- [ ] Run `pnpm run build && node test/helpers/run-tests.mjs test/openspec-snapshot.test.mjs test/planning-source.test.mjs test/openspec-context.test.mjs`. Confirm the new expectation fails for the missing behavior.
-- [ ] Resolve apply/archive via plan 01. Compare ordered rules and context against upstream artifact instructions in real fixtures. For Git read the collection at the pinned sha from a verified local clone. Use the repository-identity checks in `src/repository-map.ts` with an explicit local map supplied to the resolver. Accept a public upstream resolution in its place only if it proves the same source and content. Never guess a private cache. Read Git blobs at the pinned revision. Missing source evidence yields an actionable error.
-- [ ] Hash actual selected folder YAML and relevant schema/templates with bounded, symlink-safe reads. Include project-contained collections in committed project and scratch selections. Test changed defaults, same ID under another repository, renamed files, duplicate actions and cache misses. Reject portable external folders with instructions to commit a contained collection or link pinned Git.
-- [ ] Repeat the focused command. Require the new case and existing cases to pass.
-- [ ] Review the staged paths and commit this unit.
+- [x] Run `pnpm run build && node test/helpers/run-tests.mjs test/openspec-snapshot.test.mjs test/planning-source.test.mjs test/openspec-context.test.mjs`. Confirm the new expectation fails for the missing behavior.
+- [x] Resolve apply/archive via plan 01. Compare ordered rules and context against upstream artifact instructions in real fixtures. For Git read the collection at the pinned sha from a verified local clone. Use the repository-identity checks in `src/repository-map.ts` with an explicit local map supplied to the resolver. Accept a public upstream resolution in its place only if it proves the same source and content. Never guess a private cache. Read Git blobs at the pinned revision. Missing source evidence yields an actionable error.
+- [x] Hash actual selected folder YAML and relevant schema/templates with bounded, symlink-safe reads. Include project-contained collections in committed project and scratch selections. Test changed defaults, same ID under another repository, renamed files, duplicate actions and cache misses. Reject portable external folders with instructions to commit a contained collection or link pinned Git.
+- [x] Repeat the focused command. Require the new case and existing cases to pass.
+- [x] Review the staged paths and commit this unit.
 
 ```sh
 git add -- src/openspec-snapshot.ts src/openspec-presets.ts src/planning-source.ts src/openspec-context.ts test/openspec-snapshot.test.mjs test/planning-source.test.mjs test/openspec-context.test.mjs
@@ -105,7 +107,7 @@ git commit -m "Capture effective OpenSpec instruction snapshots"
 
 **Interfaces** · Add optional `instructions?: InstructionSnapshot` to `FeatureApproval` and local `State`, `instructionDigest?: string` to attempt/job evidence. Extend `launchIdentity` and feature preview tokens only when present.
 
-- [ ] Add the regression case **a changed preset invalidates preview without losing accepted work**. Assert the following against the fixture result.
+- [x] Add the regression case **a changed preset invalidates preview without losing accepted work**. Assert the following against the fixture result.
 
 ```js
 assert.equal(before.fingerprint, after.fingerprint);
@@ -114,11 +116,11 @@ assert.equal(stale.createdWorktrees, 0);
 assert.equal(legacy.token, legacyToken);
 ```
 
-- [ ] Run `pnpm run build && node test/helpers/run-tests.mjs test/openspec-approval.test.mjs test/feature.test.mjs test/runner.test.mjs`. Confirm the new expectation fails for the missing behavior.
-- [ ] Resolve at preview and recheck on confirm, launch, deliberate resume, review, repair, integration and archive boundaries. Bind operation inputs to the approved digest. Avoid holding locks across network or provider calls. Recheck immutable local observations at publication. For mutable sources require matching verified inputs in each worktree or block with a conversion path.
-- [ ] Handle effective-only changes before the fingerprint-equality return in `Runner.reconcile`. Renew approval without an empty Git commit. Retain satisfied task IDs, historical settings and active transaction recovery. Pass approved guidance to worker prompts as scoped data without upstream task-management instructions. Replace the plan 01 block for verified presets here. Until plan 05 retain the nonempty-action guard.
-- [ ] Repeat the focused command. Require the new case and existing cases to pass.
-- [ ] Review the staged paths and commit this unit.
+- [x] Run `pnpm run build && node test/helpers/run-tests.mjs test/openspec-approval.test.mjs test/feature.test.mjs test/runner.test.mjs`. Confirm the new expectation fails for the missing behavior.
+- [x] Resolve at preview and recheck on confirm, launch, deliberate resume, review, repair, integration and archive boundaries. Bind operation inputs to the approved digest. Avoid holding locks across network or provider calls. Recheck immutable local observations at publication. For mutable sources require matching verified inputs in each worktree or block with a conversion path.
+- [x] Handle effective-only changes before the fingerprint-equality return in `Runner.reconcile`. Renew approval without an empty Git commit. Retain satisfied task IDs, historical settings and active transaction recovery. Pass approved guidance to worker prompts as scoped data without upstream task-management instructions. Replace the plan 01 block for verified presets here. Until plan 05 retain the nonempty-action guard.
+- [x] Repeat the focused command. Require the new case and existing cases to pass.
+- [x] Review the staged paths and commit this unit.
 
 ```sh
 git add -- src/plan.ts src/feature-state.ts src/feature.ts src/runner.ts src/worker.ts src/cli.ts src/openspec-snapshot.ts test/openspec-approval.test.mjs test/feature.test.mjs test/runner.test.mjs
@@ -131,7 +133,7 @@ git commit -m "Bind effective instructions to local execution"
 
 **Interfaces** · Extend `CodeSnapshot` and shared `ApprovalRecord` with optional validated instructions for component and shared scopes respectively. Copy component pins to `AssignmentRecord` and imported `FeatureApproval`. Compare shared pins via approval ID.
 
-- [ ] Add the regression case **portable assignments reject altered snapshots without live worker resolution**. Assert the following against the fixture result.
+- [x] Add the regression case **portable assignments reject altered snapshots without live worker resolution**. Assert the following against the fixture result.
 
 ```js
 assert.equal(imported.instructions.digest, approved.instructions.digest);
@@ -139,11 +141,11 @@ assert.throws(() => importAssignment(changed), /digest|approval/);
 assert.equal(workerOpenSpecCalls, 0);
 ```
 
-- [ ] Run `pnpm run build && node test/helpers/run-tests.mjs test/openspec-store-snapshot.test.mjs test/coordination-state.test.mjs test/store-execution.test.mjs`. Confirm the new expectation fails for the missing behavior.
-- [ ] Update closed-key validators, constructors, token computation, replay and import as a unit. Require matching assignment and approval pins. Cover v1 local components, v2 component scratch projects, and the shared contract separately. Keep `readStorePlanRevision` Git-only. Require fresh coordinator validation for changed external inputs.
-- [ ] Materialize approved guidance under existing protected runtime paths. Never inject machine paths into portable records. Test second-clone import, scratch link redirection, corrupted digests and legacy records with new declarations. Document version rollout and approval renewal.
-- [ ] Repeat the focused command. Require the new case and existing cases to pass.
-- [ ] Review the staged paths and commit this unit.
+- [x] Run `pnpm run build && node test/helpers/run-tests.mjs test/openspec-store-snapshot.test.mjs test/coordination-state.test.mjs test/store-execution.test.mjs`. Confirm the new expectation fails for the missing behavior.
+- [x] Update closed-key validators, constructors, token computation, replay and import as a unit. Require matching assignment and approval pins. Cover v1 local components, v2 component scratch projects, and the shared contract separately. Keep `readStorePlanRevision` Git-only. Require fresh coordinator validation for changed external inputs.
+- [x] Materialize approved guidance under existing protected runtime paths. Never inject machine paths into portable records. Test second-clone import, scratch link redirection, corrupted digests and legacy records with new declarations. Document version rollout and approval renewal.
+- [x] Repeat the focused command. Require the new case and existing cases to pass.
+- [x] Review the staged paths and commit this unit.
 
 ```sh
 git add -- src/coordination-state.ts src/coordination.ts src/component.ts src/component-state.ts src/planning-source.ts src/feature-state.ts src/execution-context.ts docs/store-only-workflow.md test/openspec-store-snapshot.test.mjs test/coordination-state.test.mjs test/store-execution.test.mjs

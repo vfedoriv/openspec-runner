@@ -32,16 +32,17 @@ staling unfinished attempts; and second-clone Store import with protected guidan
 and zero worker OpenSpec calls.
 
 Baseline `pnpm test`: 1,202 tests, 1,174 passed, 28 skipped, 0 failed.
-Post-review production check `pnpm test`: 1,237 tests, 1,209 passed, 28 skipped,
-0 failed (204.4 seconds). Additional source fixtures verify renamed template paths,
-changed schema defaults and both Git inventory/aggregate-byte limits. Final package
-and submission checks are recorded below.
+Final `pnpm test` at production tip `af19c80`: 1,239 tests, 1,211 passed,
+28 skipped, 0 failed (198.8 seconds), exit 0. This includes the final validation-JSON
+redaction and captured-action rollout guard. `pnpm pack --dry-run` and
+`git diff --check` also passed. Source fixtures verify renamed template paths,
+changed schema defaults and both Git inventory/aggregate-byte limits.
 
 An intermediate concurrent run exposed `terminal closure failure and edits during closure preserve the worktree` returning `confirmation-required`; it passed in isolation and the subsequent full production suite. Introduced archive recovery regressions and the captured-action RED case were corrected before final validation.
 
 The fresh whole-branch review found shared consent, stale review/repair, contained
 source transfer/protection, portable scope, resume/archive/pre-spawn, diagnostics,
-response validation, source bounds, JSON disclosure, legacy YAML and operation-cache
+response validation, source bounds, JSON disclosure (including validation readiness), legacy YAML and operation-cache
 gaps. One regression-driven fix pass addressed every Critical/Important finding.
 The shared-preset fixture now covers approval, assignment, execution, acceptance and
 tuple review, and asserts that OpenSpec resolution precedes publication locks.
