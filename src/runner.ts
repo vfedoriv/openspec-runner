@@ -1,3 +1,4 @@
+import { saveInventory } from "./plan-diff.js";
 import { decodeInstructionSnapshot, scopedInstructionPrompt, assertExecutableInstructions, type InstructionSnapshot } from "./openspec-snapshot.js";
 import { resolveInstructionSnapshot, instructionInputsIdentity } from "./openspec-presets.js";
 import { readMachineMap } from "./repository-map.js";
@@ -118,6 +119,7 @@ interface Transaction {
   marker: string;
 }
 export interface State {
+  inventoryDigest?: string;
   instructions?: InstructionSnapshot;
   presetMapPath?: string;
   version: 1 | 2;
@@ -723,6 +725,7 @@ export class Runner {
           version: 2,
           change,
           fingerprint: p.fingerprint,
+          inventoryDigest: saveInventory(this.repo.stateDir, p, this.resolveInstructions(change)),
           ...(this.resolveInstructions(change) ? { instructions: this.resolveInstructions(change) } : {}),
           ...(this.presetMapPath ? { presetMapPath: resolve(this.presetMapPath) } : {}),
           integration: {
@@ -1539,6 +1542,7 @@ export class Runner {
         invalidateFeature(this.repo.stateDir, change, "Effective instructions changed; renew approval");
         for (const a of s.attempts) if (a.phase !== "integrated") a.phase = "stale";
         if (instructions) s.instructions = instructions; else delete s.instructions;
+        s.inventoryDigest = saveInventory(this.repo.stateDir, p, instructions);
         delete s.completion; this.save(s);
         return { unchanged: false, instructionDigest: instructions?.digest, head: s.head };
       }
@@ -1581,6 +1585,7 @@ export class Runner {
       for (const a of s.attempts)
         if (a.phase !== "integrated") a.phase = "stale";
       if (instructions) s.instructions = instructions; else delete s.instructions;
+      s.inventoryDigest = saveInventory(this.repo.stateDir, p, instructions);
       s.fingerprint = p.fingerprint;
       s.planTasks = p.tasks.map(t => t.id);
       delete s.completion;

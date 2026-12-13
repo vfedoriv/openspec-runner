@@ -62,6 +62,7 @@ export interface Plan {
   agent: string;
   fingerprint: string;
   files: string[];
+  fileDigests?: Record<string, string>;
   instructionFiles?: string[];
 }
 const object = (x: unknown): x is Record<string, any> =>
@@ -371,15 +372,8 @@ export function loadPlan(root: string, change: string, executionDraft?: string):
   files.push(...projectPlanFiles(root, config));
   const instructionFiles = selectedPresetFiles(root, change);
   files.push(...instructionFiles.filter(file => !files.includes(file)));
-  const hash = createHash("sha256");
-  for (const p of files.sort()) {
-    if (instructionFiles.includes(p)) { hash.update(p).update("\0").update(readFileSync(resolve(root, p))).update("\0"); continue; }
-    let content = (p === executionFile && executionDraft !== undefined ? executionDraft : readFileSync(resolve(root, p), "utf8")).replace(/\r\n/g, "\n");
-    if (p === relative(root, resolve(directory, "tasks.md")).split(sep).join("/")) {
-      content = uncheckedTaskContent(content, tasks);
-    }
-    hash.update(p).update("\0").update(content).update("\0");
-  }
+  const evidence = localEvidence(files, instructionFiles, relative(root, resolve(directory, "tasks.md")).split(sep).join("/"), tasks,
+    path => path === executionFile && executionDraft !== undefined ? Buffer.from(executionDraft) : readFileSync(resolve(root, path)));
   return {
     modelPolicy: (() => { const source = readModelPolicy(root); return source.status === "present" ? createModelPolicySnapshot(source.policy) : null; })(),
     change,
@@ -389,11 +383,30 @@ export function loadPlan(root: string, change: string, executionDraft?: string):
     assignments,
     config,
     agent: executionAgentFrom(execution) || config.defaultAgent,
-    fingerprint: hash.digest("hex"),
-    files,
+    ...evidence, files,
     ...(instructionFiles.length ? { instructionFiles } : {}),
   };
 }
+export function localEvidence(files: string[], instructionFiles: string[], tasksPath: string, tasks: Task[], read: (path: string) => Buffer) {
+  const hash = createHash("sha256");
+  const fileDigests: Record<string, string> = Object.create(null);
+  for (const p of files.sort()) {
+    if (instructionFiles.includes(p)) {
+      const bytes = read(p);
+      fileDigests[p] = createHash("sha256").update(bytes).digest("hex");
+      hash.update(p).update("\0").update(bytes).update("\0");
+      continue;
+    }
+    let content = read(p).toString("utf8").replace(/\r\n/g, "\n");
+    if (p === tasksPath) {
+      content = uncheckedTaskContent(content, tasks);
+    }
+    fileDigests[p] = createHash("sha256").update(content).digest("hex");
+    hash.update(p).update("\0").update(content).update("\0");
+  }
+  return { fingerprint: hash.digest("hex"), fileDigests };
+}
+
 export function uncheckedTaskContent(content: string, tasks: Task[]): string {
   const lines = content.split("\n");
   for (const task of tasks) lines[task.line] = lines[task.line].replace(/\[[ xX]\]/, "[ ]");

@@ -1,3 +1,4 @@
+import { inventory } from "./plan-diff.js";
 import { decodeInstructionSnapshot, type InstructionSnapshot } from "./openspec-snapshot.js";
 import { resolveInstructionSnapshot, portablePresetPaths, assertPinnedInstructionDeclarations } from "./openspec-presets.js";
 import { createModelPolicySnapshot, parseModelPolicy } from "./model-policy.js";
@@ -296,4 +297,8 @@ export function validateStorePlanReadiness(options: { storeRoot: string; source:
     assertRevision();
     return instructions;
   });
+}
+
+export function storeInventory(source: StorePlanningSource) {
+  return inventory(loadSourcePlan(source), source.files, source.instructions);
 }

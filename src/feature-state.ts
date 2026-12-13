@@ -46,6 +46,7 @@ export interface FeatureJob extends Omit<TaskAttempt, "task" | "description" | "
   round: number;
 }
 export interface FeatureApproval {
+  inventoryDigest?: string;
   instructions?: InstructionSnapshot;
   modelPolicy: ModelPolicySnapshot | null;
   satisfiedTasks: SatisfiedTaskBaseline[];
