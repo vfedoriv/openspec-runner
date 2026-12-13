@@ -86,7 +86,7 @@ test("workers cannot return changes to selected contained collections",async t=>
 test("explicit validation accepts verified preset projects",async t=>{
  const f=presetFixture(t);const previous=process.cwd(),exit=process.exitCode,log=console.log;let output;
  process.chdir(f.root);console.log=value=>{output=JSON.parse(value);};
- try {const {main}=await import('../dist/cli.js');await main(['validate','demo','--json']);assert.equal(output.error,undefined);assert.equal(output.valid,true);}finally{process.chdir(previous);console.log=log;process.exitCode=exit;}
+ try {const {main}=await import('../dist/cli.js');await main(['validate','demo','--json']);assert.equal(output.error,undefined);assert.equal(output.valid,true);assert.equal(output.openspec.instructions.operationGuidance,undefined);assert.equal(output.openspec.instructions.instructionDigest,f.r.resolveInstructions('demo').digest);}finally{process.chdir(previous);console.log=log;process.exitCode=exit;}
 });
 
 test("direct resume and provider-time source edits are rejected",async t=>{

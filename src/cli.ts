@@ -462,6 +462,15 @@ export async function main(args = process.argv.slice(2)) {
           const plan = planningProject ? loadPlan(planningProject, change) : r.plan(change);
           const state = r.read(change), approval = readFeature(r.repo.stateDir, change)?.approval;
           const modelPolicy = evaluatePlanPolicy(plan, { inherited: approval?.implementation, satisfied: task => !!state && r.satisfied(state, task) });
+          const instructionSnapshot = planningProject
+            ? resolveInstructionSnapshot(planningProject, change, undefined, v["preset-map"] ? readMachineMap(v["preset-map"]) : undefined)
+            : r.resolveInstructions(change);
+          const checkedReadiness = readiness(planningProject ?? r.repo.root, change, instructionSnapshot);
+          const visibleReadiness = instructionSnapshot ? { status: checkedReadiness.status, instructions: {
+            schemaName: instructionSnapshot.schema, ...(instructionSnapshot.preset ? { preset: instructionSnapshot.preset.name } : {}),
+            state: checkedReadiness.instructions.state, instructionDigest: instructionSnapshot.digest,
+            contextCount: instructionSnapshot.context.length, guidanceCount: instructionSnapshot.apply.guidance.length,
+          } } : checkedReadiness;
           result = {
             valid: true,
             agent: plan.agent,
@@ -470,7 +479,7 @@ export async function main(args = process.argv.slice(2)) {
             assignments: plan.assignments,
             modelPolicy,
             fingerprint: plan.fingerprint,
-            openspec: readiness(planningProject ?? r.repo.root, change, r.resolveInstructions(change, planningProject ?? r.repo.root)),
+            openspec: visibleReadiness,
             ...(planningProject ? { planningRoot: planningProject, implementationRoot: r.repo.root } : {}),
           };
           break;
