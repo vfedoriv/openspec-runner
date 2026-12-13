@@ -1,5 +1,6 @@
+import { inventory } from "./plan-diff.js";
 import { decodeInstructionSnapshot, type InstructionSnapshot } from "./openspec-snapshot.js";
-import { resolveInstructionSnapshot, portablePresetPaths, assertPinnedInstructionDeclarations } from "./openspec-presets.js";
+import { presetLinks, resolveInstructionSnapshot, portablePresetPaths, assertPinnedInstructionDeclarations } from "./openspec-presets.js";
 import { createModelPolicySnapshot, parseModelPolicy } from "./model-policy.js";
 import { readModelPolicy } from "./model-policy-source.js";
 import { assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
@@ -107,7 +108,7 @@ function assertPortableInventory(paths: string[]) {
     }
   }
 }
-function parseStorePlan(source: StoreSelection & { files: ContextFile[]; selections?: string[]; instructions?: InstructionSnapshot }): Plan {
+function parseStorePlan(source: StoreSelection & { files: ContextFile[]; selections?: string[]; instructions?: InstructionSnapshot }, mode: "pinned" | "comparison" = "pinned"): Plan {
   const project = validateSelection(source);
   const directory = `${source.openspecRoot}/changes/${source.change}`;
   const contents = new Map<string, string>();
@@ -134,11 +135,17 @@ function parseStorePlan(source: StoreSelection & { files: ContextFile[]; selecti
     return content;
   };
   if (source.instructions !== undefined) decodeInstructionSnapshot(source.instructions);
-  assertPinnedInstructionDeclarations(source.files, source.openspecRoot, source.change, source.instructions);
   const projectSettings = parse(contents.get(`${source.openspecRoot}/config.yaml`) ?? "{}");
   const metadata = parse(contents.get(`${directory}/.openspec.yaml`) ?? "{}");
-  if ((projectSettings?.presets !== undefined || metadata?.preset !== undefined) && !source.instructions) throw new Error("Preset declarations require a verified instruction snapshot; obtain fresh coordinator approval");
-  if (source.instructions && metadata?.preset !== source.instructions.preset?.name) throw new Error("Pinned preset selection differs from instruction snapshot");
+  if (mode === "comparison") {
+    const links = presetLinks(projectSettings?.presets);
+    if (metadata?.preset !== undefined && !links.some(link => link.use.includes(metadata.preset)))
+      throw new Error("Selected Store preset is not linked");
+  } else {
+    assertPinnedInstructionDeclarations(source.files, source.openspecRoot, source.change, source.instructions);
+    if ((projectSettings?.presets !== undefined || metadata?.preset !== undefined) && !source.instructions) throw new Error("Preset declarations require a verified instruction snapshot; obtain fresh coordinator approval");
+    if (source.instructions && metadata?.preset !== source.instructions.preset?.name) throw new Error("Pinned preset selection differs from instruction snapshot");
+  }
   const tasksPath = `${directory}/tasks.md`, tasks = tasksFrom(read(tasksPath));
   const config = configFrom(parse(read(`${source.openspecRoot}/runner.yaml`)));
   if (config.version !== 2) throw new Error("Unsupported planning config; regenerate runner.yaml with version: 2 and obtain fresh approval");
@@ -255,14 +262,30 @@ export function pinStorePlan(options: PinOptions): StorePlanningSource {
 
 /** Observe pinned inputs and default project selections using Git only; no tool or scratch checkout. */
 export function readStorePlanRevision(options: { storeRoot: string; source: StorePlanningSource; revision: string }): StorePlanningSource {
+  const candidate = observeStoreRevision(options, true);
+  return { ...candidate, fingerprint: parseStorePlan(candidate).fingerprint };
+}
+
+// Deleted optional artifacts are findings for diagnosis. Execution continues
+// to require every pinned path via readStorePlanRevision.
+export function currentStoreInventory(options: { storeRoot: string; source: StorePlanningSource; revision: string },
+  inspectTasks: (text: string) => void) {
+  const candidate = observeStoreRevision(options, false);
+  const tasks = candidate.files.find(file => file.path === `${candidate.openspecRoot}/changes/${candidate.change}/tasks.md`);
+  if (tasks) inspectTasks(tasks.content);
+  // Only declarations are observable offline. The approved digest stays
+  // unknown for the current revision and cannot authorize execution.
+  const plan = parseStorePlan(candidate, "comparison");
+  return inventory(plan, candidate.files, options.source.instructions);
+}
+function observeStoreRevision(options: { storeRoot: string; source: StorePlanningSource; revision: string }, requirePinned: boolean) {
   const { source, revision } = options;
   loadSourcePlan(source);
   const root = storeCheckout(options.storeRoot, source.repository).root;
   const pinned = repinContext({ root, revision, context: { version: 1, repository: source.repository,
-    revision: source.revision, files: source.files.filter(file => file.path !== `${source.openspecRoot}/model-policy.yaml`),
+    revision: source.revision, files: requirePinned ? source.files.filter(file => file.path !== `${source.openspecRoot}/model-policy.yaml`) : [],
     selections: source.selections, fingerprint: "" } });
-  const candidate = { ...source, revision, files: pinned.files };
-  return { ...candidate, fingerprint: parseStorePlan(candidate).fingerprint };
+  return { ...source, revision, files: pinned.files };
 }
 
 /** Approval checks must inspect the committed component project and run OpenSpec in that project. */
@@ -296,4 +319,8 @@ export function validateStorePlanReadiness(options: { storeRoot: string; source:
     assertRevision();
     return instructions;
   });
+}
+
+export function storeInventory(source: StorePlanningSource) {
+  return inventory(loadSourcePlan(source), source.files, source.instructions);
 }

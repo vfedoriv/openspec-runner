@@ -395,6 +395,56 @@ involving partial archive edits, uncertain process ownership, and interrupted
 commits. The repository lock records its owner; lock removal requires confirming
 that owner is gone. Preserve runtime history while recovering.
 
+### Explain planning drift
+
+Run `openspec-runner plan diff demo --json` while work is active or before
+reconciling. The command reads the recorded plan and current files without
+changing approvals, task history or Git. When status detects drift, look for
+`planDiff.count` and `planDiff.argv`. The dashboard shows the count and command
+in Attention and feature details. An unavailable count means evidence is
+missing or invalid.
+
+An edited model assignment in a managed change produced this result.
+
+```json
+{
+  "baseline": "verified",
+  "external": "unknown",
+  "entries": [
+    { "kind": "changed", "path": "openspec/changes/demo/execution.yaml", "task": "1.1", "fields": ["assignment"] }
+  ],
+  "affected": ["1.1"],
+  "warnings": [],
+  "next": "renew-approval",
+  "fingerprint": "02edd5fdf4d3a2baeb821f1d71ec0de3482a8c5f86f1ab5fa9b87fd6c8efbdcf"
+}
+```
+
+Checkbox progress is ignored. The impact estimate includes dependents in both
+plans. Shared inputs such as rules and model policy can affect every task.
+Review warnings about removed satisfied tasks before reconciling. The estimate
+does not revoke completed work or change execution gates.
+
+- For a local preset, run `openspec-runner plan diff demo --refresh --json` to
+  check effective instructions. This can invoke OpenSpec, use credentials and
+  populate upstream caches. Passive reads leave external freshness unknown.
+- For a Store assignment, append `--store CHECKOUT --feature ID --component ID --assignment ID`.
+  The runner compares the imported snapshot with the committed coordination
+  branch. Workers never resolve mutable presets. For Store drift, request
+  renewed coordinator approval and a replacement assignment.
+- For unmanaged drift, commit and reconcile the changes. For managed drift,
+  reconcile committed file edits and renew approval.
+
+A completed comparison exits 0 even when differences exist. Missing or
+unverifiable history and invalid current inputs exit nonzero with JSON
+diagnostics. Check `baseline`, `warnings` and `errors` before interpreting an
+empty list. New local approvals and execution baselines retain a digest of a
+protected inventory in the runner runtime. Older records require a matching
+historical Git fingerprint. Preserve those records and runtime files.
+For legacy `openspec/config.yml`, rule changes are advisory only. Rename it
+to `config.yaml` and commit the file before reconciling to include those rules
+in the Git fingerprint.
+
 ## Clean up and deliver
 
 Automatic cleanup removes eligible runner-owned task resources after successful

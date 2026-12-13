@@ -1,3 +1,4 @@
+import { saveInventory } from "./plan-diff.js";
 import { scopedInstructionPrompt } from "./openspec-snapshot.js";
 import { readOperation } from "./openspec-instructions.js";
 import { withOptionalStoreSettingsMutation } from "./store-settings-mutation.js";
@@ -252,12 +253,14 @@ export class Feature {
     const failedTask = r?.attempts.find(a => ["failed", "blocked"].includes(a.phase) && this.runner.latest(r, a.task)?.id === a.id);
     if (failedTask) blocker ??= `Task ${failedTask.task}: ${failedTask.error ?? failedTask.report?.summary ?? failedTask.phase}; inspect before retrying`;
     let tasks: ReturnType<Runner["status"]>["tasks"];
+    let planDiff: ReturnType<Runner["status"]>["planDiff"];
     let nextAction: ReturnType<Runner["status"]>["nextAction"];
     if (!s.archive) {
       try {
         const sameCheckout = !!this.runner.execution || s.planningRoot === this.repo.root;
         const status = (sameCheckout ? this.runner : new Runner(s.planningRoot)).status(change);
         tasks = status.tasks;
+        planDiff = status.planDiff;
         nextAction = sameCheckout ? status.nextAction : this.runner.status(change).nextAction;
       } catch { /* Planning may be incomplete in either checkout. */ }
     }
@@ -293,7 +296,7 @@ export class Feature {
     if (s.delegated && s.phase === "awaiting-final-approval") next[s.phase] = "Export the reviewed component receipt to the coordinator";
     const implementationAction = s.phase === "implementing" ? nextAction
       : s.phase === "awaiting-plan-approval" && nextAction?.blocker ? { blocker: nextAction.blocker } : undefined;
-    return { ...s, blocker, tasks, nextAction: implementationAction, recovery: this.recovery(change),
+    return { ...s, blocker, tasks, ...(planDiff ? { planDiff } : {}), nextAction: implementationAction, recovery: this.recovery(change),
       next: s.jobs.some(featureActive) ? "Inspect the active job and its saved worker command" : next[s.phase], integration: r?.integration, head: r?.head,
       findings: s.jobs.filter(j => j.role === "review").at(-1)?.report?.findings ?? [], cleanup: r?.cleanupResults };
   }
@@ -352,7 +355,10 @@ export class Feature {
       if (!token || token !== snapshot.token) throw new Error("Plan approval token is stale; preview and review again");
       const s = this.read(change);
       if (this.runner.presetMapPath) s.presetMapPath = resolve(this.runner.presetMapPath);
-      const approval: FeatureApproval = { ...snapshot, at: now() };
+      const plan = this.runner.plan(change, undefined, s.planningRoot);
+      if (plan.fingerprint !== snapshot.fingerprint) throw new Error("Planning inputs changed during approval");
+      const inventoryDigest = saveInventory(this.repo.stateDir, plan, snapshot.instructions);
+      const approval: FeatureApproval = { ...snapshot, inventoryDigest, at: now() };
       for (const job of s.jobs) if (job.role === "repair" && job.phase === "completed" && job.instructionDigest !== snapshot.instructions?.digest) job.phase = "stale";
       s.approval = approval;
       s.approvalHistory.push(approval);
@@ -364,12 +370,13 @@ export class Feature {
         for (const a of existing.attempts)
           if (a.phase !== "integrated" && (a.instructionDigest !== snapshot.instructions?.digest || !snapshot.tasks[a.task] ||
               settingsIdentity(a.settings, a.modelPolicy) !== settingsIdentity(snapshot.tasks[a.task], snapshot.modelPolicy))) a.phase = "stale";
+        existing.inventoryDigest = inventoryDigest;
         if (snapshot.instructions) existing.instructions = snapshot.instructions; else delete existing.instructions;
         if (this.runner.presetMapPath) existing.presetMapPath = resolve(this.runner.presetMapPath);
         this.runner.save(existing);
       } else {
         const p = this.runner.plan(change), id = randomUUID().slice(0, 8);
-        this.runner.save({ version: 2, change, ...(snapshot.instructions ? { instructions: snapshot.instructions } : {}), ...(this.runner.presetMapPath ? { presetMapPath: resolve(this.runner.presetMapPath) } : {}), fingerprint: p.fingerprint, head: snapshot.base,
+        this.runner.save({ version: 2, change, inventoryDigest, ...(snapshot.instructions ? { instructions: snapshot.instructions } : {}), ...(this.runner.presetMapPath ? { presetMapPath: resolve(this.runner.presetMapPath) } : {}), fingerprint: p.fingerprint, head: snapshot.base,
           integration: { branch: `openspec-runner/${change}/${id}/integration`,
             path: resolve(s.planningRoot, ".openspec-runner/worktrees", `${change}-${id}-integration`), base: snapshot.base },
           baseline: p.tasks.filter(t => t.completed).map(t => t.id), planTasks: p.tasks.map(t => t.id), attempts: [], batches: [] });

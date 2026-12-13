@@ -1,6 +1,13 @@
 import type { Task } from "./plan.js";
 
 export function tasksFrom(text: string): Task[] {
+  const tasks = numberedTasks(text);
+  if (!tasks.length) throw new Error("No numbered checkbox tasks found");
+  return tasks;
+}
+
+// Diagnostics also need the empty list when the last task was removed.
+export function numberedTasks(text: string): Task[] {
   const tasks: Task[] = [];
   let fence: string | undefined;
   text.replace(/\r\n/g, "\n").split("\n").forEach((line, i) => {
@@ -28,6 +35,5 @@ export function tasksFrom(text: string): Task[] {
       line: i,
     });
   });
-  if (!tasks.length) throw new Error("No numbered checkbox tasks found");
   return tasks;
 }

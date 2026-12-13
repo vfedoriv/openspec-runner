@@ -260,3 +260,14 @@ test("passive local plan inspection remains readable with unsupported presets", 
   f.write("components/api/openspec/config.yaml", "schema: spec-driven\npreset: team\n");
   assert.doesNotThrow(() => loadSourcePlan({ kind: "local", root, change: "demo" }));
 });
+
+test("Store inventory preserves committed line endings and ignores checkbox progress", async t => {
+  const { inventory } = await import("../dist/plan-diff.js");
+  const source = pinStorePlan(storePlanningFixture(t).input("api"));
+  const plan = loadSourcePlan(source);
+  const before = inventory(plan, source.files);
+  source.files.find(f => f.path.endsWith("/tasks.md")).content = "- [x] 1.1 Deliver change\n";
+  assert.deepEqual(inventory(plan, source.files), before);
+  source.files.find(f => f.path.endsWith("/guidance.md")).content = "\ufeffRules\n";
+  assert.notDeepEqual(inventory(plan, source.files), before);
+});

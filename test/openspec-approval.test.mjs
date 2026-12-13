@@ -130,3 +130,25 @@ test("doctor verifies an explicitly selected preset change",async t=>{
 test("unchanged legacy alias-bearing settings retain active approval compatibility",t=>{
  const f=featureFixture(t);writeFileSync(join(f.root,'openspec/config.yaml'),'schema: spec-driven\ncontext: &context legacy\nunknown: *context\n');git(f.root,'add','.');git(f.root,'commit','-m','Legacy settings');f.f.start('demo');assert.equal(f.f.planPreview('demo',featureSettings).instructions,undefined);
 });
+
+test("only refresh compares mutable preset instructions to the approved snapshot", async t => {
+  const { readPlanDiff } = await import("../dist/plan-diff-cli.js");
+  const { root, f, edit, r } = presetFixture(t);
+  const preview = f.planPreview("demo", featureSettings);
+  await f.approve("demo", featureSettings, preview.token);
+  const read = refresh => readPlanDiff({ cwd: root, change: "demo", refresh });
+  assert.equal(read(true).external, "current");
+  edit("private replacement");
+  const before = r.read("demo");
+  assert.equal(read(false).external, "unknown");
+  assert.deepEqual(read(false).entries, []);
+  const refreshed = read(true);
+  assert.equal(refreshed.external, "changed");
+  assert.deepEqual(refreshed.entries[0].fields, ["preset", "apply"]);
+  assert.deepEqual(refreshed.affected, ["1.1"]);
+  assert.doesNotMatch(JSON.stringify(refreshed), /private replacement/);
+  assert.deepEqual(r.read("demo"), before);
+  r.reconcile("demo");
+  assert.notEqual(r.read("demo").inventoryDigest, before.inventoryDigest);
+  assert.equal(read(true).next, "renew-approval");
+});

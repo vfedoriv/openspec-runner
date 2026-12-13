@@ -205,6 +205,8 @@ export function detailLines(s: DashboardSnapshot, targetId: string): string[] {
   };
   if (target && "origin" in target) {
     const { nextAction, recovery, ...evidence } = target;
+    const diff = s.attention.find(item => item.id === target.id + ":plan-diff");
+    if (diff) lines.push(safeText(diff.message));
     lines.push(...nextActionLines(nextAction), ...recoveryLines(recovery));
     if ("state" in target && target.state?.approval) {
       const { implementation, review, repair } = target.state.approval;
