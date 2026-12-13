@@ -93,3 +93,9 @@ test("schema defaults and renamed templates change the source digest",t=>{
  renameSync(join(f.root,'collection/schemas/spec-driven/templates/first.md'),join(f.root,'collection/schemas/spec-driven/templates/renamed.md'));const renamed=api.resolveInstructionSnapshot(f.root,'demo',f.execute);assert.notEqual(renamed.digest,original.digest);
  f.write('collection/schemas/spec-driven/schema.yaml','apply:\n  tracks: tasks.md\n  instruction: changed schema default\n');const changed=api.resolveInstructionSnapshot(f.root,'demo',f.execute);assert.notEqual(changed.digest,renamed.digest);assert.deepEqual(changed.apply.guidance,original.apply.guidance);
 });
+
+test("captured lifecycle actions remain readable but cannot enter worker prompts",()=>{
+ const snapshot=codec.createInstructionSnapshot({version:1,schema:'spec-driven',context:[],rules:{},apply:{before:[{id:'check',mode:'auto',title:'Check',instructions:'Do a check'}],completed:[],guidance:[]},archive:{before:[],completed:[],guidance:[]}});
+ assert.equal(codec.decodeInstructionSnapshot(snapshot).apply.before.length,1);
+ assert.throws(()=>codec.scopedInstructionPrompt(snapshot,snapshot.digest),/lifecycle|unsupported/i);
+});

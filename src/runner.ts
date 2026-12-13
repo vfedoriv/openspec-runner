@@ -1,4 +1,4 @@
-import { decodeInstructionSnapshot, scopedInstructionPrompt, type InstructionSnapshot } from "./openspec-snapshot.js";
+import { decodeInstructionSnapshot, scopedInstructionPrompt, assertExecutableInstructions, type InstructionSnapshot } from "./openspec-snapshot.js";
 import { resolveInstructionSnapshot, instructionInputsIdentity } from "./openspec-presets.js";
 import { readMachineMap } from "./repository-map.js";
 import { copilotDeploymentCapabilities } from "./harnesses/copilot.js";
@@ -293,7 +293,7 @@ export class Runner {
   }
   resolveInstructions(change: string, checkout = this.repo.root): InstructionSnapshot | undefined {
     const feature = readFeature(this.repo.stateDir, change);
-    if (this.execution || feature?.delegated) return feature?.approval?.instructions;
+    if (this.execution || feature?.delegated) { assertExecutableInstructions(feature?.approval?.instructions); return feature?.approval?.instructions; }
     const mapPath = this.presetMapPath ?? feature?.presetMapPath ?? this.read(change)?.presetMapPath;
     const repositories = mapPath ? readMachineMap(mapPath) : undefined;
     const key = JSON.stringify([checkout, change]);
@@ -321,6 +321,7 @@ export class Runner {
   }
   verifyCapturedInstructions(change: string, attempt: Pick<TaskAttempt, "instructionDigest" | "instructionObservation" | "path">) {
     const state = this.requireState(change);
+    assertExecutableInstructions(state.instructions);
     if (state.instructions?.digest !== attempt.instructionDigest) throw new Error("Attempt instruction digest differs from current approval");
     if (attempt.instructionObservation && this.instructionObservation(change, attempt.path) !== attempt.instructionObservation) throw new Error("Local instruction sources changed; renew approval before resuming");
   }

@@ -37,6 +37,8 @@ Post-review production check `pnpm test`: 1,237 tests, 1,209 passed, 28 skipped,
 changed schema defaults and both Git inventory/aggregate-byte limits. Final package
 and submission checks are recorded below.
 
+An intermediate concurrent run exposed `terminal closure failure and edits during closure preserve the worktree` returning `confirmation-required`; it passed in isolation and the subsequent full production suite. Introduced archive recovery regressions and the captured-action RED case were corrected before final validation.
+
 The fresh whole-branch review found shared consent, stale review/repair, contained
 source transfer/protection, portable scope, resume/archive/pre-spawn, diagnostics,
 response validation, source bounds, JSON disclosure, legacy YAML and operation-cache
@@ -61,7 +63,7 @@ execution resolution still verifies the selected source before authorizing work.
 
 Windows/macOS native preset behavior and native preset inspection with OpenSpec
 2.1.1/2.3.0 were not verified here. Older-CLI rejection and portable record behavior
-are covered with controlled executors. Lifecycle actions remain blocked. This is
+are covered with controlled executors. Captured lifecycle actions remain readable as evidence but are blocked at delegated execution, resume, pre-spawn and prompt boundaries. This is
 not a claim that the entire upstream compatibility matrix passed.
 
 Upgrade all participating runners before opting into new active snapshot fields.
