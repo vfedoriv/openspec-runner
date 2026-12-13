@@ -374,6 +374,13 @@ export function loadPlan(root: string, change: string, executionDraft?: string):
   files.push(...instructionFiles.filter(file => !files.includes(file)));
   const evidence = localEvidence(files, instructionFiles, relative(root, resolve(directory, "tasks.md")).split(sep).join("/"), tasks,
     path => path === executionFile && executionDraft !== undefined ? Buffer.from(executionDraft) : readFileSync(resolve(root, path)));
+  // config.yml was never part of the Git fingerprint. Track its rules as
+  // advisory evidence without changing the identity of existing approvals.
+  const alternate = resolve(root, "openspec/config.yml");
+  if (existsSync(alternate) && unredirectedPath(alternate) && lstatSync(alternate).isFile()) {
+    evidence.fileDigests["openspec/config.yml"] = createHash("sha256")
+      .update(readFileSync(alternate, "utf8").replace(/\r\n/g, "\n")).digest("hex");
+  }
   return {
     modelPolicy: (() => { const source = readModelPolicy(root); return source.status === "present" ? createModelPolicySnapshot(source.policy) : null; })(),
     change,

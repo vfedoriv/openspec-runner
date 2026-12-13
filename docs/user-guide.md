@@ -441,6 +441,9 @@ diagnostics. Check `baseline`, `warnings` and `errors` before interpreting an
 empty list. New local approvals and execution baselines retain a digest of a
 protected inventory in the runner runtime. Older records require a matching
 historical Git fingerprint. Preserve those records and runtime files.
+For legacy `openspec/config.yml`, rule changes are advisory only. Rename it
+to `config.yaml` and commit the file before reconciling to include those rules
+in the Git fingerprint.
 
 ## Clean up and deliver
 

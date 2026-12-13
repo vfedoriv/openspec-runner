@@ -70,7 +70,7 @@ function category(path: string) {
   if (path.endsWith("/model-policy.yaml")) return "modelPolicy";
   if (path.includes("/schemas/")) return "schema";
   if (path.includes("/presets/") || path.endsWith("/.openspec.yaml")) return "preset";
-  if (path.endsWith("/config.yaml")) return "rules";
+  if (/\/config\.ya?ml$/.test(path)) return "rules";
   if (path.endsWith("/runner.yaml")) return "settings";
   if (!/(^|\/)openspec\//.test(path)) return "supplement";
   return "artifact";
@@ -78,8 +78,14 @@ function category(path: string) {
 const keys = (a: object, b: object) => [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
 const kind = (a: unknown, b: unknown) => a === undefined ? "added" : b === undefined ? "removed" : "changed";
 
+export function removalWarnings(before: PlanInventory, remaining: Set<string>, satisfied: string[]) {
+  return satisfied.filter(id => Object.hasOwn(before.tasks, id) && !remaining.has(id)).sort()
+    .map(id => `Removed satisfied task ${id} requires explicit reconciliation.`);
+}
+
 export function comparePlans(before: PlanInventory, after: PlanInventory, satisfied: string[]): PlanDiff {
-  const entries: DiffEntry[] = [], warnings: string[] = [];
+  const entries: DiffEntry[] = [];
+  const warnings = removalWarnings(before, new Set(Object.keys(after.tasks)), satisfied);
   const ids = keys(before.tasks, after.tasks), affected = new Set<string>();
   const paths = keys(before.files, after.files);
   const taskPath = paths.find(path => /\/changes\/[^/]+\/tasks\.md$/.test(path)) ?? "tasks.md";
@@ -107,7 +113,6 @@ export function comparePlans(before: PlanInventory, after: PlanInventory, satisf
       entries.push({ kind: kind(a, b), path: executionPath, task: id, fields: assignmentFields });
       explained.add(executionPath);
     }
-    if (!b && satisfied.includes(id)) warnings.push(`Removed satisfied task ${id} requires explicit reconciliation.`);
   }
   let global = before.instructionDigest !== after.instructionDigest;
   if (global) entries.push({ path: "instructions", kind: kind(before.instructionDigest, after.instructionDigest), fields: ["instructions"] });
@@ -133,6 +138,7 @@ export function comparePlans(before: PlanInventory, after: PlanInventory, satisf
 export function historicalInventory(root: string, change: string, revision: string, fingerprint: string, instructions?: InstructionSnapshot) {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision)) throw new Error("Invalid baseline commit");
   const tree = new Map(committedTreeEntries(root, revision).map(entry => [entry.path, entry]));
+  if (tree.has("openspec/config.yml")) throw new Error("Legacy fingerprint cannot attest alternate configuration");
   const read = (path: string) => {
     const entry = tree.get(path);
     if (!entry || !["100644", "100755"].includes(entry.mode)) throw new Error("Missing historical artifact");

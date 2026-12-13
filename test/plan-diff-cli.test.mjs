@@ -84,3 +84,50 @@ test("legacy history requires the recorded fingerprint and leaves active attempt
   r.save(state);
   assert.equal(cli(root, 1).baseline, "unavailable");
 });
+
+test("an obsolete assignment cannot hide a removed satisfied task", async t => {
+  const { root, approve } = featureFixture(t);
+  await approve();
+  writeFileSync(join(root, "openspec/changes/demo/tasks.md"), "- [ ] 2.1 Replacement\n");
+  const diff = cli(root, 1);
+  assert.match(diff.warnings.join(" "), /removed satisfied task 1\.1.*reconciliation/i);
+  assert.match(diff.errors.join(" "), /invalid/i);
+  writeFileSync(join(root, "openspec/changes/demo/tasks.md"), "# No remaining tasks\n");
+  assert.match(cli(root, 1).warnings.join(" "), /removed satisfied task 1\.1/i);
+});
+
+test("rule-only config.yml edits appear without changing the Git fingerprint", async t => {
+  const { root, approve, r } = featureFixture(t);
+  const path = join(root, "openspec/config.yml");
+  writeFileSync(path, "rules:\n  tasks: [Original]\n");
+  git(root, "add", "."); git(root, "commit", "-m", "Rules");
+  await approve();
+  const fingerprint = r.read("demo").fingerprint;
+  writeFileSync(path, "rules:\n  tasks: [Changed]\n");
+  assert.equal(r.plan("demo").fingerprint, fingerprint);
+  const diff = cli(root, 0);
+  assert.deepEqual(diff.affected, ["1.1"]);
+  assert.deepEqual(diff.entries[0].fields, ["rules"]);
+  assert.equal(r.status("demo").planDiff.count, 1);
+});
+
+test("Store compares changed preset declarations without resolving live instructions", async t => {
+  const f = await storeFeatureFixture(t);
+  await f.component.import({ ...f.selection, token: f.preview.token });
+  f.write("components/api/openspec/config.yaml", "presets:\n  - path: ../collection\n    use: [backend]\n");
+  f.write("components/api/openspec/changes/demo/.openspec.yaml", "preset: backend\n");
+  f.write("components/api/collection/presets/backend.yaml", "schema: spec-driven\n");
+  git(f.storeRoot, "add", "components/api"); git(f.storeRoot, "commit", "-m", "Select a preset");
+  const diff = readPlanDiff({ cwd: f.code, execution: f.execution, change: "demo", refresh: true });
+  assert.equal(diff.external, "unknown");
+  assert.equal(diff.next, "renew-coordinator-approval");
+  assert.deepEqual(diff.affected, ["1.1"]);
+  assert.ok(diff.entries.some(e => e.fields.includes("preset")));
+  const stateFile = join(f.execution.runtimeDir, "demo.json");
+  const state = JSON.parse(readFileSync(stateFile, "utf8"));
+  writeFileSync(stateFile, JSON.stringify({ ...state, baseline: ["1.1"] }));
+  f.write("components/api/openspec/changes/demo/tasks.md", "- [ ] 2.1 New task\n");
+  git(f.storeRoot, "commit", "-am", "Remove satisfied task");
+  const invalid = readPlanDiff({ cwd: f.code, execution: f.execution, change: "demo", refresh: false });
+  assert.match(invalid.warnings.join(" "), /removed satisfied task 1\.1/i);
+});

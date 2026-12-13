@@ -1,5 +1,5 @@
 import { readPlanDiff } from "./plan-diff-cli.js";
-import { saveInventory } from "./plan-diff.js";
+import { readInventory, saveInventory } from "./plan-diff.js";
 import { decodeInstructionSnapshot, scopedInstructionPrompt, assertExecutableInstructions, type InstructionSnapshot } from "./openspec-snapshot.js";
 import { resolveInstructionSnapshot, instructionInputsIdentity } from "./openspec-presets.js";
 import { readMachineMap } from "./repository-map.js";
@@ -479,7 +479,15 @@ export class Runner {
     const p = this.plan(change),
       s = this.read(change);
     const drift = !!s && s.fingerprint !== p.fingerprint;
-    const comparison = drift || this.execution || feature?.approval && feature.approval.fingerprint !== p.fingerprint
+    const record = feature?.approval ?? s;
+    let advisoryDrift = false;
+    if (!this.execution && record?.inventoryDigest && record.fingerprint === p.fingerprint) {
+      try {
+        const evidence = readInventory(this.repo.stateDir, record.inventoryDigest);
+        advisoryDrift = evidence.files["openspec/config.yml"] !== p.fileDigests?.["openspec/config.yml"];
+      } catch { advisoryDrift = true; }
+    }
+    const comparison = drift || this.execution || advisoryDrift || record && record.fingerprint !== p.fingerprint
       ? readPlanDiff({ cwd: this.repo.root, change, execution: this.execution, refresh: false }) : undefined;
     const planDiff = comparison && (comparison.entries.length || comparison.errors || comparison.baseline === "unavailable")
       ? { count: comparison.errors || comparison.baseline === "unavailable" ? null : comparison.entries.length,

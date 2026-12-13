@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { readComponentBinding } from "./component-state.js";
@@ -8,7 +8,9 @@ import { readFeature } from "./feature-state.js";
 import { safeContextPath } from "./openspec-context.js";
 import { presetProject } from "./openspec-presets.js";
 import type { InstructionSnapshot } from "./openspec-snapshot.js";
-import { comparePlans, historicalInventory, inventory, readInventory, type PlanDiff, type PlanInventory } from "./plan-diff.js";
+import { numberedTasks } from "./task-source.js";
+import { unredirectedPath } from "./platform-paths.js";
+import { removalWarnings, comparePlans, historicalInventory, inventory, readInventory, type PlanDiff, type PlanInventory } from "./plan-diff.js";
 import { currentStoreInventory, storeInventory } from "./planning-source.js";
 import { Runner } from "./runner.js";
 import { git, repository } from "./system.js";
@@ -35,11 +37,23 @@ export function readPlanDiff(input: Selection): Diagnosis {
   let before: PlanInventory | undefined, after: PlanInventory | undefined;
   let previous: InstructionSnapshot | undefined, current: InstructionSnapshot | undefined;
   let root = cwd;
+  const satisfied = new Set<string>();
+  // Stale assignments can invalidate a plan after a task has been removed.
+  // Preserve the reconciliation warning even when full validation fails.
+  function inspectTasks(text: string) {
+    if (!before || !satisfied.size) return;
+    const remaining = new Set(numberedTasks(text).map(task => task.id));
+    result.warnings.push(...removalWarnings(before, remaining, [...satisfied]));
+  }
   try {
     runner = new Runner(cwd, undefined, execution);
     const dir = runner.repo.stateDir;
     feature = readFeature(dir, change);
     state = runner.read(change);
+    for (const task of feature?.approval?.satisfiedTasks ?? []) satisfied.add(task.task);
+    for (const id of state?.baseline ?? []) satisfied.add(id);
+    if (state) for (const attempt of state.attempts)
+      if (attempt.phase === "integrated" && runner.satisfied(state, attempt.task)) satisfied.add(attempt.task);
     root = feature?.planningRoot ?? runner.repo.root;
     const record = feature?.approval ?? state;
     previous = record?.instructions;
@@ -58,7 +72,7 @@ export function readPlanDiff(input: Selection): Diagnosis {
       const store = new CoordinationStore({ root: scope.storeRoot, featureId: scope.featureId });
       const branch = store.readManifest({ revision: binding.historyRevision }).coordinationBranch;
       const revision = git(store.root, "rev-parse", `refs/heads/${branch}^{commit}`);
-      after = currentStoreInventory({ storeRoot: scope.storeRoot, source, revision });
+      after = currentStoreInventory({ storeRoot: scope.storeRoot, source, revision }, inspectTasks);
     } else if (record) {
       const base = feature?.approval?.base ?? state!.integration.base;
       before = record.inventoryDigest !== undefined ? readInventory(dir, record.inventoryDigest)
@@ -83,6 +97,9 @@ export function readPlanDiff(input: Selection): Diagnosis {
   if (!scope) {
     try {
       if (repository(root).common !== runner.repo.common) throw new Error("Invalid planning checkout");
+      const taskPath = join(root, "openspec/changes", change, "tasks.md");
+      if (before && satisfied.size && existsSync(taskPath) && unredirectedPath(taskPath))
+        inspectTasks(readFileSync(taskPath, "utf8"));
       const missing = ["openspec/runner.yaml", ...["tasks.md", "execution.yaml"].map(name => `openspec/changes/${change}/${name}`)]
         .filter(path => !existsSync(join(root, path)));
       if (missing.length) {
@@ -99,10 +116,7 @@ export function readPlanDiff(input: Selection): Diagnosis {
     }
   }
   if (!before || !after) return result;
-  const activeRunner = runner;
-  const satisfied = Object.keys(before.tasks).filter(id => state && activeRunner.satisfied(state, id) ||
-    feature?.approval?.satisfiedTasks.some(t => t.task === id));
-  const diff = comparePlans(before, after, satisfied);
+  const diff = comparePlans(before, after, [...satisfied]);
   if (live) describeInstructions(diff, previous, current);
   else diff.external = "unknown";
   for (const entry of diff.entries) {
