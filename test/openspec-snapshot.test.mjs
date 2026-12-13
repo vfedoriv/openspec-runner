@@ -38,7 +38,7 @@ test("snapshot codec rejects unknown fields and invalid operation and provenance
 });
 
 import { execFileSync } from "node:child_process";
-import { symlinkSync, readFileSync } from "node:fs";
+import { symlinkSync, readFileSync, renameSync } from "node:fs";
 test("Git presets require an explicit identity-checked clone and read pinned blobs", t=>{
  const f=fixture(t),source=join(f.root,"collection"),remote="https://example.test/presets.git";
  const git=(...args)=>execFileSync("git",args,{cwd:source,encoding:"utf8"}).trim();
@@ -59,6 +59,37 @@ test("folder snapshots reject symlinks and incompatible tracking and ignore chec
  f.write("collection/schemas/spec-driven/schema.yaml","apply:\n  tracks: false\n");
  assert.throws(()=>api.resolveInstructionSnapshot(f.root,"demo",f.execute),error=>error.code==="unsupported-task-source");
  f.write("collection/schemas/spec-driven/schema.yaml","apply:\n  tracks: tasks.md\n");
- symlinkSync(join(f.root,"openspec/config.yaml"),join(f.root,"collection/link.yaml"));
+ mkdirSync(join(f.root,"collection/schemas/spec-driven/templates"),{recursive:true});symlinkSync(join(f.root,"openspec/config.yaml"),join(f.root,"collection/schemas/spec-driven/templates/link.md"));
  assert.throws(()=>api.resolveInstructionSnapshot(f.root,"demo",f.execute),/symlink/);
+});
+
+test("portable folders require relative declarations and folder inspection rejects symlink ancestors",t=>{
+ const f=fixture(t);f.write('openspec/config.yaml',JSON.stringify({presets:[{path:join(f.root,'collection'),use:['backend']}]}));
+ assert.throws(()=>api.portablePresetPaths(f.root),/relative|portable|Portable/);
+});
+
+test("folder inspection rejects redirected source ancestors",{skip:process.platform==='win32'},t=>{
+ const f=fixture(t);symlinkSync(join(f.root,'collection'),join(f.root,'alias'),'dir');f.write('openspec/config.yaml','presets:\n  - path: ../alias\n    use: [backend]\n');
+ assert.throws(()=>api.inspectPreset(f.root,'demo',f.execute),/symlink|redirect/i);
+});
+test("artifact instruction roots must match the selected project",t=>{
+ const f=fixture(t);f.write('collection/presets/backend.yaml',JSON.stringify({schema:'spec-driven',context:'preset context',rules:{proposal:['rule']},operations:{apply:{guidance:['preset']}}}));
+ assert.throws(()=>api.resolveInstructionSnapshot(f.root,'demo',request=>request.args[0]==='instructions'&&request.args[1]==='proposal'?JSON.stringify({schemaName:'spec-driven',preset:'backend',root:{path:tmpdir()},context:'preset context\n\nproject context',rules:['rule']}):f.execute(request)),/root|project|selection/i);
+});
+test("selected Git collections have an aggregate inventory limit",t=>{
+ const f=fixture(t),source=join(f.root,'collection'),remote='https://example.test/bounded.git';
+ const git=(...args)=>execFileSync('git',args,{cwd:source,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+ for(let i=0;i<2050;i++)f.write(`collection/schemas/spec-driven/templates/${i}.md`,'template');git('init','-b','main');git('config','user.name','Test');git('config','user.email','test@example.test');git('remote','add','origin',remote);git('add','.');git('commit','-m','Oversized inventory');const sha=git('rev-parse','HEAD');
+ f.write('openspec/config.yaml',JSON.stringify({presets:[{repo:remote,sha,use:['backend']}],context:'project context',operations:{apply:{guidance:['project']}}}));
+ assert.throws(()=>api.resolveInstructionSnapshot(f.root,'demo',f.execute,{[remote]:source}),/limit|bounded|large|2048/);
+ git('rm','-r','schemas/spec-driven/templates');for(let i=0;i<17;i++)f.write(`collection/schemas/spec-driven/templates/large-${i}.md`,'x'.repeat(1024*1024));git('add','.');git('commit','-m','Aggregate content limit');
+ f.write('openspec/config.yaml',JSON.stringify({presets:[{repo:remote,sha:git('rev-parse','HEAD'),use:['backend']}],context:'project context',operations:{apply:{guidance:['project']}}}));
+ assert.throws(()=>api.resolveInstructionSnapshot(f.root,'demo',f.execute,{[remote]:source}),/aggregate|bounded|limit/);
+});
+
+
+test("schema defaults and renamed templates change the source digest",t=>{
+ const f=fixture(t);f.write('collection/schemas/spec-driven/templates/first.md','same template bytes');const original=api.resolveInstructionSnapshot(f.root,'demo',f.execute);
+ renameSync(join(f.root,'collection/schemas/spec-driven/templates/first.md'),join(f.root,'collection/schemas/spec-driven/templates/renamed.md'));const renamed=api.resolveInstructionSnapshot(f.root,'demo',f.execute);assert.notEqual(renamed.digest,original.digest);
+ f.write('collection/schemas/spec-driven/schema.yaml','apply:\n  tracks: tasks.md\n  instruction: changed schema default\n');const changed=api.resolveInstructionSnapshot(f.root,'demo',f.execute);assert.notEqual(changed.digest,renamed.digest);assert.deepEqual(changed.apply.guidance,original.apply.guidance);
 });

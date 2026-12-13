@@ -32,7 +32,30 @@ staling unfinished attempts; and second-clone Store import with protected guidan
 and zero worker OpenSpec calls.
 
 Baseline `pnpm test`: 1,202 tests, 1,174 passed, 28 skipped, 0 failed.
-Focused checks and final full-suite evidence are recorded below when complete.
+Post-review production check `pnpm test`: 1,237 tests, 1,209 passed, 28 skipped,
+0 failed (204.4 seconds). Additional source fixtures verify renamed template paths,
+changed schema defaults and both Git inventory/aggregate-byte limits. Final package
+and submission checks are recorded below.
+
+The fresh whole-branch review found shared consent, stale review/repair, contained
+source transfer/protection, portable scope, resume/archive/pre-spawn, diagnostics,
+response validation, source bounds, JSON disclosure, legacy YAML and operation-cache
+gaps. One regression-driven fix pass addressed every Critical/Important finding.
+The shared-preset fixture now covers approval, assignment, execution, acceptance and
+tuple review, and asserts that OpenSpec resolution precedes publication locks.
+Restoring the old lifetime cache makes the upstream-only drift test fail.
+
+Implementation rulings: tasks 1–2 were grouped so inspection and source verification
+share one reader; tasks 3–4 were grouped to keep local/imported record contracts in
+agreement. Both choices enlarge their review units. Selected committed collection
+files join the offline Git inventory, enabling transfer and worker/repair protection;
+legacy and external-only fingerprints retain their behavior. A contained source edit
+therefore requires renewed approval.
+
+Deferred minor findings: optional batch-level digest metadata (attempt and launch
+identities already bind the authoritative digest); more specific inherited-schema
+settings catalog/provenance and dashboard wording; an unused test binding. Strict
+execution resolution still verifies the selected source before authorizing work.
 
 ## Scope and rollout
 

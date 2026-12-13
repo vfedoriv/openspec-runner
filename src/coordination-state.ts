@@ -91,6 +91,11 @@ export type ApprovalRecord = RecordIdentity & {
   consent: { token: string; approvedBy: string };
 } & ({ version: 1; components: Record<string, CodeSnapshot & { planningSource?: never }> } |
      { version: 2; components: Record<string, CodeSnapshot & { planningSource: StorePlanningSource }> });
+/** One consent body for issuance and every reader; optional fields stay absent for legacy records. */
+export function approvalConsentPayload(approval: { manifestFingerprint: string; contract: PinnedContext; components: Record<string, ComponentSnapshot>; verification: VerificationCommand[]; instructions?: InstructionSnapshot }) {
+  return { manifestFingerprint: approval.manifestFingerprint, contract: approval.contract, components: approval.components, verification: approval.verification,
+    ...(approval.instructions ? { instructions: approval.instructions } : {}) };
+}
 export type AssignmentRecord = RecordIdentity & CodeSnapshot & {
   kind: "assignment";
   approvalId: string;
@@ -782,7 +787,7 @@ export function replayStatus(options: { snapshot: CoordinationSnapshot; approval
   const latestReview = (stage: "combined" | "final") => [...reviews].reverse().find(review => review.stage === stage && exactTuple(review.tuple, stage));
   const currentReviewToken = (stage: "combined" | "final") => {
     if (!current || current.manifestFingerprint !== stableDigest({ value: manifest }) ||
-        current.consent.token !== stableDigest({ value: { manifestFingerprint: current.manifestFingerprint, contract: current.contract, components: current.components, verification: current.verification, ...(current.instructions ? { instructions: current.instructions } : {}) } })) return undefined;
+        current.consent.token !== stableDigest({ value: approvalConsentPayload(current) })) return undefined;
     const components: Record<string, { repository: string; change: string; assignmentId: string; owner: string; setup: string[][] }> = {}, milestones: Record<string, string> = {};
     for (const id of Object.keys(status.components).sort()) {
       const component = status.components[id], assignment = acceptedAssignments.get(id);

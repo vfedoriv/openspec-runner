@@ -183,7 +183,7 @@ function readSettingsInput(path: string): unknown {
 }
 
 function publicJson(value: unknown): string {
-  return JSON.stringify(value, (key, item) => key === "instructions" && item?.version === 1 && typeof item.digest === "string" && Array.isArray(item.context)
+  return JSON.stringify(value, (key, item) => key === "prompt" && typeof item === "string" && item.includes("Approved OpenSpec guidance (") ? "Approved guidance is retained in protected worker inputs; see instructionDigest." : key === "instructions" && item?.version === 1 && typeof item.digest === "string" && Array.isArray(item.context)
     ? { version: item.version, schema: item.schema, ...(item.preset ? { preset: item.preset } : {}), digest: item.digest, contextCount: item.context.length, ruleArtifacts: Object.keys(item.rules), applyGuidanceCount: item.apply.guidance.length, archiveGuidanceCount: item.archive.guidance.length }
     : item, 2);
 }
@@ -470,7 +470,7 @@ export async function main(args = process.argv.slice(2)) {
             assignments: plan.assignments,
             modelPolicy,
             fingerprint: plan.fingerprint,
-            openspec: readiness(planningProject ?? r.repo.root, change),
+            openspec: readiness(planningProject ?? r.repo.root, change, r.resolveInstructions(change, planningProject ?? r.repo.root)),
             ...(planningProject ? { planningRoot: planningProject, implementationRoot: r.repo.root } : {}),
           };
           break;

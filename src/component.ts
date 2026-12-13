@@ -6,7 +6,7 @@ import { assertStorePlanningClean } from "./store-settings-guards.js";
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { safeComponentSummary } from "./summary-service.js";
-import { CoordinationStore, stableDigest, replayStatus, decodeRecord, type AssignmentRecord, type ApprovalRecord, type SubmissionRecord, validateId } from "./coordination-state.js";
+import { approvalConsentPayload, CoordinationStore, stableDigest, replayStatus, decodeRecord, type AssignmentRecord, type ApprovalRecord, type SubmissionRecord, validateId } from "./coordination-state.js";
 import { assertRepositoryIdentity, coordinationRevision, currentApproval } from "./coordination.js";
 import { atomic, git, json, locked, repository } from "./system.js";
 import { assertCommitted } from "./plan.js";
@@ -71,7 +71,7 @@ export class Component {
     const approval = snapshot.records.find((record): record is ApprovalRecord => record.kind === "approval" && record.id === assignment.approvalId);
     if (!approval || currentApproval({ store, snapshot })?.id !== approval.id || approval.manifestFingerprint !== digest(snapshot.manifest))
       throw new Error("Assignment approval is stale or missing from committed history");
-    if (digest({ manifestFingerprint: approval.manifestFingerprint, contract: approval.contract, components: approval.components, verification: approval.verification, ...(approval.instructions ? { instructions: approval.instructions } : {}) }) !== approval.consent.token)
+    if (digest(approvalConsentPayload(approval)) !== approval.consent.token)
       throw new Error("Approval consent token does not bind its committed snapshot");
     const status = replayStatus({ snapshot, approvalId: approval.id });
     if (status.components[assignment.componentId]?.assignmentId !== assignment.id) throw new Error("Assignment revoked or no longer active in inspected history");

@@ -74,3 +74,39 @@ test("a self-consistent replacement digest still cannot replace an assignment ap
  const changed={...assignment,instructions:createInstructionSnapshot({...body,context:["different but correctly hashed"]})};
  assert.throws(()=>replayStatus({snapshot:{...snapshot,records:[approval,changed]}}),/approval snapshot/);
 });
+
+test("legacy alias-bearing project YAML remains readable without preset declarations",()=>{
+ const {approval}=records();delete approval.instructions;delete approval.components.api.instructions;
+ approval.contract={...contract,files:[...contract.files,{path:'openspec/config.yaml',content:'schema: spec-driven\ncontext: &context legacy\nunknown: *context\n'}]};approval.contract.fingerprint=contextFingerprint(approval.contract);
+ assert.equal(decodeRecord({value:approval}).contract.files.at(-1).content.includes('*context'),true);
+});
+test("v2 components with no Store instruction pin never resolve code-local declarations",async t=>{
+ const f=await storeFeatureFixture(t);const {mkdirSync,writeFileSync}=await import('node:fs');mkdirSync(join(f.code,'openspec'));writeFileSync(join(f.code,'openspec/config.yaml'),'presets:\n  - path: ../missing\n    use: [ignored]\n');
+ assert.equal(f.coordinator.approvalPreview({contract:f.contract}).components.api.instructions,undefined);
+});
+test("shared and component instruction snapshots bind the same consent payload",async t=>{
+ const f=await storeFeatureFixture(t,'codex',{
+  prepare(f){for(const prefix of ['', 'components/api/']){f.write(`${prefix}openspec/config.yaml`,JSON.stringify({presets:[{path:'../collection',use:['backend']}]}));f.write(`${prefix}openspec/changes/${prefix?'demo':'shared'}/.openspec.yaml`,'preset: backend\n');f.write(`${prefix}collection/presets/backend.yaml`,JSON.stringify({schema:'spec-driven',operations:{apply:{guidance:['scoped guidance']}}}));f.write(`${prefix}collection/schemas/spec-driven/schema.yaml`,'apply:\n  tracks: tasks.md\n');}},
+  execute({cwd,args}){if(args[0]==='--version')return '2.4.0';const change=args[args.indexOf('--change')+1];if(args[0]==='status')return JSON.stringify({schemaName:'spec-driven',preset:'backend',root:{path:cwd,source:'nearest'},planningHome:{root:cwd},changeRoot:`openspec/changes/${change}`,artifactPaths:{},artifacts:[{id:'tasks',outputPath:'tasks.md'}]});if(args[0]==='doctor')return '{"references":[]}';if(args[0]==='instructions')return JSON.stringify({state:'ready',schemaName:'spec-driven',preset:'backend',root:{path:cwd},operationGuidance:args[1]==='apply'?['scoped guidance']:[]});if(args[0]==='validate')return '{"valid":true}';throw Error(args.join(' '));}
+ });
+ const approval=f.coordinator.snapshot().records.find(record=>record.kind==='approval');assert.ok(approval.instructions);assert.notEqual(f.coordinator.status().phase,'awaiting-approval');
+ await f.component.import({...f.selection,token:f.preview.token});const feature=new Feature(f.code,undefined,f.execution);
+ const [task]=await feature.runner.launch('demo',['1.1']);await feature.runner.worker('demo','1.1',task.id);feature.runner.integrate('demo',['1.1']);const review=await feature.launch('demo','review');await feature.worker('demo',review.id);
+ const exporter=new Component({root:f.code,repository:'api',execution:f.execution}),request={change:'demo',outcome:'completed'},exported=exporter.exportSubmission({...request,id:'shared-receipt',operationId:'shared-receipt',token:exporter.submissionPreview(request).token});
+ f.coordinator.importSubmission({bytes:JSON.stringify(exported.record),expectedHead:f.head()});const accepted=f.coordinator.acceptancePreview({submissionId:'shared-receipt'});f.coordinator.accept({submissionId:'shared-receipt',id:'accept-shared',operationId:'accept-shared',expectedHead:f.head(),token:accepted.token});
+ const tuple=f.coordinator.reviewPreview({stage:'combined'});const original=f.coordinator.execute;
+ f.coordinator.execute=request=>{assert.equal(existsSync(join(f.storeRoot,'.git/openspec-runner/lock.json')),false,'OpenSpec must run before publication lock');return original(request);};
+ f.coordinator.recordReview({stage:'combined',id:'shared-tuple-review',operationId:'shared-tuple-review',expectedHead:f.head(),token:tuple.token,review:{tuple:tuple.tuple,token:tuple.token,reviewedBy:'reviewer',summary:'Reviewed the tuple',findings:[]}});
+ f.coordinator.execute=request=>{const value=original(request);return request.args[0]==='instructions'?JSON.stringify({...JSON.parse(value),lifecycle:{handling:'new upstream handling',before:[],completed:[]}}):value;};
+ assert.throws(()=>f.coordinator.reviewPreview({stage:'combined'}),/instruction|Effective/i);
+
+});
+
+
+import { coordinationFixture } from "./helpers/coordination-fixture.mjs";
+import { mkdirSync, writeFileSync } from "node:fs";
+test("v1 coordinated folders must be relative, contained and committed",t=>{
+ const f=coordinationFixture(t);mkdirSync(join(f.root,'collection/presets'),{recursive:true});writeFileSync(join(f.root,'collection/presets/backend.yaml'),'schema: spec-driven\n');writeFileSync(join(f.root,'openspec/changes/demo/.openspec.yaml'),'preset: backend\n');
+ writeFileSync(join(f.root,'openspec/config.yaml'),JSON.stringify({presets:[{path:join(f.root,'collection'),use:['backend']}]}));assert.throws(()=>f.c.approvalPreview({contract:f.contract}),/relative|Portable|portable/);
+ writeFileSync(join(f.root,'openspec/config.yaml'),'presets:\n  - path: ../collection\n    use: [backend]\n');assert.throws(()=>f.c.approvalPreview({contract:f.contract}),/HEAD|Commit|commit|git show/i);
+});

@@ -219,7 +219,7 @@ export function pinContext(options: {
     `${planningDir}/specs`, `${planningDir}/config.yaml`, `${planningDir}/runner.yaml`,
     rootRelative ? `${rootRelative}/AGENTS.md` : "AGENTS.md",
   ];
-  const required = [active, ...options.context.artifactPaths.map(fromRoot), ...(options.relevantPaths ? requested : [])];
+  const required = [active, ...options.context.artifactPaths.map(fromRoot), ...(options.relevantPaths ? requested : []), ...(options.extraPaths ?? [])];
   const selections = normalizeSelections([active, ...requested, ...(options.extraPaths ?? []), ...options.context.artifactPaths.map(fromRoot)]);
   for (const path of selections) if (path === "runner/features" || path.startsWith("runner/features/")) throw new Error("Coordination records cannot be pinned contract inputs");
   const files = pinnedFiles({ root, revision: options.revision, selections, required });

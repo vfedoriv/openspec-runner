@@ -975,6 +975,7 @@ export class Runner {
     assertObservedModelPolicy(a);
     if (a.agent === "copilot-vscode" && (a.worker || a.session)) return undefined;
     if (!a.session) return this.workerCommand(change, a);
+    this.verifyCapturedInstructions(change, a);
     if (a.agent === "claude" && !a.identityConfirmed) return undefined;
     const harness = getHarness(a.agent ?? "codex");
     if (harness.id === "copilot") {
@@ -1088,6 +1089,7 @@ export class Runner {
               (current.fingerprint !== feature.approval!.fingerprint || !feature.approval!.tasks[task] ||
                 settingsIdentity(current.settings, current.modelPolicy) !== settingsIdentity(feature.approval!.tasks[task], feature.approval!.modelPolicy)))
             throw new Error("Worker snapshot changed during provider discovery; inspect the saved reservation");
+          this.verifyCapturedInstructions(change, current);
           assertObservedModelPolicy(current);
         }),
       );
@@ -1422,6 +1424,7 @@ export class Runner {
             `Integrate OpenSpec task ${task}\n\n${tx.marker}`,
           );
         }
+        if (this.plan(change, undefined, path).fingerprint !== s.fingerprint) throw new Error("Recovered merge changed planning or preset sources");
         s.head = git(path, "rev-parse", "HEAD");
         a.phase = "integrated";
         if (this.execution) a.integrationCommit = s.head;

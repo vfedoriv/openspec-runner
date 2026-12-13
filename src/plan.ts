@@ -1,3 +1,7 @@
+import { tasksFrom } from "./task-source.js";
+export { tasksFrom } from "./task-source.js";
+import { selectedPresetFiles } from "./openspec-presets.js";
+import { committedBlob } from "./openspec-context.js";
 import type { InstructionSnapshot } from "./openspec-snapshot.js";
 import { createModelPolicySnapshot } from "./model-policy.js";
 import { readInstructionResponse } from "./openspec-instructions.js";
@@ -58,6 +62,7 @@ export interface Plan {
   agent: string;
   fingerprint: string;
   files: string[];
+  instructionFiles?: string[];
 }
 const object = (x: unknown): x is Record<string, any> =>
   !!x && typeof x === "object" && !Array.isArray(x);
@@ -68,37 +73,6 @@ function keys(x: Record<string, any>, allowed: string[]) {
 }
 function identifier(x: unknown): x is string {
   return typeof x === "string" && !!x.trim() && !/[\0\r\n]/.test(x);
-}
-export function tasksFrom(text: string): Task[] {
-  const tasks: Task[] = [];
-  let fence: string | undefined;
-  text.replace(/\r\n/g, "\n").split("\n").forEach((line, i) => {
-    const f = line.match(/^\s*(`{3,}|~{3,})/);
-    if (f) {
-      if (!fence) fence = f[1];
-      else if (f[1][0] === fence[0] && f[1].length >= fence.length)
-        fence = undefined;
-      return;
-    }
-    if (fence) return;
-    const box = line.match(/^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/);
-    if (!box) return;
-    const m = box[2].match(/^(\d+(?:\.\d+)+)\s+(.+?)\s*$/);
-    if (!m)
-      throw new Error(
-        `Checkbox on line ${i + 1} requires a numbered identifier such as 2.1 and a description`,
-      );
-    if (tasks.some((t) => t.id === m[1]))
-      throw new Error(`Duplicate task number: ${m[1]}`);
-    tasks.push({
-      id: m[1],
-      description: m[2],
-      completed: box[1] !== " ",
-      line: i,
-    });
-  });
-  if (!tasks.length) throw new Error("No numbered checkbox tasks found");
-  return tasks;
 }
 export function configFrom(raw: unknown): Config {
   if (!object(raw) || ![1, 2].includes(raw.version))
@@ -395,8 +369,11 @@ export function loadPlan(root: string, change: string, executionDraft?: string):
   const executionFile = relative(root, executionPath).split(sep).join("/");
   if (executionDraft !== undefined && !files.includes(executionFile)) files.push(executionFile);
   files.push(...projectPlanFiles(root, config));
+  const instructionFiles = selectedPresetFiles(root, change);
+  files.push(...instructionFiles.filter(file => !files.includes(file)));
   const hash = createHash("sha256");
   for (const p of files.sort()) {
+    if (instructionFiles.includes(p)) { hash.update(p).update("\0").update(readFileSync(resolve(root, p))).update("\0"); continue; }
     let content = (p === executionFile && executionDraft !== undefined ? executionDraft : readFileSync(resolve(root, p), "utf8")).replace(/\r\n/g, "\n");
     if (p === relative(root, resolve(directory, "tasks.md")).split(sep).join("/")) {
       content = uncheckedTaskContent(content, tasks);
@@ -414,6 +391,7 @@ export function loadPlan(root: string, change: string, executionDraft?: string):
     agent: executionAgentFrom(execution) || config.defaultAgent,
     fingerprint: hash.digest("hex"),
     files,
+    ...(instructionFiles.length ? { instructionFiles } : {}),
   };
 }
 export function uncheckedTaskContent(content: string, tasks: Task[]): string {
@@ -421,8 +399,13 @@ export function uncheckedTaskContent(content: string, tasks: Task[]): string {
   for (const task of tasks) lines[task.line] = lines[task.line].replace(/\[[ xX]\]/, "[ ]");
   return lines.join("\n");
 }
-export function assertCommitted(root: string, plan: Pick<Plan, "files">, ref = "HEAD") {
+export function assertCommitted(root: string, plan: Pick<Plan, "files" | "instructionFiles">, ref = "HEAD") {
   for (const file of plan.files) {
+    if (plan.instructionFiles?.includes(file)) {
+      const bytes = committedBlob({ root, object: git(root, "rev-parse", `${ref}:${file}`) });
+      if (!bytes.equals(readFileSync(resolve(root, file)))) throw new Error(`Commit current preset source before launch: ${file}`);
+      continue;
+    }
     // Compare bytes against the selected commit, including untracked planning files.
     const committed = run("git", ["show", `${ref}:${file}`], root);
     if (committed.replace(/\r\n/g, "\n") !== readFileSync(resolve(root, file), "utf8").replace(/\r\n/g, "\n").trim())

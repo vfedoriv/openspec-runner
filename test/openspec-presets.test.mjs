@@ -35,3 +35,10 @@ test("preset inspection rejects duplicate links, stale roots and missing selecte
   f.write("openspec/config.yaml", "schema: spec-driven\n");
   assert.throws(() => api.inspectPreset(f.root,"demo", f.execute), /link/);
 });
+
+test("inspection rejects redirected planning roots and incompatible checkbox sources",t=>{
+ const f=fixture(t);
+ const base=JSON.parse(f.execute({args:["status"]}));
+ for(const extra of [{planningHome:{root:tmpdir()}},{changeRoot:join(tmpdir(),"changes/demo")}]) assert.throws(()=>api.inspectPreset(f.root,"demo",({args})=>args[0]==="--version"?"2.4.0":JSON.stringify({...base,...extra})),/root|project|change/i);
+ for(const text of ["", "- [ ] 1.1 Good\n- [ ] Unnumbered\n", "- [ ] 1.1 One\n- [ ] 1.1 Duplicate\n", "```\n- [ ] 1.1 Fenced\n```\n"]){f.write('openspec/changes/demo/tasks.md',text);assert.throws(()=>api.inspectPreset(f.root,'demo',f.execute),error=>error.code==='unsupported-task-source');}
+});
