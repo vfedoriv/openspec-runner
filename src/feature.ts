@@ -1,3 +1,4 @@
+import { scopedInstructionPrompt } from "./openspec-snapshot.js";
 import { readOperation } from "./openspec-instructions.js";
 import { withOptionalStoreSettingsMutation } from "./store-settings-mutation.js";
 import { assertSettingsPolicy, assertObservedModelPolicy, preflightSettings, createPolicyPreflight } from "./model-policy-enforcement.js";
@@ -75,7 +76,7 @@ export function resolveFeatureApprovalSettings(options: { plan: Plan; input: { i
 
 export class Feature {
   runner: Runner;
-  constructor(cwd = process.cwd(), expectedState?: string, execution?: ExecutionContext) { this.runner = new Runner(cwd, expectedState, execution); }
+  constructor(cwd = process.cwd(), expectedState?: string, execution?: ExecutionContext, presetMapPath?: string) { this.runner = new Runner(cwd, expectedState, execution, presetMapPath); }
   get repo() { return this.runner.repo; }
   read(change: string) {
     const s = readFeature(this.repo.stateDir, change);
@@ -108,7 +109,7 @@ export class Feature {
       const existing = this.runner.read(options.change);
       if (existing) return existing;
       const p = this.runner.plan(options.change), id = options.delegated.assignmentId;
-      this.runner.save({ version: 2, change: options.change, fingerprint: saved.approval!.fingerprint, head: saved.approval!.base,
+      this.runner.save({ version: 2, change: options.change, ...(saved.approval!.instructions ? { instructions: saved.approval!.instructions } : {}), fingerprint: saved.approval!.fingerprint, head: saved.approval!.base,
         integration: { branch: `openspec-runner/${options.change}/delegated-${id}/integration`,
           path: resolve(options.delegated.resources.worktreeRoot, `${options.change}-delegated-${id}-integration`), base: saved.approval!.base },
         baseline: [...new Set([...p.tasks.filter(t => t.completed).map(t => t.id), ...saved.approval!.satisfiedTasks.map(task => task.task)])], planTasks: p.tasks.map(t => t.id), attempts: [], batches: [] });
@@ -310,8 +311,9 @@ export class Feature {
     this.assertIdle(s);
     const p = this.runner.plan(change, undefined, s.planningRoot);
     assertCommitted(s.planningRoot, p);
-    readiness(s.planningRoot, change);
-    run("openspec", ["validate", change, "--strict", "--json"], s.planningRoot);
+    const instructions = this.runner.resolveInstructions(change, s.planningRoot);
+    if (!instructions) readiness(s.planningRoot, change);
+    if (!this.runner.inMutation) run("openspec", ["validate", change, "--strict", "--json"], s.planningRoot);
     const r = this.runner.read(change);
     if (r && r.fingerprint !== p.fingerprint) throw new Error("Reconcile committed planning edits before approval");
     const maxFixRounds = input?.maxFixRounds ?? 2;
@@ -324,7 +326,7 @@ export class Feature {
           return attempt ? [[task.id, attempt.settings]] : [];
         })), ...s.approval?.tasks,
       } });
-    const snapshot = { fingerprint: p.fingerprint, base: r?.integration.base ?? git(s.planningRoot, "rev-parse", "HEAD"),
+    const snapshot = { ...(instructions ? { instructions } : {}), fingerprint: p.fingerprint, base: r?.integration.base ?? git(s.planningRoot, "rev-parse", "HEAD"),
       modelPolicy: p.modelPolicy, satisfiedTasks: [], implementation, tasks, review, repair, maxFixRounds, verifyIntegration: p.config.verifyIntegration, setup: p.config.setup };
     return { ...snapshot, token: digest(snapshot) };
   }
@@ -347,6 +349,7 @@ export class Feature {
       if (snapshot.token !== checked.token) throw new Error("Approval inputs changed during provider preflight; preview again");
       if (!token || token !== snapshot.token) throw new Error("Plan approval token is stale; preview and review again");
       const s = this.read(change);
+      if (this.runner.presetMapPath) s.presetMapPath = resolve(this.runner.presetMapPath);
       const approval: FeatureApproval = { ...snapshot, at: now() };
       s.approval = approval;
       s.approvalHistory.push(approval);
@@ -356,12 +359,14 @@ export class Feature {
       const existing = this.runner.read(change);
       if (existing) {
         for (const a of existing.attempts)
-          if (a.phase !== "integrated" && (!snapshot.tasks[a.task] ||
+          if (a.phase !== "integrated" && (a.instructionDigest !== snapshot.instructions?.digest || !snapshot.tasks[a.task] ||
               settingsIdentity(a.settings, a.modelPolicy) !== settingsIdentity(snapshot.tasks[a.task], snapshot.modelPolicy))) a.phase = "stale";
+        if (snapshot.instructions) existing.instructions = snapshot.instructions; else delete existing.instructions;
+        if (this.runner.presetMapPath) existing.presetMapPath = resolve(this.runner.presetMapPath);
         this.runner.save(existing);
       } else {
         const p = this.runner.plan(change), id = randomUUID().slice(0, 8);
-        this.runner.save({ version: 2, change, fingerprint: p.fingerprint, head: snapshot.base,
+        this.runner.save({ version: 2, change, ...(snapshot.instructions ? { instructions: snapshot.instructions } : {}), ...(this.runner.presetMapPath ? { presetMapPath: resolve(this.runner.presetMapPath) } : {}), fingerprint: p.fingerprint, head: snapshot.base,
           integration: { branch: `openspec-runner/${change}/${id}/integration`,
             path: resolve(s.planningRoot, ".openspec-runner/worktrees", `${change}-${id}-integration`), base: snapshot.base },
           baseline: p.tasks.filter(t => t.completed).map(t => t.id), planTasks: p.tasks.map(t => t.id), attempts: [], batches: [] });
@@ -374,9 +379,14 @@ export class Feature {
     const text = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
     if (!text.split(/\r?\n/).includes(".openspec-runner/")) writeFileSync(exclude, `${text}\n.openspec-runner/\n`);
     if (!existsSync(r.integration.path)) createWorktree(this.repo.root, { ...r.integration, base: r.head }, "git");
+    this.runner.checkInstructions(change, approved.approval?.instructions, r.integration.path);
     return this.status(change);
   }
   jobPreview(change: string, role: "review" | "repair", retry = false) {
+    const saved = this.read(change);
+    this.runner.checkInstructions(change, saved.approval?.instructions, saved.planningRoot);
+    const execution = this.runner.read(change);
+    if (execution) this.runner.checkInstructions(change, saved.approval?.instructions, execution.integration.path);
     const s = this.read(change), { p, r } = this.allImplemented(s);
     if (s.archive || s.phase === "completed") throw new Error("Feature has entered archival");
     if (activeFeatureJobs(this.repo.stateDir).length) throw new Error("Another exclusive feature job is active");
@@ -421,6 +431,7 @@ export class Feature {
       if (digest(preview) !== digest(checked) || s.approval!.token !== approval.token)
         throw new Error("Feature launch inputs changed during provider preflight; preview again");
       const job: FeatureJob = { id, role, findings: preview.findings, round: preview.round,
+        ...(s.approval!.instructions ? { instructionDigest: s.approval!.instructions.digest } : {}),
         modelPolicy: structuredClone(s.approval!.modelPolicy),
         approvalToken: s.approval!.token,
         fingerprint: preview.fingerprint, settings: preview.settings, agent: preview.settings.harness,
@@ -436,7 +447,8 @@ export class Feature {
     let job = reserved.job;
     try {
       const workspace = createWorktree(this.repo.root, job, reserved.preview.worktrees);
-      job = this.updateJob(change, job.id, j => Object.assign(j, workspace));
+      this.runner.checkInstructions(change, this.read(change).approval?.instructions, workspace.path);
+      job = this.updateJob(change, job.id, j => Object.assign(j, workspace, j.instructionDigest ? { instructionObservation: this.runner.instructionObservation(change, workspace.path) } : {}));
       const p = this.runner.plan(change, undefined, job.path);
       for (const cmd of this.read(change).approval!.setup ?? p.config.setup) run(cmd[0], cmd.slice(1), job.path);
       if (!clean(job.path) || git(job.path, "rev-parse", "HEAD") !== job.base)
@@ -488,7 +500,7 @@ export class Feature {
       `Findings/history: ${JSON.stringify(j.role === "repair" ? j.findings : s.jobs.filter(x => x.role === "review" && x.id !== j.id).at(-1)?.report?.findings ?? [])}\n` +
       `Report fields: attempt, session (use the session returned by begin), outcome (completed/blocked/failed), head (${j.base}), fingerprint (${j.fingerprint}), summary, verification (nonempty strings), ` +
       `${j.role === "review" ? "findings (array of {id, category: correctness/security/spec/verification/style/improvement, location, impact, correction})" : "commit (full HEAD SHA for completed repairs)"}.\n` +
-      `Write JSON at ${input}; submit: ${report}. End immediately after acceptance. Do not archive, integrate, or change runner state yourself.` + pinnedPrompt(this.repo.stateDir, change);
+      `Write JSON at ${input}; submit: ${report}. End immediately after acceptance. Do not archive, integrate, or change runner state yourself.` + pinnedPrompt(this.repo.stateDir, change) + scopedInstructionPrompt(s.approval?.instructions, j.instructionDigest);
   }
   begin(change: string, id: string, session?: string) {
     this.runner.assertExecutionAuthority(change);
@@ -531,6 +543,8 @@ export class Feature {
   }
   async worker(change: string, id: string) {
     const s = this.read(change);
+    const captured = s.jobs.find(job => job.id === id);
+    if (captured) this.runner.verifyCapturedInstructions(change, captured);
     this.current(s);
     const checkedApproval = digest(s.approval);
     const j = this.updateJob(change, id, j => {
@@ -624,6 +638,11 @@ export class Feature {
     });
   }
   integrate(change: string, id?: string, mode?: "continue" | "abort") {
+    const observed = this.read(change), execution = this.runner.read(change);
+    if (!observed.transaction && mode !== "abort") {
+      this.runner.checkInstructions(change, observed.approval?.instructions, observed.planningRoot);
+      if (execution) this.runner.checkInstructions(change, observed.approval?.instructions, execution.integration.path);
+    }
     return this.runner.lock(() => {
       this.runner.assertActionIdentity(change);
       const s = this.read(change), r = this.execution(s), path = r.integration.path;
@@ -684,6 +703,9 @@ export class Feature {
   }
   finalPreview(change: string) {
     const s = this.read(change);
+    this.runner.checkInstructions(change, s.approval?.instructions, s.planningRoot);
+    const execution = this.runner.read(change);
+    if (execution) this.runner.checkInstructions(change, s.approval?.instructions, execution.integration.path);
     if (s.delegated) throw new Error("Delegated assignment stops before final approval/archive; export to coordinator");
     const { p, r } = this.allImplemented(s), review = this.review(s);
     if (s.archive || s.phase === "completed") throw new Error("Feature has entered archival");
@@ -701,6 +723,7 @@ export class Feature {
           .map(file => `openspec/specs/${file.slice(specPrefix.length)}`) } };
   }
   approveFinal(change: string, token: string) {
+    this.finalPreview(change);
     return this.runner.lock(() => {
       this.runner.assertActionIdentity(change);
       const preview = this.finalPreview(change);
@@ -723,6 +746,7 @@ export class Feature {
     return { ...result, summary: safeSummary({ cwd: this.repo.root, change, execution: this.runner.execution }) };
   }
   private archiveCore(change: string) {
+    if (!this.read(change).archive) this.finalPreview(change);
     return this.runner.lock(() => {
       this.runner.assertActionIdentity(change);
       const s = this.read(change), r = this.execution(s), path = r.integration.path;
@@ -733,7 +757,7 @@ export class Feature {
       if (!s.archive) {
         const preview = this.finalPreview(change);
         if (s.finalApproval?.token !== preview.token) throw new Error("Final user approval is required before archival");
-        readOperation(path, "archive", change);
+        if (!s.approval!.instructions) readOperation(path, "archive", change);
         const dir = resolve(path, "openspec/changes/archive");
         s.archive = { before: r.head, marker: `openspec-runner-archive:${randomUUID()}`, phase: "started",
           directories: existsSync(dir) ? readdirSync(dir) : [] };
@@ -745,7 +769,7 @@ export class Feature {
         if (head === tx.before) {
           if (tx.phase === "started" && existsSync(resolve(path, "openspec/changes", change))) {
             if (!clean(path)) throw new Error("Partial archival edits require inspection; finish OpenSpec archival before retrying");
-            readOperation(path, "archive", change);
+            if (!s.approval!.instructions) readOperation(path, "archive", change);
             run("openspec", ["archive", change, "--yes", "--json"], path);
           }
           if (existsSync(resolve(path, "openspec/changes", change))) throw new Error("OpenSpec did not archive the active change");

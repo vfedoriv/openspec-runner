@@ -1,3 +1,4 @@
+import { resolveInstructionSnapshot, portablePresetPaths, instructionInputsIdentity } from "./openspec-presets.js";
 import { coordinationJournalPath, coordinationRuntimePath } from "./coordination-runtime.js";
 import { createPolicyPreflight } from "./model-policy-enforcement.js";
 import { satisfiedTaskSnapshot } from "./satisfied-tasks.js";
@@ -7,7 +8,7 @@ import { CoordinationStore, decodeManifest, stableDigest, replayStatus, type Fea
 import { committedBlob, pinContext, pinReferenceContext, repinContext, contextFingerprint, type ResolvedContext } from "./openspec-context.js";
 import { loadPlan, assertCommitted, readiness, tasksFrom } from "./plan.js";
 import { resolveFeatureApprovalSettings } from "./feature.js";
-import { resolve, relative } from "node:path";
+import { resolve, relative, dirname } from "node:path";
 import { committedPlan, exactCheckout, removeExactCheckout, portableVerificationEvidence, verificationCommand } from "./submission.js";
 import { git, gitRaw, attempt, run, repository, atomic, json, clean, locked, assertRepositoryIdentity } from "./system.js";
 import { affectedDependents, dependencyBlockers } from "./coordination-dependencies.js";
@@ -17,7 +18,7 @@ import { deliveryEvidence, changedPaths, pathState, deliveredPlan, acceptDeliver
 import { coordinationOperation, withCoordinationOperationLease, storeOperationTransaction } from "./coordination-operation.js";
 import { normalizeArchiveScope, archiveTarget, prepareApprovedArchive, inspectArchivePreparation, recoverArchivePreparation, archiveDeliveryEvidence, type ArchivePreview } from "./coordination-archive.js";
 import { storeArchiveRoot, archivePaths } from "./archive-paths.js";
-import { loadSourcePlan, pinStorePlan, validateStorePlanReadiness } from "./planning-source.js";
+import { loadSourcePlan, pinStorePlan, readStorePlanRevision, validateStorePlanReadiness } from "./planning-source.js";
 import type { OpenSpecExecutor } from "./openspec-context.js";
 import { assertStoreCodeTree, validateStoreSubmission } from "./store-submission.js";
 
@@ -85,7 +86,7 @@ export class Coordination {
     const pin = (input: ReferenceInput) => {
       const root = this.mapped(input.repository, "context" in input ? input.context.planningRoot : input.root);
       const revision = input.revision ?? git(root, "rev-parse", "HEAD");
-      return "context" in input ? pinContext({ context: input.context, repository: input.repository, revision, relevantPaths: input.relevantPaths }) :
+      return "context" in input ? pinContext({ context: input.context, repository: input.repository, revision, relevantPaths: input.relevantPaths, extraPaths: portablePresetPaths(input.context.planningRoot) }) :
         pinReferenceContext({ root: input.root, repository: input.repository, revision, storeId: input.storeId, relevantPaths: input.relevantPaths });
     };
     const references = inputs.references ?? [];
@@ -106,6 +107,23 @@ export class Coordination {
     if (!tasks) throw new Error("Committed shared tasks.md is required");
     return tasksFrom(tasks.content);
   }
+  private instructionFreshness = new Map<string, { identity: string; digest?: string }>();
+  private assertInstructionFreshness(approval: ApprovalRecord) {
+    const shared = approval.contract.files.find(file => file.path.endsWith(`/changes/${approval.contract.change}/tasks.md`));
+    const scopes = [{ root: resolve(this.mapped(approval.contract.repository), dirname(dirname(dirname(dirname(shared?.path ?? "openspec/changes/shared/tasks.md"))))), change: approval.contract.change!, approved: approval.instructions },
+      ...Object.entries(approval.components).map(([id, component]) => ({ root: component.planningSource ? resolve(this.store.root, "components", id) : this.mapped(component.repository), change: component.change, approved: component.instructions }))];
+    for (const scope of scopes) {
+      const identity = instructionInputsIdentity(scope.root, scope.change, this.repositories), key = JSON.stringify([approval.id, scope.root, scope.change]);
+      const checked = this.instructionFreshness.get(key);
+      if (checked) {
+        if (checked.identity !== identity || checked.digest !== scope.approved?.digest) throw new Error("Effective instruction inputs changed; obtain fresh coordinator approval");
+      } else {
+        const resolved = resolveInstructionSnapshot(scope.root, scope.change, this.execute, this.repositories);
+        if (resolved?.digest !== scope.approved?.digest || identity !== instructionInputsIdentity(scope.root, scope.change, this.repositories)) throw new Error("Effective instruction inputs changed; obtain fresh coordinator approval");
+        this.instructionFreshness.set(key, { identity, digest: resolved?.digest });
+      }
+    }
+  }
   private settingsObservation(inputs?: ApprovalInputs) {
     const paths = inputs ? [inputs.contract, ...(inputs.references ?? [])] : [];
     return Object.entries(this.repositories).sort(([a], [b]) => a.localeCompare(b)).map(([id, root]) => {
@@ -114,7 +132,10 @@ export class Coordination {
       const planning = ["openspec", "components", "runner", ".openspec-store", ...selectors.map(path => relative(root, path) || ".")];
       const files = selectors.length || root === this.store.root ? git(root, "ls-files", "-z", "--", ...planning).split("\0").filter(Boolean)
         .map(path => [path, readFileSync(resolve(root, path)).toString("base64")]) : [];
-      return { id, root: realpathSync(root), head: git(root, "rev-parse", "HEAD"),
+      const declarations = (() => { try { return this.store.readManifest(); } catch { return undefined; } })();
+      const projects = declarations ? [{ root: this.store.root, change: declarations.sharedChange }, ...Object.entries(declarations.components).map(([componentId, definition]) => ({ root: declarations.version === 2 ? resolve(this.store.root, "components", componentId) : this.mapped(definition.repository), change: definition.change }))].filter(project => project.root === root || project.root.startsWith(root + "/")) : [];
+      const instructions = projects.map(project => instructionInputsIdentity(project.root, project.change, this.repositories));
+      return { id, instructions, root: realpathSync(root), head: git(root, "rev-parse", "HEAD"),
         refs: git(root, "for-each-ref", "--format=%(refname):%(objectname)", "refs/heads"),
         status: git(root, "status", "--porcelain=v1", "--untracked-files=all"), files };
     });
@@ -207,21 +228,23 @@ export class Coordination {
     for (const [componentId, definition] of Object.entries(manifest.components)) {
       const root = this.mapped(definition.repository);
       const planningSource = manifest.version === 2 ? pinStorePlan({ ...manifest.components[componentId].planning,
-        storeRoot: this.store.root, change: definition.change, revision: snapshot.head, execute: this.execute }) : undefined;
+        storeRoot: this.store.root, change: definition.change, revision: snapshot.head, execute: this.execute, repositories: this.repositories }) : undefined;
       const plan = planningSource ? loadSourcePlan(planningSource) : loadPlan(root, definition.change);
-      if (planningSource) validateStorePlanReadiness({ storeRoot: this.store.root, source: planningSource, execute: this.execute });
-      else { assertCommitted(root, plan); readiness(root, definition.change); run("openspec", ["validate", definition.change, "--strict", "--json"], root); }
+      if (planningSource) validateStorePlanReadiness({ storeRoot: this.store.root, source: planningSource, execute: this.execute, repositories: this.repositories });
+      else { assertCommitted(root, plan); if (!resolveInstructionSnapshot(root, definition.change, this.execute, this.repositories)) readiness(root, definition.change); run("openspec", ["validate", definition.change, "--strict", "--json"], root); }
       const base = git(root, "rev-parse", "HEAD");
       const { satisfiedTasks, historical } = satisfiedTaskSnapshot({ snapshot, componentId, plan, root, base, source: planningSource, contract });
       const { implementation, tasks, review, repair } = resolveFeatureApprovalSettings({ plan, input: definition.settings,
         historical, satisfied: task => satisfiedTasks.some(done => done.task === task) });
       if (digest(definition.settings.verifyIntegration) !== digest(plan.config.verifyIntegration) ||
           (definition.settings.setup && digest(definition.settings.setup) !== digest(plan.config.setup))) throw new Error("Manifest checks/setup differ from committed component plan");
-      components[componentId] = { modelPolicy: plan.modelPolicy, satisfiedTasks, repository: definition.repository, change: definition.change, base, planFingerprint: plan.fingerprint, ...(planningSource ? { planningSource } : {}),
+      const instructions = planningSource?.instructions ?? resolveInstructionSnapshot(root, definition.change, this.execute, this.repositories);
+      components[componentId] = { ...(instructions ? { instructions } : {}), modelPolicy: plan.modelPolicy, satisfiedTasks, repository: definition.repository, change: definition.change, base, planFingerprint: plan.fingerprint, ...(planningSource ? { planningSource } : {}),
         settings: { implementation, tasks, review, repair, maxFixRounds: definition.settings.maxFixRounds,
           verifyIntegration: structuredClone(plan.config.verifyIntegration), setup: structuredClone(plan.config.setup) } };
     }
-    const payload = { manifestFingerprint: digest(manifest), contract, components, verification: manifest.verification };
+    const instructions = resolveInstructionSnapshot(options.contract.context.planningRoot, manifest.sharedChange, this.execute, this.repositories);
+    const payload = { manifestFingerprint: digest(manifest), contract, components, verification: manifest.verification, ...(instructions ? { instructions } : {}) };
     return { ...payload, token: digest(payload), head: snapshot.head };
   }
   async verifiedApprovalPreview(options: ApprovalInputs) {
@@ -270,7 +293,7 @@ export class Coordination {
     const status = this.status({});
     // Revisions record provenance; only relevant content drift invalidates approval.
     const inputIdentity = (value: typeof preview) => ({
-      manifestFingerprint: value.manifestFingerprint, contractFingerprint: value.contract.fingerprint, verification: value.verification,
+      ...(value.instructions ? { instructions: value.instructions } : {}), manifestFingerprint: value.manifestFingerprint, contractFingerprint: value.contract.fingerprint, verification: value.verification,
       components: Object.fromEntries(Object.entries(value.components).map(([id, component]) => {
         const { planningSource, ...code } = component;
         if (!planningSource) return [id, code];
@@ -370,9 +393,9 @@ export class Coordination {
   private storeSubmissionPlan(assignment: AssignmentRecord, receipt: SubmissionRecord, root: string) {
     if (assignment.version !== 2) throw new Error("Store plan requires version-2 assignment");
     const source = assignment.planningSource;
-    const original = pinStorePlan({ ...source, storeRoot: this.store.root, execute: this.execute });
+    const original = pinStorePlan({ ...source, storeRoot: this.store.root, execute: this.execute, repositories: this.repositories });
     if (digest(original) !== digest(source)) throw new Error("Approved Store source differs from its committed revision");
-    const current = pinStorePlan({ ...source, revision: this.snapshot().head, storeRoot: this.store.root, execute: this.execute });
+    const current = pinStorePlan({ ...source, revision: this.snapshot().head, storeRoot: this.store.root, execute: this.execute, repositories: this.repositories });
     if (current.fingerprint !== source.fingerprint) throw new Error("Component Store planning drifted; renew approval");
     const plan = validateStoreSubmission({ root, assignment, receipt });
     return { fingerprint: plan.fingerprint, tasks: plan.tasks, setup: plan.config.setup, verification: plan.config.verifyIntegration };
@@ -384,6 +407,7 @@ export class Coordination {
     const assignment = snapshot.records.find((record): record is AssignmentRecord => record.kind === "assignment" && record.id === receipt.assignmentId);
     if (!assignment || status.components[assignment.componentId]?.assignmentId !== assignment.id) throw new Error("Assignment is revoked or no longer active");
     if (!approval || approval.id !== assignment.approvalId || approval.manifestFingerprint !== digest(snapshot.manifest)) throw new Error("Assignment approval is stale; renew approval");
+    this.assertInstructionFreshness(approval);
     const blockers = dependencyBlockers({ manifest: snapshot.manifest, componentId: assignment.componentId, components: status.components, assignment });
     if (status.components[assignment.componentId].dependencyStale || blockers.length) throw new Error(`Assignment has stale upstream dependencies: ${blockers.join("; ") || "upstream acceptance changed; revoke and reassign"}`);
     const historical = status.components[assignment.componentId].mergedHistory?.at(-1);
@@ -553,6 +577,7 @@ export class Coordination {
     if (!["combined", "final"].includes(options.stage)) throw new Error("Review stage requires combined or final");
     const snapshot = this.snapshot(), status = this.status(), approval = currentApproval({ store: this.store, snapshot });
     if (!approval || status.phase === "awaiting-approval") throw new Error(status.blocker ?? "Current approval is required before tuple review");
+    this.assertInstructionFreshness(approval);
     const contract = this.freshContract(approval, options.inputs);
     if (contract.fingerprint !== approval.contract.fingerprint) throw new Error("Approved contract/reference context drifted; renew approval");
     const tuple: Record<string, string> = {}, components: TupleReviewPreview["components"] = {};
@@ -625,6 +650,7 @@ export class Coordination {
     return { ...payload, token: digest(payload), head: snapshot.head };
   }
   complete(options: MutationIdentity & { token: string; approvedBy: string; archive?: ArchiveScope }) {
+    if (!this.store.readRecord({ kind: "event", id: options.id })) this.completionPreview(options);
     const result = this.completeCore(options);
     return { ...result, summary: safeSharedSummary(this.store.root, this.store.featureId, this.repositories) };
   }
@@ -664,11 +690,11 @@ export class Coordination {
       const component = snapshot.manifest.components[id], root = this.mapped(storeMode ? approval.contract.repository : component.repository);
       const openspecRoot = snapshot.manifest.version === 2 ? snapshot.manifest.components[id].planning.openspecRoot : "openspec";
       const target = archiveTarget({ root, repository: storeMode ? approval.contract.repository : component.repository, change: component.change,
-        branch: storeMode ? scope.storeDeliveryBranch! : component.deliveryBranch, componentId: id,
+        branch: storeMode ? scope.storeDeliveryBranch! : component.deliveryBranch, componentId: id, ...(approval.components[id].instructions ? { instructionDigest: approval.components[id].instructions.digest } : {}),
         ...(storeMode ? { openspecRoot, pinnedBase: bases?.store } : { deliveredCommit: options.tuple[id], pinnedBase: bases?.components[id] }) });
       const branchHead = git(root, "rev-parse", `refs/heads/${target.branch}^{commit}`);
       if ((storeMode ? bases?.store : bases?.components[id]) && changedPaths({ root, base: target.base, commit: branchHead }).some(path => path.startsWith(`${openspecRoot}/`) && pathState({ root, commit: target.base, path }) !== pathState({ root, commit: branchHead, path }))) throw new Error("Approved archive component scope drifted on canonical branch");
-      const plan = storeMode ? loadSourcePlan(pinStorePlan({ storeRoot: root, repository: approval.contract.repository, openspecRoot, change: component.change, revision: target.base, execute: this.execute })) : committedPlan({ root, change: component.change, commit: target.base });
+      const plan = storeMode ? loadSourcePlan(readStorePlanRevision({ storeRoot: root, source: approval.components[id].planningSource!, revision: target.base })) : committedPlan({ root, change: component.change, commit: target.base });
       if (plan.fingerprint !== approval.components[id].planFingerprint || !plan.tasks.every(task => task.completed)) throw new Error("Post-merge archive component planning inputs changed");
       targets[id] = target;
     }
@@ -677,7 +703,7 @@ export class Coordination {
       const openspecRoot = storeArchiveRoot(approval.contract, snapshot.manifest.sharedChange);
       const file = approval.contract.files.find(file => file.path === archivePaths(openspecRoot, snapshot.manifest.sharedChange).tasks)!;
       const tasksContent = committedBlob({ root, object: git(root, "rev-parse", `${snapshot.head}:${file.path}`) }).toString("utf8");
-      const target = archiveTarget({ root, repository: approval.contract.repository, change: snapshot.manifest.sharedChange, branch: scope.storeDeliveryBranch!, tasksContent, pinnedBase: bases?.store, ...(openspecRoot !== "openspec" ? { openspecRoot } : {}) });
+      const target = archiveTarget({ root, repository: approval.contract.repository, change: snapshot.manifest.sharedChange, branch: scope.storeDeliveryBranch!, tasksContent, ...(approval.instructions ? { instructionDigest: approval.instructions.digest } : {}), pinnedBase: bases?.store, ...(openspecRoot !== "openspec" ? { openspecRoot } : {}) });
       const branchHead = git(root, "rev-parse", `refs/heads/${target.branch}^{commit}`);
       if (bases?.store && changedPaths({ root, base: target.base, commit: branchHead }).some(path => path !== file.path && (storeMode ? path.startsWith(`${openspecRoot}/`) : !path.startsWith(`${this.store.directory}/`)))) throw new Error("Store archive base may advance only across coordination records and approved task milestones");
       const canonical = repinContext({ root, context: approval.contract, revision: branchHead });
@@ -688,10 +714,14 @@ export class Coordination {
     return { ...payload, head: snapshot.head, token: digest({ ...payload, approvalId: approval.id, contractFingerprint: approval.contract.fingerprint }) };
   }
   archivePreview(options: { scope: ArchiveScope }) {
+    const current = this.snapshot();
+    const approved = currentApproval({ store: this.store, snapshot: current });
+    if (approved) this.assertInstructionFreshness(approved);
     const completed = this.completedEvent();
     return this.archiveInputs({ scope: options.scope, tuple: completed.tuple, reviewEventId: completed.reviewEventId });
   }
   approveArchive(options: MutationIdentity & { scope: ArchiveScope; token: string; approvedBy: string }) {
+    if (!this.store.readRecord({ kind: "event", id: options.id })) this.archivePreview(options);
     label(options.approvedBy, "explicit archive consent");
     return coordinationOperation({ store: this.store, input: options, action: "archive-approval", initialize: () => {
       const preview = this.archivePreview(options);
@@ -700,10 +730,11 @@ export class Coordination {
     }, execute: ({ journal, write }) => write({ id: options.id, operationId: options.operationId, payload: { type: "archive-approved", scope: journal.data.preview.scope, bases: this.archiveBases(journal.data.preview), completionEventId: journal.data.completionEventId, snapshotToken: journal.data.preview.token, consent: { token: options.token, approvedBy: options.approvedBy } } }) });
   }
   prepareArchive(options: MutationIdentity & { scope: ArchiveScope; token: string }) {
+    if (!existsSync(coordinationJournalPath({ store: this.store, area: "archive", operationId: options.operationId }))) this.archivePreview(options);
     const completed = this.completedEvent(), manifest = this.snapshot().manifest, approval = currentApproval({ store: this.store, snapshot: this.snapshot() })!;
     const roots = Object.fromEntries(Object.entries(manifest.components).map(([id, component]) => [id, this.mapped(manifest.version === 2 ? approval.contract.repository : component.repository)]));
     roots._store = this.mapped(approval.contract.repository);
-    return prepareApprovedArchive({ store: this.store, input: options, roots, completionEventId: completed.id, preview: () => this.archivePreview(options), authorized: preview => {
+    return prepareApprovedArchive({ store: this.store, input: options, roots, repositories: this.repositories, execute: this.execute, instructions: target => target.componentId ? approval.components[target.componentId].instructions : approval.instructions, completionEventId: completed.id, preview: () => this.archivePreview(options), authorized: preview => {
       if (completed.archiveToken === preview.token && digest(completed.archive) === digest(preview.scope)) return true;
       return this.snapshot().records.some(r => r.kind === "event" && r.type === "archive-approved" && r.completionEventId === completed.id && r.snapshotToken === preview.token && r.consent.token === preview.token && digest(r.scope) === digest(preview.scope));
     } });

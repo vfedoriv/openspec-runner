@@ -335,3 +335,17 @@ guide](WINDOWS_PORTABILITY_VERIFICATION.md) and [real harness acceptance
 record](REAL_WINDOWS_HARNESS_ACCEPTANCE.md). Neither simulated tests nor the
 narrow live runs extend support to excluded configurations or prove that all
 startup interleavings have been tested.
+
+## Preset instruction snapshots
+
+Preset execution requires verified OpenSpec 2.4.0 and compatible numbered
+`tasks.md` tracking. Git presets need an explicitly mapped local clone at the pinned
+SHA; the runner never infers a private OpenSpec cache. Mutable folders are inspected
+and rechecked locally. Portable Store folders must be committed inside their
+selected planning project and resolve equivalently in scratch/archive projects.
+Lifecycle actions remain blocked pending their dedicated workflow rollout.
+
+External freshness is established at explicit operation boundaries. Passive views
+and worker replay use captured data; they do not refresh links. All participating
+runners must understand optional instruction snapshots before a project opts in.
+See [the Linux verification scope](verification/2026-12-13-openspec-presets.md).

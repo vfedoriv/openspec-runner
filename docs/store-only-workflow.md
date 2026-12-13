@@ -202,3 +202,31 @@ A saved machine map does not select itself: choose **Use connection**, or reopen
 with explicit `--store` and `--map`. The machine default is an upstream preference,
 not authorization to reinterpret an existing dashboard selection. Keep maps and
 registry configuration machine-local; manifests contain repository identities.
+
+
+## Presets and instruction snapshot rollout
+
+Upgrade every coordinator and worker runner before activating OpenSpec 2.4.0
+presets. Existing records remain readable without optional instruction fields;
+new preset declarations require a fresh coordinator approval. Do not use an older
+runner to write active state containing instruction snapshots.
+
+The coordinator resolves the selected change and records a version 1 instruction
+snapshot for the shared scope and each affected component. Approval tokens bind
+these snapshots. Assignments carry the component pin; import verifies it against
+the approval and materializes guidance beneath the protected runtime snapshots.
+Workers consume that approved data without resolving OpenSpec links or contacting
+providers for planning inputs. Changed external inputs require fresh coordinator
+validation, approval and replacement assignments.
+
+Folder collections must be committed inside the selected planning project, using
+relative links that resolve to the same content in temporary validation and archive
+projects. External folders and redirected scratch links are blocked: commit a
+contained collection or link pinned Git instead. Supply Git clones through the
+explicit coordinator repository map, or use `--preset-map FILE` for local
+inspection and feature approval. Machine paths never enter portable snapshots.
+
+For rollback, pause new work, retain journals and Store branches, inspect or finish
+active transactions with a capable runner, restore compatible configuration in a
+reviewed commit, and renew affected approvals. Never remove snapshot evidence or
+rewrite historical approval hashes to make an older binary accept active state.

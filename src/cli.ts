@@ -182,6 +182,12 @@ function readSettingsInput(path: string): unknown {
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length)));
 }
 
+function publicJson(value: unknown): string {
+  return JSON.stringify(value, (key, item) => key === "instructions" && item?.version === 1 && typeof item.digest === "string" && Array.isArray(item.context)
+    ? { version: item.version, schema: item.schema, ...(item.preset ? { preset: item.preset } : {}), digest: item.digest, contextCount: item.context.length, ruleArtifacts: Object.keys(item.rules), applyGuidanceCount: item.apply.guidance.length, archiveGuidanceCount: item.archive.guidance.length }
+    : item, 2);
+}
+
 export async function main(args = process.argv.slice(2)) {
   let jsonOutput = args.includes("--json");
   try {
@@ -197,7 +203,7 @@ export async function main(args = process.argv.slice(2)) {
         : planningContextCommand(command === "models" ? "catalog" : "guidance", args.slice(1), process.cwd()));
         if (interrupted) throw Object.assign(new Error(`Model catalog interrupted${(result as any)?.catalog?.reason?.includes("Process termination is uncertain") ? "; process termination is uncertain" : ""}`), { exitCode: interrupted });
       } finally { if (command === "models") { process.removeListener("SIGINT", sigint); process.removeListener("SIGTERM", sigterm); } }
-      console.log(JSON.stringify(result, null, 2));
+      console.log(publicJson(result));
       if (command === "model-policy" && args.includes("--check") && (result as any).valid === false) process.exitCode = 1;
       return;
     }
@@ -234,7 +240,7 @@ export async function main(args = process.argv.slice(2)) {
       const result = values["connection-check"] ? checkStoreSettingsConnection(target) : ["runner", "execution", "coordination", "metadata", "machine-map"].includes(target.kind)
           ? values.file ? editStoreSettings(target, readSettingsInput(values.file) as SettingsPatch, values.confirm) : readStoreSettings(target)
           : values.file ? await editUpstreamStoreSettings(target, readSettingsInput(values.file) as SettingsPatch, values.confirm) : await readUpstreamStoreSettings(target);
-      console.log(JSON.stringify(result, null, 2));
+      console.log(publicJson(result));
       return;
     }
     if (args[0] === "init-execution") {
@@ -258,7 +264,7 @@ export async function main(args = process.argv.slice(2)) {
       if (values.component && !values.store) throw new Error("--component requires --store");
       const root = values.store ? storeProjectRoot(values.store, values.component) : repository().root;
       const result = initExecution(root, positionals[0], { dryRun: values["dry-run"] === true });
-      if (jsonOutput) console.log(JSON.stringify(result, null, 2));
+      if (jsonOutput) console.log(publicJson(result));
       else if (!result.created) process.stdout.write(result.yaml);
       else console.log(`Created ${result.path}\nReview the settings, then run openspec-runner validate ${result.change} --json`);
       return;
@@ -273,7 +279,7 @@ export async function main(args = process.argv.slice(2)) {
       const result = await linkedCommand(args);
       if (args.includes("--help") || args.includes("-h")) console.log(linkedHelp);
       else {
-        console.log(JSON.stringify(result, null, 2));
+        console.log(publicJson(result));
         if (!jsonOutput && result && typeof result === "object" && "summary" in result) console.log(formatSummaryResult((result as any).summary));
       }
       return;
@@ -303,6 +309,7 @@ export async function main(args = process.argv.slice(2)) {
         retry: { type: "boolean" },
         "expected-state": { type: "string" },
         "expected-launch": { type: "string" },
+        "preset-map": { type: "string" },
         store: { type: "string" },
         feature: { type: "string" },
         component: { type: "string" },
@@ -344,7 +351,7 @@ export async function main(args = process.argv.slice(2)) {
     if (v["default-agent"] !== undefined && command !== "init")
       throw new Error("--default-agent is supported only by init");
     if (command === "feature") {
-      const action = change, name = task, feature = new Feature(process.cwd(), v["expected-state"], execution);
+      const action = change, name = task, feature = new Feature(process.cwd(), v["expected-state"], execution, v["preset-map"]);
       if (!action || !name || p.length !== 3) throw new Error("Use feature <action> <change>");
       if (v["expected-state"] && (v["dry-run"] || !["start", "adopt", "approve", "review", "fix", "integrate", "recover", "archive"].includes(action)))
         throw new Error("Expected runner state requires a managed operation");
@@ -448,7 +455,7 @@ export async function main(args = process.argv.slice(2)) {
     }
     else {
       if (!change) throw new Error("Specify a change name");
-      const r = new Runner(process.cwd(), v["expected-state"], execution),
+      const r = new Runner(process.cwd(), v["expected-state"], execution, v["preset-map"]),
         ids = v.tasks?.split(",").map((x) => x.trim()) ?? [];
       switch (command) {
         case "validate": {
@@ -649,14 +656,14 @@ export async function main(args = process.argv.slice(2)) {
       }
       if (command === "cleanup" && cleanup?.results?.some((x: any) => x.status === "failed")) process.exitCode = 1;
     }
-    if (jsonOutput) console.log(JSON.stringify(result, null, 2));
+    if (jsonOutput) console.log(publicJson(result));
     else if (Array.isArray(result) && result.some((x) => x.command))
       for (const entry of result)
         console.log(
           `${entry.task} (${entry.phase})\n${entry.error ? entry.error + "\n" : ""}${entry.command}\n`,
         );
     else {
-      console.log(JSON.stringify(result, null, 2));
+      console.log(publicJson(result));
       if (result && typeof result === "object" && "summary" in result) console.log(formatSummaryResult((result as any).summary));
     }
   } catch (e: any) {

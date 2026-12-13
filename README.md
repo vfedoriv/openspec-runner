@@ -961,6 +961,37 @@ require regeneration and renewed approval. Use `effort`, never `reasoningEffort`
 Current approval/import/attempt contracts explicitly retain `modelPolicy` and
 `satisfiedTasks` pins; no automatic migration or deletion occurs.
 
+### Preset instruction approvals
+
+OpenSpec 2.4.0 presets use the selected change's `.openspec.yaml`, including a
+change that selects an explicit schema instead of the project's default preset.
+Inspect that selection explicitly:
+
+```sh
+openspec-runner presets inspect demo --json
+openspec-runner presets inspect demo --store /path/to/contracts --component api --json
+openspec-runner presets inspect demo --preset-map /path/to/preset-map.json --json
+```
+
+A folder inspection returns `schema`, `preset`, `taskPath`, `instructionDigest`
+and `provenance` with a logical collection ID and content digest. A legacy project
+without preset declarations retains its existing identities and has no instruction
+snapshot. Inspection and approval may populate OpenSpec caches or require its
+credentials; dashboard collection, history and worker replay stay offline.
+
+For Git links, the preset map is an explicit JSON object from the exact repository
+identity to a local clone containing the pinned commit. The runner checks that
+identity and reads Git blobs at the approved SHA; it never guesses a cache path.
+Use `feature approve demo --file SETTINGS --dry-run --preset-map FILE --json`,
+then confirm the reviewed token with the same map. Only the machine-local map
+selection is retained for later explicit checks. A missing map needs repair on that
+machine, not a replacement of published snapshot data.
+
+An external folder edit invalidates the confirmation token even if the Git plan
+fingerprint stays unchanged. Reconcile, review and renew approval; accepted task
+IDs and historical settings remain intact. Numbered checkboxes in `tasks.md` are
+required. Lifecycle actions remain blocked pending the lifecycle workflow rollout.
+
 ### Managed feature approval settings
 
 Managed features approve a separate JSON input for the three execution roles.
@@ -1412,6 +1443,7 @@ and passing current final review/consent; archive pending/prepared/archived is i
 
 | Command | Purpose |
 |---|---|
+| `presets inspect CHANGE [--store PATH --component ID] [--preset-map FILE] --json` | Explicitly inspect the change’s preset, task source, provenance and effective instruction digest. May populate upstream caches. |
 | `init [--agent codex\|claude\|all]` | Create `runner.yaml` when absent and install selected project skills |
 | `models [--agent HARNESS] [--catalog] [--json]` | Query model capabilities. Use `--catalog` for the normalized dashboard format and live Copilot CLI discovery. |
 | `execution-settings CHANGE --file PATCH --dry-run --json` | Preview task model and effort changes. Apply the reviewed patch with `--confirm TOKEN`. |

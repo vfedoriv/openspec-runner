@@ -1,3 +1,5 @@
+import { decodeInstructionSnapshot, type InstructionSnapshot } from "./openspec-snapshot.js";
+import { resolveInstructionSnapshot, portablePresetPaths, assertPinnedInstructionDeclarations } from "./openspec-presets.js";
 import { createModelPolicySnapshot, parseModelPolicy } from "./model-policy.js";
 import { readModelPolicy } from "./model-policy-source.js";
 import { assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
@@ -18,6 +20,7 @@ import { assertRemovablePlanningTree } from "./store-cleanup.js";
 import { assertRepositoryIdentity, git, repository, run } from "./system.js";
 
 export interface StorePlanningSource {
+  instructions?: InstructionSnapshot;
   kind: "store";
   repository: string;
   revision: string;
@@ -104,7 +107,7 @@ function assertPortableInventory(paths: string[]) {
     }
   }
 }
-function parseStorePlan(source: StoreSelection & { files: ContextFile[]; selections?: string[] }): Plan {
+function parseStorePlan(source: StoreSelection & { files: ContextFile[]; selections?: string[]; instructions?: InstructionSnapshot }): Plan {
   const project = validateSelection(source);
   const directory = `${source.openspecRoot}/changes/${source.change}`;
   const contents = new Map<string, string>();
@@ -130,6 +133,12 @@ function parseStorePlan(source: StoreSelection & { files: ContextFile[]; selecti
     if (content === undefined) throw new Error(`Missing committed Store planning file: ${path}`);
     return content;
   };
+  if (source.instructions !== undefined) decodeInstructionSnapshot(source.instructions);
+  assertPinnedInstructionDeclarations(source.files, source.openspecRoot, source.change, source.instructions);
+  const projectSettings = parse(contents.get(`${source.openspecRoot}/config.yaml`) ?? "{}");
+  const metadata = parse(contents.get(`${directory}/.openspec.yaml`) ?? "{}");
+  if ((projectSettings?.presets !== undefined || metadata?.preset !== undefined) && !source.instructions) throw new Error("Preset declarations require a verified instruction snapshot; obtain fresh coordinator approval");
+  if (source.instructions && metadata?.preset !== source.instructions.preset?.name) throw new Error("Pinned preset selection differs from instruction snapshot");
   const tasksPath = `${directory}/tasks.md`, tasks = tasksFrom(read(tasksPath));
   const config = configFrom(parse(read(`${source.openspecRoot}/runner.yaml`)));
   if (config.version !== 2) throw new Error("Unsupported planning config; regenerate runner.yaml with version: 2 and obtain fresh approval");
@@ -155,13 +164,13 @@ export function loadSourcePlan(source: PlanningSource): Plan {
 }
 function loadStorePlan(source: StorePlanningSource): Plan {
   if (source?.kind !== "store") throw new Error("Expected a Store planning source");
-  closedObject(source, ["kind", "repository", "revision", "openspecRoot", "change", "files", "fingerprint", "selections"], "planning source");
+  closedObject(source, ["kind", "repository", "revision", "openspecRoot", "change", "files", "fingerprint", "selections", "instructions"], "planning source");
   const plan = parseStorePlan(source);
   if (source.fingerprint !== plan.fingerprint) throw new Error("Store planning source fingerprint mismatch");
   return plan;
 }
 
-type PinOptions = StoreSelection & { storeRoot: string; execute?: OpenSpecExecutor; kind?: "store"; selections?: string[] };
+type PinOptions = StoreSelection & { storeRoot: string; execute?: OpenSpecExecutor; kind?: "store"; selections?: string[]; repositories?: Readonly<Record<string,string>> };
 
 /** Materialize the committed component for discovery, including auxiliary schema inputs and binary assets. */
 function withCommittedProject<T>(options: PinOptions, inspect: (root: string, cwd: string) => T): T {
@@ -210,7 +219,9 @@ function withCommittedProject<T>(options: PinOptions, inspect: (root: string, cw
   }
 }
 function pinProject(options: PinOptions, root: string, cwd: string): StorePlanningSource {
-  assertSupportedOpenSpecDeclarations(cwd, options.change);
+  const collectionPaths = portablePresetPaths(cwd);
+  const instructions = resolveInstructionSnapshot(cwd, options.change, options.execute, options.repositories);
+  assertSupportedOpenSpecDeclarations(cwd, options.change, !!instructions);
   const project = projectPath(options.openspecRoot), changeRoot = resolve(cwd, "openspec/changes", options.change);
   const context = resolveContext({ cwd, change: options.change, execute: options.execute, expectedProjectRoot: cwd });
   unredirectedStorePath(context.changeRoot);
@@ -222,7 +233,7 @@ function pinProject(options: PinOptions, root: string, cwd: string): StorePlanni
   const planningRoot = resolve(root, project);
   const fromSnapshot = (path: string) => unredirectedStorePath(planningRoot, relative(cwd, path));
   const pin = pinContext({ planningRepositoryRoot: root, context: { ...context, planningRoot, changeRoot: fromSnapshot(changeRoot),
-    artifactPaths: context.artifactPaths.map(fromSnapshot) }, repository: identity, revision });
+    artifactPaths: context.artifactPaths.map(fromSnapshot) }, repository: identity, revision, extraPaths: collectionPaths.map(path => `${project}/${path}`) });
   const files = new Map(pin.files.map(file => [file.path, file]));
   const runner = files.get(`${openspecRoot}/runner.yaml`);
   if (!runner) throw new Error("Missing committed Store runner.yaml");
@@ -232,7 +243,7 @@ function pinProject(options: PinOptions, root: string, cwd: string): StorePlanni
       files.set(file.path, file);
   }
   for (const path of files.keys()) unredirectedStorePath(root, filePath(path));
-  const source = { kind: "store" as const, repository: identity, revision, openspecRoot, change,
+  const source = { ...(instructions ? { instructions } : {}), kind: "store" as const, repository: identity, revision, openspecRoot, change,
     selections: [...new Set([...(pin.selections ?? []), ...supplements, `${openspecRoot}/model-policy.yaml`])].sort(),
     files: [...files.keys()].sort().map(path => files.get(path)!) };
   return { ...source, fingerprint: parseStorePlan(source).fingerprint };
@@ -255,7 +266,7 @@ export function readStorePlanRevision(options: { storeRoot: string; source: Stor
 }
 
 /** Approval checks must inspect the committed component project and run OpenSpec in that project. */
-export function validateStorePlanReadiness(options: { storeRoot: string; source: StorePlanningSource; execute?: OpenSpecExecutor }) {
+export function validateStorePlanReadiness(options: { storeRoot: string; source: StorePlanningSource; execute?: OpenSpecExecutor; repositories?: Readonly<Record<string,string>> }) {
   const { source, storeRoot, execute } = options;
   loadStorePlan(source);
   const project = projectPath(source.openspecRoot), root = storeCheckout(storeRoot, source.repository).root;
@@ -271,13 +282,14 @@ export function validateStorePlanReadiness(options: { storeRoot: string; source:
     }
   }
   assertRevision();
-  const pin = { ...source, storeRoot, execute };
+  const pin = { ...source, storeRoot, execute, repositories: options.repositories };
   return withCommittedProject(pin, (store, cwd) => {
     const pinned = pinProject(pin, store, cwd);
     const approved = new Map(source.files.map(file => [file.path, file.content]));
     if (pinned.files.length !== approved.size || pinned.files.some(file => approved.get(file.path) !== file.content))
       throw new Error("Store plan bytes differ from the selected Git revision");
-    const instructions = applyInstructions(cwd, source.change, execute);
+    if (pinned.instructions?.digest !== source.instructions?.digest) throw new Error("Store effective instructions changed; obtain fresh approval");
+    const instructions = applyInstructions(cwd, source.change, execute, source.instructions);
     const args = ["validate", source.change, "--strict", "--json"];
     if (execute) execute({ command: "openspec", args, cwd });
     else run("openspec", args, cwd);

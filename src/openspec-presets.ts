@@ -6,7 +6,7 @@ import type { OpenSpecExecutor } from "./openspec-context.js";
 import { createInstructionSnapshot, instructionDigest, type InstructionSnapshot } from "./openspec-snapshot.js";
 import { decodeInstructions } from "./openspec-instructions.js";
 import { committedTreeEntries, committedBlob, safeContextPath } from "./openspec-context.js";
-import { git, assertRepositoryIdentity } from "./system.js";
+import { git, assertRepositoryIdentity, run } from "./system.js";
 import { samePath } from "./platform-paths.js";
 
 export interface PresetLink { repo?: string; sha?: string; path?: string; use: string[] }
@@ -39,6 +39,7 @@ export function presetLinks(value: unknown): PresetLink[] {
     if (!link || typeof link !== "object" || Array.isArray(link) || Object.keys(link).some(key => !["repo", "sha", "path", "use"].includes(key)) ||
         (!!link.repo === !!link.path) || !Array.isArray(link.use) || !link.use.length) throw new Error("Invalid preset collection link");
     if (link.repo !== undefined && (typeof link.repo !== "string" || !/^(https:\/\/|ssh:\/\/|git@)/.test(link.repo) || /[\x00-\x20?#]/.test(link.repo) || /https:\/\/[^/]*@/.test(link.repo) || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(link.sha))) throw new Error("Preset Git link requires a credential-free repository and full pinned sha");
+    if (link.repo?.startsWith("ssh://") && new URL(link.repo).password) throw new Error("Preset Git source must not contain credentials");
     if (link.path !== undefined && (typeof link.path !== "string" || !link.path.trim() || /^~|^[A-Za-z]:(?![\\/])/.test(link.path) || link.sha !== undefined)) throw new Error("Invalid preset folder link");
     for (const name of link.use) {
       if (typeof name !== "string" || !identifier.test(name)) throw new Error("Invalid preset name");
@@ -50,6 +51,10 @@ export function presetLinks(value: unknown): PresetLink[] {
 }
 export function inspectPreset(cwd: string, change: string, execute?: OpenSpecExecutor, repositories?: Readonly<Record<string, string>>): PresetSelection {
   const project = presetProject(cwd, change), links = presetLinks(project.config.presets);
+  if (links.length || project.metadata.preset !== undefined) {
+    const version = (execute ?? (request => run(request.command, request.args, request.cwd)))({ command: "openspec", args: ["--version"], cwd }).trim();
+    if (version !== "2.4.0") throw new Error("Preset declarations require verified OpenSpec 2.4.0; upgrade before inspection or execution");
+  }
   const raw = readOpenSpecJson(cwd, ["status", "--change", change, "--json"], execute);
   if (!raw.root || typeof raw.root.path !== "string" || !isAbsolute(raw.root.path) || !samePath(raw.root.path, cwd) || raw.changeName !== undefined && raw.changeName !== change) throw new Error("OpenSpec status root/change differs from selected planning project");
   const schema = raw.schemaName;
@@ -84,6 +89,7 @@ export function inspectPreset(cwd: string, change: string, execute?: OpenSpecExe
 export function resolveInstructionSnapshot(cwd: string, change: string, execute?: OpenSpecExecutor, repositories?: Readonly<Record<string, string>>): InstructionSnapshot | undefined {
   const project = presetProject(cwd, change);
   if (project.config.presets === undefined && project.metadata.preset === undefined) return undefined;
+  if (project.path.endsWith(".yml")) throw new Error("Normalize config.yml to config.yaml before approving effective inputs");
   const selected = inspectPreset(cwd, change, execute, repositories);
   let preset: InstructionSnapshot["preset"], settings: Record<string, any> = {};
   if (selected.preset) {
@@ -106,16 +112,25 @@ export function resolveInstructionSnapshot(cwd: string, change: string, execute?
     preset = { name: selected.preset.name, source: link.repo ? "git" : "folder", sourceId: link.repo ?? `collection:${selected.preset.collectionIndex}`,
       ...(link.sha ? { sha: link.sha } : {}), contentDigest: instructionDigest(files.sort((a,b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0).map(file => [file.path, file.bytes.toString("base64")])) };
   }
+  for (const input of [settings, project.config]) {
+    if (input.context !== undefined && typeof input.context !== "string") throw new Error("Invalid preset/project context");
+    for (const kind of ["apply", "archive"]) if (input.operations?.[kind]?.guidance !== undefined && (!Array.isArray(input.operations[kind].guidance) || input.operations[kind].guidance.some((item: unknown) => typeof item !== "string"))) throw new Error("Invalid preset/project operation guidance");
+  }
   const context = [settings.context, project.config.context].filter((item): item is string => typeof item === "string" && !!item.trim()).map(item => item.trim());
   const rules: Record<string, string[]> = Object.create(null);
   for (const source of [settings.rules, project.config.rules]) for (const [key, list] of Object.entries(source ?? {})) {
     if (!Array.isArray(list) || list.some(item => typeof item !== "string") || ["__proto__", "constructor", "prototype"].includes(key)) throw new Error("Invalid effective artifact rules");
     rules[key] = [...(rules[key] ?? []), ...list];
   }
+  for (const [artifact, expected] of Object.entries(rules)) {
+    const raw = readOpenSpecJson(cwd, ["instructions", artifact, "--change", change, "--json"], execute);
+    if (raw.preset !== selected.preset?.name || raw.schemaName !== selected.schema || JSON.stringify(raw.rules ?? []) !== JSON.stringify(expected) || (raw.context ?? "") !== context.join("\n\n")) throw new Error("Artifact instructions differ from verified context/rules");
+  }
   const operation = (kind: "apply" | "archive") => {
     const raw = readOpenSpecJson(cwd, ["instructions", kind, "--change", change, "--json"], execute);
     if (!raw.root || !samePath(raw.root.path, cwd) || raw.preset !== selected.preset?.name || raw.schemaName !== undefined && raw.schemaName !== selected.schema || raw.changeName !== undefined && raw.changeName !== change) throw new Error("Instruction selection differs from verified preset");
     const result = decodeInstructions(raw);
+    if (kind === "apply" && !["ready", "all_done"].includes(raw.state)) throw new Error(`OpenSpec is not ready: ${raw.instruction ?? raw.state}`);
     const guidance = [settings.operations, project.config.operations].flatMap(ops => ops?.[kind]?.guidance ?? []);
     if (JSON.stringify(result.guidance) !== JSON.stringify(guidance) || (raw.context ?? "") !== context.join("\n\n")) throw new Error("Upstream instructions differ from verified source; recheck the preset map and collection");
     if (kind === "apply" && raw.taskTrackingConfigured === false) throw Object.assign(new Error("Task tracking disabled; use tasks.md"), { code: "unsupported-task-source" });
@@ -195,4 +210,19 @@ export function portablePresetPaths(cwd: string): string[] {
     safeContextPath(path); folderTree(root);
     return [path];
   });
+}
+
+/** Validate captured declarations without resolving links or invoking OpenSpec. */
+export function assertPinnedInstructionDeclarations(files: { path: string; content: string }[], openspecRoot: string, change: string, instructions?: InstructionSnapshot) {
+  const read = (path: string) => { const file = files.find(file => file.path === path); return file ? parsePresetBytes(Buffer.from(file.content)) : {}; };
+  const config = read(`${openspecRoot}/config.yaml`), metadata = read(`${openspecRoot}/changes/${change}/.openspec.yaml`);
+  if (config.presets === undefined && metadata.preset === undefined) return;
+  if (!instructions) throw new Error("Preset declarations require a verified instruction snapshot; renew coordinator approval");
+  if (metadata.preset !== instructions.preset?.name) throw new Error("Pinned change preset differs from approved instruction snapshot");
+  const links = presetLinks(config.presets);
+  if (instructions.preset) {
+    const index = links.findIndex(link => link.use.includes(instructions.preset!.name));
+    const link = links[index];
+    if (!link || (link.repo ? instructions.preset.source !== "git" || link.repo !== instructions.preset.sourceId || link.sha !== instructions.preset.sha : instructions.preset.source !== "folder" || instructions.preset.sourceId !== `collection:${index}`)) throw new Error("Pinned source differs from approved instruction provenance");
+  } else if ((metadata.schema ?? config.schema) !== instructions.schema) throw new Error("Pinned schema differs from instruction snapshot");
 }

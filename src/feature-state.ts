@@ -1,3 +1,4 @@
+import { decodeInstructionSnapshot, type InstructionSnapshot } from "./openspec-snapshot.js";
 import { validateResolvedSettings } from "./harnesses/types.js";
 import { decodeModelPolicySnapshot } from "./model-policy.js";
 import type { ModelPolicySnapshot } from "./model-policy-types.js";
@@ -45,6 +46,7 @@ export interface FeatureJob extends Omit<TaskAttempt, "task" | "description" | "
   round: number;
 }
 export interface FeatureApproval {
+  instructions?: InstructionSnapshot;
   modelPolicy: ModelPolicySnapshot | null;
   satisfiedTasks: SatisfiedTaskBaseline[];
   token: string;
@@ -63,6 +65,7 @@ export interface FeatureState {
   version: 1;
   change: string;
   planningRoot: string;
+  presetMapPath?: string;
   phase: FeaturePhase;
   jobs: FeatureJob[];
   fixRounds: number;
@@ -175,6 +178,8 @@ export function readFeature(stateDir: string, change: string): FeatureState | un
   }
   const s = json<FeatureState>(path);
   for (const entry of [...(s.approvalHistory ?? []), ...(s.approval ? [s.approval] : []), ...(s.jobs ?? [])]) {
+    if ("instructions" in entry && entry.instructions !== undefined) decodeInstructionSnapshot(entry.instructions);
+    if ("instructionDigest" in entry && entry.instructionDigest !== undefined && !/^[a-f0-9]{64}$/.test(entry.instructionDigest as string)) throw new Error("Invalid feature instruction digest");
     if (!Object.hasOwn(entry, "modelPolicy")) throw new Error("Unsupported feature snapshot; regenerate and obtain fresh approval");
     if (entry.modelPolicy !== null) decodeModelPolicySnapshot(entry.modelPolicy);
     if ("settings" in entry) {
@@ -214,7 +219,7 @@ export function approvedFeature(stateDir: string, plan: Plan) {
   if (!s) return undefined;
   if (s.delegated) {
     const assignment = validateDelegatedBinding(s.delegated);
-    const expected: FeatureApproval = { modelPolicy: structuredClone(assignment.modelPolicy), satisfiedTasks: structuredClone(assignment.satisfiedTasks), token: stableDigest({ value: assignment }), fingerprint: assignment.planFingerprint, base: assignment.base, ...assignment.settings, at: assignment.createdAt };
+    const expected: FeatureApproval = { ...(assignment.instructions ? { instructions: structuredClone(assignment.instructions) } : {}), modelPolicy: structuredClone(assignment.modelPolicy), satisfiedTasks: structuredClone(assignment.satisfiedTasks), token: stableDigest({ value: assignment }), fingerprint: assignment.planFingerprint, base: assignment.base, ...assignment.settings, at: assignment.createdAt };
     if (!s.approval || stableDigest({ value: s.approval }) !== stableDigest({ value: expected }))
       throw new Error("Delegated approval settings differ from imported assignment binding");
   }

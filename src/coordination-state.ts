@@ -1,3 +1,5 @@
+import { assertPinnedInstructionDeclarations } from "./openspec-presets.js";
+import { decodeInstructionSnapshot, type InstructionSnapshot } from "./openspec-snapshot.js";
 import { commitMetadata } from "./system.js";
 import { validateResolvedSettings } from "./harnesses/types.js";
 import { decodeModelPolicySnapshot } from "./model-policy.js";
@@ -60,6 +62,7 @@ export interface RecordIdentity {
   createdAt: string;
 }
 export interface CodeSnapshot {
+  instructions?: InstructionSnapshot;
   modelPolicy: ModelPolicySnapshot | null;
   satisfiedTasks: SatisfiedTaskBaseline[];
   repository: string;
@@ -81,6 +84,7 @@ export interface SatisfiedTaskBaseline {
 export type ComponentSnapshot = CodeSnapshot & ({ planningSource?: never } | { planningSource: StorePlanningSource });
 export type ApprovalRecord = RecordIdentity & {
   kind: "approval";
+  instructions?: InstructionSnapshot;
   manifestFingerprint: string;
   contract: PinnedContext;
   verification: VerificationCommand[];
@@ -351,6 +355,7 @@ export function decodeManifest(options: { value: unknown; sharedTasks?: { id: st
 
 const identityKeys = ["version", "id", "featureId", "operationId", "createdAt", "kind"];
 function snapshot(c: Record<string, any>, version: Version, componentId: string, contract: PinnedContext) {
+  if (c.instructions !== undefined) decodeInstructionSnapshot(c.instructions);
   decodeSatisfiedTasks(c.satisfiedTasks);
   if (!Object.hasOwn(c, "modelPolicy")) fail("unsupported snapshot; regenerate and obtain fresh approval");
   if (c.modelPolicy !== null) decodeModelPolicySnapshot(c.modelPolicy);
@@ -360,6 +365,7 @@ function snapshot(c: Record<string, any>, version: Version, componentId: string,
     const source = c.planningSource;
     if (source?.kind !== "store") fail("version 2 requires a Store planning source");
     const plan = loadSourcePlan(source);
+    if (c.instructions?.digest !== source.instructions?.digest) fail("Store instructions differ from approved planning source");
     if (stableDigest({ value: c.modelPolicy }) !== stableDigest({ value: plan.modelPolicy })) fail("Store snapshot policy differs from saved planning source");
     if (source.repository !== contract.repository || source.change !== c.change || source.openspecRoot !== `components/${componentId}/openspec` ||
         plan.fingerprint !== c.planFingerprint) fail("Store component planning source differs from approved selection");
@@ -414,15 +420,17 @@ export function decodeRecord(options: { value: unknown }): CoordinationRecord {
   }
   text(r.createdAt, "createdAt"); if (!/^\d{4}-\d\d-\d\dT/.test(r.createdAt) || !Number.isFinite(Date.parse(r.createdAt))) fail("createdAt requires an ISO timestamp");
   if (r.kind === "approval") {
-    keys(r, [...identityKeys, "manifestFingerprint", "contract", "components", "verification", "consent"], "approval");
+    keys(r, [...identityKeys, "manifestFingerprint", "contract", "components", "verification", "consent", "instructions"], "approval");
     fingerprint(r.manifestFingerprint, "manifest fingerprint"); decodePinnedContext({ value: r.contract }); id(r.contract.change, "primary contract change"); consent(r.consent);
+    if (r.instructions !== undefined) decodeInstructionSnapshot(r.instructions);
+    assertPinnedInstructionDeclarations(r.contract.files, "openspec", r.contract.change, r.instructions);
     const components = obj(r.components, "approval components"); if (!Object.keys(components).length) fail("approval requires components");
     for (const [componentId, value] of Object.entries(components)) {
-      id(componentId, "component"); const c = obj(value, "component snapshot"); keys(c, ["repository", "change", "base", "planFingerprint", "modelPolicy", "satisfiedTasks", "settings", ...planningKeys], "component snapshot"); snapshot(c, r.version, componentId, r.contract);
+      id(componentId, "component"); const c = obj(value, "component snapshot"); keys(c, ["repository", "change", "base", "planFingerprint", "modelPolicy", "satisfiedTasks", "settings", "instructions", ...planningKeys], "component snapshot"); snapshot(c, r.version, componentId, r.contract);
     }
     verificationCommands(r.verification, components);
   } else if (r.kind === "assignment") {
-    keys(r, [...identityKeys, "approvalId", "componentId", "owner", "repository", "change", "base", "planFingerprint", "contract", "modelPolicy", "satisfiedTasks", "settings", "dependencies", ...planningKeys], "assignment");
+    keys(r, [...identityKeys, "approvalId", "componentId", "owner", "repository", "change", "base", "planFingerprint", "contract", "modelPolicy", "satisfiedTasks", "settings", "instructions", "dependencies", ...planningKeys], "assignment");
     id(r.approvalId, "approval"); id(r.componentId, "component"); text(r.owner, "owner"); decodePinnedContext({ value: r.contract }); id(r.contract.change, "primary contract change"); snapshot(r, r.version, r.componentId, r.contract);
     for (const d of array(r.dependencies, "dependencies")) dependency(d, true);
   } else if (r.kind === "submission") {
@@ -570,7 +578,7 @@ export function replayStatus(options: { snapshot: CoordinationSnapshot; approval
     if (!approved || !Object.hasOwn(approved.components, assignment.componentId) || !component) fail("assignment references unknown approval or component");
     const original = approved.components[assignment.componentId];
     if (assignment.version === 2 && stableDigest({ value: assignment.planningSource }) !== stableDigest({ value: original.planningSource })) fail("Store assignment does not match approval snapshot");
-    if (stableDigest({ value: assignment.satisfiedTasks }) !== stableDigest({ value: original.satisfiedTasks }) || stableDigest({ value: assignment.modelPolicy }) !== stableDigest({ value: original.modelPolicy }) || assignment.repository !== original.repository || assignment.change !== original.change || assignment.base !== original.base || assignment.planFingerprint !== original.planFingerprint || stableDigest({ value: assignment.settings }) !== stableDigest({ value: original.settings }) || stableDigest({ value: assignment.contract }) !== stableDigest({ value: approved.contract })) fail("assignment does not match approval snapshot");
+    if (assignment.instructions?.digest !== original.instructions?.digest || stableDigest({ value: assignment.satisfiedTasks }) !== stableDigest({ value: original.satisfiedTasks }) || stableDigest({ value: assignment.modelPolicy }) !== stableDigest({ value: original.modelPolicy }) || assignment.repository !== original.repository || assignment.change !== original.change || assignment.base !== original.base || assignment.planFingerprint !== original.planFingerprint || stableDigest({ value: assignment.settings }) !== stableDigest({ value: original.settings }) || stableDigest({ value: assignment.contract }) !== stableDigest({ value: approved.contract })) fail("assignment does not match approval snapshot");
     if (!revoked.has(assignment.id)) {
       if (component.assignmentId) fail(`component ${assignment.componentId} has more than one active assignment`);
       component.assignmentId = assignment.id; component.phase = "assigned"; component.nextAction = "Execute assigned component";
@@ -774,7 +782,7 @@ export function replayStatus(options: { snapshot: CoordinationSnapshot; approval
   const latestReview = (stage: "combined" | "final") => [...reviews].reverse().find(review => review.stage === stage && exactTuple(review.tuple, stage));
   const currentReviewToken = (stage: "combined" | "final") => {
     if (!current || current.manifestFingerprint !== stableDigest({ value: manifest }) ||
-        current.consent.token !== stableDigest({ value: { manifestFingerprint: current.manifestFingerprint, contract: current.contract, components: current.components, verification: current.verification } })) return undefined;
+        current.consent.token !== stableDigest({ value: { manifestFingerprint: current.manifestFingerprint, contract: current.contract, components: current.components, verification: current.verification, ...(current.instructions ? { instructions: current.instructions } : {}) } })) return undefined;
     const components: Record<string, { repository: string; change: string; assignmentId: string; owner: string; setup: string[][] }> = {}, milestones: Record<string, string> = {};
     for (const id of Object.keys(status.components).sort()) {
       const component = status.components[id], assignment = acceptedAssignments.get(id);

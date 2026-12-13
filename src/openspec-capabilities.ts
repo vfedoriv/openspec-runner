@@ -57,7 +57,7 @@ export function probeOpenSpec(cwd: string, requested: Capability[], execute: Ope
   return { version, features };
 }
 /** Inspect declarations before an active operation. Passive readers do not call this guard. */
-export function assertSupportedOpenSpecDeclarations(cwd: string, change?: string): void {
+export function assertSupportedOpenSpecDeclarations(cwd: string, change?: string, verifiedPresets = false): void {
   const home = join(cwd, "openspec");
   const configs = ["config.yaml", "config.yml"].map(name => join(home, name)).filter(existsSync);
   if (configs.length > 1) throw new Error("Ambiguous OpenSpec config.yaml and config.yml; retain one reviewed configuration");
@@ -71,7 +71,7 @@ export function assertSupportedOpenSpecDeclarations(cwd: string, change?: string
   }
   for (const path of paths) {
     const value = parse(readFileSync(path, "utf8"), { uniqueKeys: true });
-    assertSupportedOpenSpecConfiguration(value, path);
+    assertSupportedOpenSpecConfiguration(verifiedPresets ? { ...value, presets: undefined, preset: undefined } : value, path);
   }
 }
 export function assertSupportedOpenSpecConfiguration(value: any, source = "OpenSpec settings"): void {

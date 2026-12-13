@@ -189,3 +189,11 @@ Every invocation retains a unique `/tmp/runner-HARNESS-SCENARIO-*` directory. Ti
 | orca / orca | PASS / PASS / PASS | PASS / PASS / PASS | PASS / PASS / PASS |
 
 Entries are lifecycle / cancellation-and-retry / supervisor-crash-and-retry. All 81 CLI cells pass. Claude is pinned to Haiku 5.5; live VS Code testing is deferred by explicit user request. Final automated suite: 534 pass, 0 fail, 207 skip. See [the Windows verification record](verification/2026-11-25-windows-backends.md) for exact scope, setup, resource closure and evidence.
+
+## Preset snapshot inspection (2026-12-13)
+
+Linux with installed OpenSpec 2.4.0: `presets inspect demo --json` passed for folder,
+explicit-schema and absent-preset fixtures; pinned Git passed with an explicit
+preset map and a temporary local SSH source. See
+[scope and evidence](verification/2026-12-13-openspec-presets.md). Windows/macOS and
+native 2.1.1/2.3.0 preset scenarios were not verified in this run.

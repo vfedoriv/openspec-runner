@@ -1,3 +1,6 @@
+import { resolveInstructionSnapshot } from "./openspec-presets.js";
+import type { InstructionSnapshot } from "./openspec-snapshot.js";
+import type { OpenSpecExecutor } from "./openspec-context.js";
 import { readOperation } from "./openspec-instructions.js";
 import { coordinationJournalPath, coordinationRuntimePath } from "./coordination-runtime.js";
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
@@ -14,6 +17,7 @@ import type { MutationIdentity } from "./coordination.js";
 
 const digest = (value: unknown) => stableDigest({ value });
 export interface ArchiveTarget {
+  instructionDigest?: string;
   repository: string;
   change: string;
   branch: string;
@@ -40,7 +44,7 @@ export function normalizeArchiveScope(options: { scope: ArchiveScope; componentI
   if (!storeTarget && scope.storeDeliveryBranch !== undefined) throw new Error("Store canonical branch requires Store scope");
   return { componentIds: [...scope.componentIds].sort(), includeStore: scope.includeStore, ...(storeTarget ? { storeDeliveryBranch: scope.storeDeliveryBranch } : {}) };
 }
-export function archiveTarget(options: { root: string; repository: string; change: string; branch: string; componentId?: string; deliveredCommit?: string; tasksContent?: string; pinnedBase?: string; openspecRoot?: string }): ArchiveTarget {
+export function archiveTarget(options: { root: string; repository: string; change: string; branch: string; componentId?: string; deliveredCommit?: string; tasksContent?: string; pinnedBase?: string; openspecRoot?: string; instructionDigest?: string }): ArchiveTarget {
   const branchHead = attempt(() => git(options.root, "rev-parse", `refs/heads/${options.branch}^{commit}`));
   if (!branchHead) throw new Error(`Retrieve explicit archive canonical branch ${options.branch} in ${options.repository}`);
   const base = options.pinnedBase ?? branchHead;
@@ -48,7 +52,7 @@ export function archiveTarget(options: { root: string; repository: string; chang
   if (options.deliveredCommit && attempt(() => git(options.root, "merge-base", "--is-ancestor", options.deliveredCommit!, base)) === undefined) throw new Error("Archive base must follow recorded canonical delivery");
   const paths = archivePaths(options.openspecRoot ?? "openspec", options.change);
   if (!git(options.root, "ls-tree", "-r", "--name-only", base, "--", paths.active)) throw new Error("Active archive change is missing on canonical branch");
-  return { repository: options.repository, change: options.change, branch: options.branch, base, ...(options.componentId ? { componentId: options.componentId } : {}),
+  return { ...(options.instructionDigest ? { instructionDigest: options.instructionDigest } : {}), repository: options.repository, change: options.change, branch: options.branch, base, ...(options.componentId ? { componentId: options.componentId } : {}),
     allowedPaths: [paths.active, `${paths.archived}YYYY-MM-DD-${options.change}/`, paths.specs], ...(options.tasksContent === undefined ? {} : { tasksContent: options.tasksContent }), ...(options.openspecRoot ? { openspecRoot: options.openspecRoot } : {}) };
 }
 export interface TargetReceipt {
@@ -116,7 +120,7 @@ function archiveScopeEvidence(options: { target: ArchiveTarget; receipt: TargetR
   if (!paths.length) throw new Error("Archive produced no scoped changes");
   return paths;
 }
-export function prepareApprovedArchive(options: { store: CoordinationStore; input: MutationIdentity & { scope: ArchiveScope; token: string }; roots: Record<string, string>; preview: () => ArchivePreview; completionEventId: string; authorized: (preview: ArchivePreview) => boolean }) {
+export function prepareApprovedArchive(options: { store: CoordinationStore; input: MutationIdentity & { scope: ArchiveScope; token: string }; roots: Record<string, string>; preview: () => ArchivePreview; completionEventId: string; authorized: (preview: ArchivePreview) => boolean; instructions?: (target: ArchiveTarget) => InstructionSnapshot | undefined; repositories?: Readonly<Record<string,string>>; execute?: OpenSpecExecutor }) {
   const { store, input } = options;
   const version = store.readManifest().version;
   return coordinationOperation<ArchivePreparationReceipt, ReturnType<CoordinationStore["writeRecord"]>[]>({ store, input, action: "archive", initialize: () => {
@@ -142,7 +146,11 @@ export function prepareApprovedArchive(options: { store: CoordinationStore; inpu
       try {
         const cwd = resolve(path, dirname(target.openspecRoot ?? "openspec"));
         if (!containedPath(path, cwd) || !unredirectedPath(cwd)) throw new Error("Archive instruction project is redirected or outside checkout");
-        readOperation(cwd, "archive", target.change);
+        const approved = options.instructions?.(target);
+        if (approved?.digest !== target.instructionDigest) throw new Error("Archive instruction digest differs from approved scope");
+        const resolved = resolveInstructionSnapshot(cwd, target.change, options.execute, options.repositories);
+        if (resolved?.digest !== approved?.digest) throw new Error("Archive effective instructions changed; renew approval");
+        if (!approved) readOperation(cwd, "archive", target.change);
       } finally { removeExactCheckout({ root, path }); }
     }
     write({ id: `${input.id}-started`, operationId: `${input.operationId}-started`, payload: { type: "operation-started", targetOperationId: input.operationId, action: "archive", snapshotToken: input.token } });
@@ -158,7 +166,11 @@ export function prepareApprovedArchive(options: { store: CoordinationStore; inpu
         const paths = archivePaths(target.openspecRoot ?? "openspec", target.change);
         const cwd = resolve(receipt.path, dirname(target.openspecRoot ?? "openspec"));
         if (!containedPath(receipt.path, cwd) || !unredirectedPath(cwd) || !unredirectedPath(resolve(receipt.path, paths.tasks))) throw new Error("Archive planning root is redirected or outside checkout");
-        readOperation(cwd, "archive", target.change);
+        const approved = options.instructions?.(target);
+        if (approved?.digest !== target.instructionDigest) throw new Error("Archive instruction digest differs from approved scope");
+        const resolved = resolveInstructionSnapshot(cwd, target.change, options.execute, options.repositories);
+        if (resolved?.digest !== approved?.digest) throw new Error("Archive effective instructions changed; renew approval");
+        if (!approved) readOperation(cwd, "archive", target.change);
         if (target.tasksContent !== undefined) writeFileSync(resolve(receipt.path, paths.tasks), target.tasksContent);
         receipt.stage = "running"; save();
         try {

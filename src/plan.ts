@@ -1,3 +1,4 @@
+import type { InstructionSnapshot } from "./openspec-snapshot.js";
 import { createModelPolicySnapshot } from "./model-policy.js";
 import { readInstructionResponse } from "./openspec-instructions.js";
 import { assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
@@ -442,11 +443,11 @@ function openspecJson<T>(root: string, args: string[], execute?: OpenSpecExecuto
     throw new Error(`${command} returned invalid JSON: ${e.message}`);
   }
 }
-export function readiness(root: string, change: string) {
-  assertSupportedOpenSpecDeclarations(root, change);
+export function readiness(root: string, change: string, instructions?: InstructionSnapshot) {
+  assertSupportedOpenSpecDeclarations(root, change, !!instructions);
   const status = openspecJson(root, ["status", "--change", change, "--json"]);
-  return { status, instructions: applyInstructions(root, change) };
+  return { status, instructions: applyInstructions(root, change, undefined, instructions) };
 }
-export function applyInstructions(root: string, change: string, execute?: OpenSpecExecutor) {
-  return readInstructionResponse(root, "apply", change, execute);
+export function applyInstructions(root: string, change: string, execute?: OpenSpecExecutor, instructions?: InstructionSnapshot) {
+  return readInstructionResponse(root, "apply", change, execute, instructions);
 }

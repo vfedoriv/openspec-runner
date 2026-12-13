@@ -25,6 +25,7 @@ export async function readOpenSpecSettingsCapabilities(cwd: string): Promise<Ope
       result.verifiedPresetSchema = selected.schema;
     }
     result.version = run("openspec", ["--version"], cwd, 10000);
+    if (links.length && result.version.trim() !== "2.4.0") throw new Error("Preset settings require verified OpenSpec 2.4.0; upgrade before editing");
     const help = run("openspec", ["schemas", "--help"], cwd, 10000);
     if (!help.includes("--json")) throw new Error("OpenSpec schemas --json is unavailable; upgrade OpenSpec");
     const version = /^(\d+)\.(\d+)\.(\d+)/.exec(result.version);

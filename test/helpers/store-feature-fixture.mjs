@@ -97,12 +97,14 @@ if(args[0]==='app-server') {
   f.write("components/api/openspec/runner.yaml", JSON.stringify({ ...config, defaultAgent: harness, agents: { [harness]: { defaultModel: "test-model", ...(harness.startsWith("copilot") ? { options: { startupTimeoutMs: 20000, completionTimeoutMs: 60000 } } : {}) } }, worktrees: "git", terminal: "manual", cleanup: "manual" }));
   if (harness !== "codex") f.write("components/api/openspec/changes/demo/execution.yaml", JSON.stringify({ version: 2, agent: harness, tasks: { "1.1": {} } }));
   if (options.modelPolicy) f.write("components/api/openspec/model-policy.yaml", "version: 1\nharnesses: {}\n");
+  options.prepare?.(f);
+  const execute = options.execute ?? f.input().execute;
   f.write("openspec/changes/shared/tasks.md", "- [ ] 1.1 Deliver API\n");
   git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Shared feature");
   const role = { harness, model: "test-model", ...(harness === "codex" ? { effort: "low" } : {}) };
   const contract = { repository: "contracts", context: { implementationRoot: f.code, planningRoot: f.storeRoot,
     changeRoot: join(f.storeRoot, "openspec/changes/shared"), change: "shared", source: "store", storeId: "team", artifactPaths: [], references: [] } };
-  const coordinator = new Coordination({ root: f.storeRoot, featureId: "product", repositories: { contracts: f.storeRoot, api: f.code }, execute: f.input().execute });
+  const coordinator = new Coordination({ root: f.storeRoot, featureId: "product", repositories: { contracts: f.storeRoot, api: f.code }, execute });
   const manifest = { version: 2, featureId: "product", storeId: "team", sharedChange: "shared", coordinationBranch: "main",
     components: { api: { repository: "api", change: "demo", deliveryBranch: "main", dependencies: [],
       planning: { repository: "contracts", openspecRoot: "components/api/openspec" },
@@ -117,7 +119,7 @@ if(args[0]==='app-server') {
   const request = { contract, componentId: "api", owner: "owner" };
   phase("initialize and approve");
   coordinator.assign({ ...request, id: "assignment", operationId: "assign", expectedHead: head(), token: coordinator.assignmentPreview(request).token });
-  const component = new Component({ root: f.code, repository: "api", execute: f.input().execute });
+  const component = new Component({ root: f.code, repository: "api", execute });
   const selection = { storeRoot: f.storeRoot, featureId: "product", assignmentId: "assignment", owner: "owner" };
   execution = component.assignmentContext(selection).execution;
   executions.push(execution);

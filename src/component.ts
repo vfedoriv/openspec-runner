@@ -1,3 +1,4 @@
+import { assertPinnedInstructionDeclarations } from "./openspec-presets.js";
 import { withStoreSettingsMutation } from "./store-settings-mutation.js";
 import { createPolicyPreflight } from "./model-policy-enforcement.js";
 import type { HarnessCapabilities } from "./harnesses/types.js";
@@ -17,7 +18,7 @@ import { withStoreOwnership } from "./store-ownership.js";
 import { getHarness } from "./harnesses/registry.js";
 import { contextFingerprint, repinContext, safeContextPath, type ContextFile, type OpenSpecExecutor } from "./openspec-context.js";
 import { assertDeclaredSnapshotEntries, assignmentContexts, componentBindingPath, readComponentBinding, decodeResources, expectedContextPaths, storeReservation, type ComponentResources, type ComponentBinding } from "./component-state.js";
-import { loadSourcePlan, pinStorePlan, unredirectedStorePath } from "./planning-source.js";
+import { loadSourcePlan, pinStorePlan, readStorePlanRevision, unredirectedStorePath } from "./planning-source.js";
 import { resolveExecutionContext, type ExecutionContext } from "./execution-context.js";
 import { Runner } from "./runner.js";
 import { validateStoreSubmission } from "./store-submission.js";
@@ -70,7 +71,7 @@ export class Component {
     const approval = snapshot.records.find((record): record is ApprovalRecord => record.kind === "approval" && record.id === assignment.approvalId);
     if (!approval || currentApproval({ store, snapshot })?.id !== approval.id || approval.manifestFingerprint !== digest(snapshot.manifest))
       throw new Error("Assignment approval is stale or missing from committed history");
-    if (digest({ manifestFingerprint: approval.manifestFingerprint, contract: approval.contract, components: approval.components, verification: approval.verification }) !== approval.consent.token)
+    if (digest({ manifestFingerprint: approval.manifestFingerprint, contract: approval.contract, components: approval.components, verification: approval.verification, ...(approval.instructions ? { instructions: approval.instructions } : {}) }) !== approval.consent.token)
       throw new Error("Approval consent token does not bind its committed snapshot");
     const status = replayStatus({ snapshot, approvalId: approval.id });
     if (status.components[assignment.componentId]?.assignmentId !== assignment.id) throw new Error("Assignment revoked or no longer active in inspected history");
@@ -89,10 +90,10 @@ export class Component {
       if (status.components[assignment.componentId].dependencyStale || blockers.length) throw new Error(`Stale assignment dependencies: ${blockers.join("; ")}`);
       const source = assignment.planningSource;
       git(store.root, "merge-base", "--is-ancestor", source.revision, historyRevision);
-      const historical = pinStorePlan({ ...source, storeRoot: store.root, execute: this.execute });
+      const historical = readStorePlanRevision({ source, storeRoot: store.root, revision: source.revision });
       if (digest(historical) !== digest(source)) throw new Error("Approved Store planning bytes differ from committed component project");
       if (source.revision !== historyRevision) {
-        const inspected = pinStorePlan({ ...source, revision: historyRevision, storeRoot: store.root, execute: this.execute });
+        const inspected = readStorePlanRevision({ source, revision: historyRevision, storeRoot: store.root });
         if (inspected.fingerprint !== source.fingerprint) throw new Error("Component planning inputs drifted in the inspected Store history; renew approval");
       }
     } else {
@@ -101,6 +102,7 @@ export class Component {
     }
     if (git(this.repo.root, "rev-parse", "HEAD") !== assignment.base) throw new Error("Local component base differs from assignment");
     if (plan.fingerprint !== assignment.planFingerprint) throw new Error("Committed component plan differs from assignment fingerprint");
+    if (assignment.version === 1) assertPinnedInstructionDeclarations(plan.files.map(path => ({ path, content: readFileSync(resolve(this.repo.root, path), "utf8") })), "openspec", assignment.change, assignment.instructions);
     resolveFeatureApprovalSettings({ plan: { ...plan, modelPolicy: assignment.modelPolicy }, input: assignment.settings, historical: assignment.settings.tasks, satisfied: task => assignment.satisfiedTasks.some(done => done.task === task) });
     if (digest(plan.config.setup) !== digest(assignment.settings.setup ?? []) || digest(plan.config.verifyIntegration) !== digest(assignment.settings.verifyIntegration) ||
         digest(plan.tasks.map(task => task.id).sort()) !== digest(Object.keys(assignment.settings.tasks).sort())) throw new Error("Assignment task scope/setup/checks differ from committed component plan");
@@ -231,7 +233,7 @@ export class Component {
       });
       const feature = new Feature(this.repo.root, undefined, execution);
       const delegated = delegationForBinding({ stateDir, binding });
-      const approval: FeatureApproval = { modelPolicy: structuredClone(assignment.modelPolicy), satisfiedTasks: structuredClone(assignment.satisfiedTasks), token: digest(assignment), fingerprint: assignment.planFingerprint, base: assignment.base,
+      const approval: FeatureApproval = { ...(assignment.instructions ? { instructions: structuredClone(assignment.instructions) } : {}), modelPolicy: structuredClone(assignment.modelPolicy), satisfiedTasks: structuredClone(assignment.satisfiedTasks), token: digest(assignment), fingerprint: assignment.planFingerprint, base: assignment.base,
         ...structuredClone(assignment.settings), at: assignment.createdAt };
       feature.bindAssignment({ change: assignment.change, approval, delegated });
       return feature.runner.lock(() => {
@@ -281,7 +283,7 @@ export class Component {
       assignmentContexts(assignment).forEach((context, index) => this.materialize(context, binding.contextPaths[index]));
     }
     const delegated = delegationForBinding({ stateDir: this.repo.stateDir, binding });
-    const approval: FeatureApproval = { modelPolicy: structuredClone(assignment.modelPolicy), satisfiedTasks: structuredClone(assignment.satisfiedTasks), token: digest(assignment), fingerprint: assignment.planFingerprint, base: assignment.base,
+    const approval: FeatureApproval = { ...(assignment.instructions ? { instructions: structuredClone(assignment.instructions) } : {}), modelPolicy: structuredClone(assignment.modelPolicy), satisfiedTasks: structuredClone(assignment.satisfiedTasks), token: digest(assignment), fingerprint: assignment.planFingerprint, base: assignment.base,
       ...structuredClone(assignment.settings), at: assignment.createdAt };
     feature.bindAssignment({ change: assignment.change, approval, delegated });
     feature.runner.lock(() => {

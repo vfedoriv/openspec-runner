@@ -203,6 +203,7 @@ export function pinContext(options: {
   repository: string;
   revision: string;
   relevantPaths?: string[];
+  extraPaths?: string[];
   /** Explicit Git root when the selection describes a historical project absent from the worktree. */
   planningRepositoryRoot?: string;
 }): PinnedContext {
@@ -219,7 +220,7 @@ export function pinContext(options: {
     rootRelative ? `${rootRelative}/AGENTS.md` : "AGENTS.md",
   ];
   const required = [active, ...options.context.artifactPaths.map(fromRoot), ...(options.relevantPaths ? requested : [])];
-  const selections = normalizeSelections([active, ...requested, ...options.context.artifactPaths.map(fromRoot)]);
+  const selections = normalizeSelections([active, ...requested, ...(options.extraPaths ?? []), ...options.context.artifactPaths.map(fromRoot)]);
   for (const path of selections) if (path === "runner/features" || path.startsWith("runner/features/")) throw new Error("Coordination records cannot be pinned contract inputs");
   const files = pinnedFiles({ root, revision: options.revision, selections, required });
   return { version: 1, repository: options.repository, revision: options.revision, change: options.context.change,

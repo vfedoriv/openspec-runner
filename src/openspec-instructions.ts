@@ -1,3 +1,4 @@
+import { decodeInstructionSnapshot, instructionDigest, type InstructionSnapshot } from "./openspec-snapshot.js";
 import { run } from "./system.js";
 import { isAbsolute } from "node:path";
 import { samePath } from "./platform-paths.js";
@@ -69,8 +70,9 @@ export function readOpenSpecJson(cwd: string, args: string[], execute: OpenSpecE
   return raw;
 }
 /** Raw readiness fields remain unchanged; decoding only validates operation data. */
-export function readInstructionResponse(cwd: string, kind: "apply" | "archive" | "create", change?: string, execute?: OpenSpecExecutor): Record<string, any> {
-  assertSupportedOpenSpecDeclarations(cwd, change);
+export function readInstructionResponse(cwd: string, kind: "apply" | "archive" | "create", change?: string, execute?: OpenSpecExecutor, approved?: InstructionSnapshot): Record<string, any> {
+  if (approved) decodeInstructionSnapshot(approved);
+  assertSupportedOpenSpecDeclarations(cwd, change, !!approved);
   let raw: Record<string, any>;
   try { raw = readOpenSpecJson(cwd, ["instructions", kind, ...(change ? ["--change", change] : []), "--json"], execute); }
   catch (error) {
@@ -84,11 +86,13 @@ export function readInstructionResponse(cwd: string, kind: "apply" | "archive" |
   const decoded = decodeInstructions(raw);
   if (raw.root !== undefined && (!object(raw.root) || typeof raw.root.path !== "string" || !isAbsolute(raw.root.path) || !samePath(raw.root.path, cwd))) throw new Error("OpenSpec instruction root does not match selected project");
   if (raw.changeName !== undefined && change !== undefined && raw.changeName !== change) throw new Error("OpenSpec instruction change does not match selected change");
-  if (raw.preset !== undefined) throw new Error("Configured presets are unsupported for new runner operations; renew approval after removing the preset");
+  if (raw.preset !== undefined && raw.preset !== approved?.preset?.name) throw new Error("Configured presets are unsupported for new runner operations; renew approval after removing the preset");
+  if (approved && (raw.preset !== approved.preset?.name || raw.schemaName !== undefined && raw.schemaName !== approved.schema || instructionDigest(decoded) !== instructionDigest(approved[kind === "create" ? "apply" : kind]))) throw new Error("OpenSpec instructions changed since approval; renew approval");
   if (decoded.before.length || decoded.completed.length) throw new Error("Lifecycle actions are unsupported for new runner operations; resolve through upstream OpenSpec and renew approval");
+  if (kind === "apply" && raw.taskTrackingConfigured === false) throw Object.assign(new Error("Unsupported task source; use a schema with apply.tracks: tasks.md and numbered checkboxes"), { code: "unsupported-task-source" });
   if (kind === "apply" && !["ready", "all_done"].includes(raw.state)) throw new Error(`OpenSpec is not ready: ${raw.instruction ?? raw.state}`);
   return raw;
 }
-export function readOperation(cwd: string, kind: "apply" | "archive" | "create", change?: string, execute?: OpenSpecExecutor): OperationInstructions {
-  return decodeInstructions(readInstructionResponse(cwd, kind, change, execute));
+export function readOperation(cwd: string, kind: "apply" | "archive" | "create", change?: string, execute?: OpenSpecExecutor, approved?: InstructionSnapshot): OperationInstructions {
+  return decodeInstructions(readInstructionResponse(cwd, kind, change, execute, approved));
 }

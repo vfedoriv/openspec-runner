@@ -1,3 +1,6 @@
+import { decodeInstructionSnapshot, scopedInstructionPrompt, type InstructionSnapshot } from "./openspec-snapshot.js";
+import { resolveInstructionSnapshot, instructionInputsIdentity } from "./openspec-presets.js";
+import { readMachineMap } from "./repository-map.js";
 import { copilotDeploymentCapabilities } from "./harnesses/copilot.js";
 import { validateResolvedSettings } from "./harnesses/types.js";
 import { assertSettingsPolicy, assertObservedModelPolicy, createPolicyPreflight } from "./model-policy-enforcement.js";
@@ -68,6 +71,8 @@ export interface Report {
   verification: string[];
 }
 export interface TaskAttempt extends Workspace {
+  instructionDigest?: string;
+  instructionObservation?: string;
   modelPolicy: ModelPolicySnapshot | null;
   modelPolicyViolation?: ObservedModelPolicyViolation;
   taskType?: string;
@@ -113,6 +118,8 @@ interface Transaction {
   marker: string;
 }
 export interface State {
+  instructions?: InstructionSnapshot;
+  presetMapPath?: string;
   version: 1 | 2;
   change: string;
   fingerprint: string;
@@ -198,11 +205,13 @@ export function decodeState(raw: unknown): State {
     );
   if (typeof raw.change !== "string" || !Array.isArray(raw.attempts))
     throw new Error("Invalid runner state: change and attempts are required");
+  if (raw.instructions !== undefined) decodeInstructionSnapshot(raw.instructions);
   const attempts = raw.attempts.map((attempt: any) => {
     if (!record(attempt) || typeof attempt.id !== "string" || typeof attempt.task !== "string")
       throw new Error("Invalid runner state attempt identity");
     if (attempt.agent !== undefined && attempt.harness !== undefined && attempt.agent !== attempt.harness)
       throw new Error(`Attempt has conflicting harness identities: ${attempt.id}`);
+    if (attempt.instructionDigest !== undefined && !/^[a-f0-9]{64}$/.test(attempt.instructionDigest)) throw new Error("Invalid attempt instruction digest");
     if (!Object.hasOwn(attempt, "modelPolicy")) throw new Error("Unsupported attempt snapshot; regenerate and obtain fresh approval");
     if (attempt.modelPolicy !== null) decodeModelPolicySnapshot(attempt.modelPolicy);
     if (attempt.taskType !== undefined && (typeof attempt.taskType !== "string" || !attempt.taskType.trim())) throw new Error("Invalid attempt taskType");
@@ -262,7 +271,9 @@ export function launchIdentity(preview: ReturnType<Runner["preview"]>, defaults:
 export class Runner {
   repo: ReturnType<typeof repository>;
   readonly execution?: ExecutionContext;
-  constructor(cwd = process.cwd(), private readonly expectedState?: string, execution?: ExecutionContext) {
+  private lockDepth = 0;
+  private instructionChecks = new Map<string, { identity: string; instructions?: InstructionSnapshot }>();
+  constructor(cwd = process.cwd(), private readonly expectedState?: string, execution?: ExecutionContext, readonly presetMapPath?: string) {
     this.repo = repository(cwd);
     if (execution?.store) {
       if (execution.planningSource.kind !== "store" || !samePath(this.repo.common, execution.implementation.common))
@@ -279,6 +290,39 @@ export class Runner {
     if (change !== this.execution.planningSource.change || executionDraft !== undefined)
       throw new Error("Store assignment planning inputs are immutable");
     return loadSourcePlan(this.execution.planningSource);
+  }
+  resolveInstructions(change: string, checkout = this.repo.root): InstructionSnapshot | undefined {
+    const feature = readFeature(this.repo.stateDir, change);
+    if (this.execution || feature?.delegated) return feature?.approval?.instructions;
+    const mapPath = this.presetMapPath ?? feature?.presetMapPath ?? this.read(change)?.presetMapPath;
+    const repositories = mapPath ? readMachineMap(mapPath) : undefined;
+    const key = JSON.stringify([checkout, change]);
+    const identity = instructionInputsIdentity(checkout, change, repositories);
+    if (this.lockDepth) {
+      const checked = this.instructionChecks.get(key);
+      if (!checked || checked.identity !== identity) throw new Error("Instruction inputs changed before publication; preview again");
+      return checked.instructions;
+    }
+    const instructions = resolveInstructionSnapshot(checkout, change, undefined, repositories);
+    if (identity !== instructionInputsIdentity(checkout, change, repositories)) throw new Error("Instruction inputs changed during resolution; preview again");
+    this.instructionChecks.set(key, { identity, instructions });
+    return instructions;
+  }
+  checkInstructions(change: string, approved?: InstructionSnapshot, checkout = this.repo.root) {
+    const current = this.resolveInstructions(change, checkout);
+    if (current?.digest !== approved?.digest) throw new Error("Effective instructions changed; reconcile and renew approval before execution");
+    return current;
+  }
+  instructionObservation(change: string, checkout: string) {
+    const feature = readFeature(this.repo.stateDir, change), state = this.read(change);
+    if (this.execution || feature?.delegated) return undefined;
+    const mapPath = this.presetMapPath ?? feature?.presetMapPath ?? state?.presetMapPath;
+    return instructionInputsIdentity(checkout, change, mapPath ? readMachineMap(mapPath) : undefined);
+  }
+  verifyCapturedInstructions(change: string, attempt: Pick<TaskAttempt, "instructionDigest" | "instructionObservation" | "path">) {
+    const state = this.requireState(change);
+    if (state.instructions?.digest !== attempt.instructionDigest) throw new Error("Attempt instruction digest differs from current approval");
+    if (attempt.instructionObservation && this.instructionObservation(change, attempt.path) !== attempt.instructionObservation) throw new Error("Local instruction sources changed; renew approval before resuming");
   }
   private assertPlanCommitted(plan: Plan, ref = "HEAD") {
     if (!this.execution) assertCommitted(this.repo.root, plan, ref);
@@ -364,8 +408,12 @@ export class Runner {
     const normalized = decodeState({ ...s, version: s.version });
     atomic(path, { ...normalized, version: 2 });
   }
+  get inMutation() { return this.lockDepth > 0; }
   lock<T>(fn: () => T) {
-    return locked(this.repo.stateDir, fn);
+    return locked(this.repo.stateDir, () => {
+      this.lockDepth++;
+      try { return fn(); } finally { this.lockDepth--; }
+    });
   }
   private updateAttempt(
     change: string,
@@ -564,7 +612,9 @@ export class Runner {
       git(this.repo.root, "rev-parse", "--verify", `${base}^{commit}`);
     this.assertPlanCommitted(p);
     if (!s) this.assertPlanCommitted(p, head);
-    if (!this.execution) readiness(this.repo.root, change);
+    const instructions = this.resolveInstructions(change);
+    if (feature?.approval && instructions?.digest !== feature.approval.instructions?.digest || s && instructions?.digest !== s.instructions?.digest) throw new Error("Effective instructions changed; reconcile and renew approval");
+    if (!this.execution && !instructions) readiness(this.repo.root, change);
     const running = this.runningAttempts();
     const featureJobs = activeFeatureJobs(this.repo.stateDir);
     if (featureJobs.length) throw new Error("Exclusive feature review/repair job must finish before launching tasks");
@@ -622,6 +672,7 @@ export class Runner {
       );
     return {
       change,
+      ...(instructions ? { instructionDigest: instructions.digest } : {}),
       agent: selectedAgent,
       harness: selectedAgent,
       base: head,
@@ -671,6 +722,8 @@ export class Runner {
           version: 2,
           change,
           fingerprint: p.fingerprint,
+          ...(this.resolveInstructions(change) ? { instructions: this.resolveInstructions(change) } : {}),
+          ...(this.presetMapPath ? { presetMapPath: resolve(this.presetMapPath) } : {}),
           integration: {
             branch,
             path: this.worktreePath(change, `${change}-${token}-integration`),
@@ -695,6 +748,7 @@ export class Runner {
           branch = `openspec-runner/${change}/${item.task}/${id}`;
         return {
           id,
+          ...(state.instructions ? { instructionDigest: state.instructions.digest } : {}),
           modelPolicy: structuredClone(approval ? approval.modelPolicy : p.modelPolicy),
           ...(p.assignments[item.task].taskType !== undefined ? { taskType: p.assignments[item.task].taskType } : {}),
           task: item.task,
@@ -755,8 +809,9 @@ export class Runner {
           attempt,
           prepared.preview.worktrees,
         );
+        this.checkInstructions(change, this.requireState(change).instructions, workspace.path);
         attempt = this.updateAttempt(change, attempt.id, (current) =>
-          Object.assign(current, workspace, { gitDir: git(workspace.path, "rev-parse", "--absolute-git-dir") }),
+          Object.assign(current, workspace, { ...(current.instructionDigest ? { instructionObservation: this.instructionObservation(change, workspace.path) } : {}), gitDir: git(workspace.path, "rev-parse", "--absolute-git-dir") }),
         );
         for (const command of readFeature(this.repo.stateDir, change)?.approval?.setup ?? prepared.plan.config.setup)
           run(command[0], command.slice(1), attempt.path);
@@ -819,6 +874,7 @@ export class Runner {
     });
   }
   recover(change: string, task: string) {
+    this.checkInstructions(change, this.requireState(change).instructions);
     this.assertExecutionAuthority(change);
     const prepared = this.lock(() => {
       this.assertActionIdentity(change);
@@ -845,8 +901,9 @@ export class Runner {
       attempt,
       readFeature(this.repo.stateDir, change)?.delegated?.resources.worktrees ?? prepared.plan.config.worktrees,
     );
+    this.checkInstructions(change, this.requireState(change).instructions, workspace.path);
     attempt = this.updateAttempt(change, attempt.id, (current) =>
-      Object.assign(current, workspace, { gitDir: git(workspace.path, "rev-parse", "--absolute-git-dir") }),
+      Object.assign(current, workspace, { ...(current.instructionDigest ? { instructionObservation: this.instructionObservation(change, workspace.path) } : {}), gitDir: git(workspace.path, "rev-parse", "--absolute-git-dir") }),
     );
     if (!attempt.setupDone) {
       // Explicit recovery may rerun setup; setup commands should be idempotent.
@@ -910,7 +967,7 @@ export class Runner {
         reportPath,
         ...this.storeArgs(),
       ], a.agent ?? "codex");
-    return `${skillInvocation} Implement ONLY task ${a.task}: ${a.description}\nChange: ${change}\nAttempt: ${a.id}\nHarness: ${a.agent ?? "codex"}\nFirst run: ${begin}\nRead the change artifacts. Do not modify planning artifacts, checkboxes, execution.yaml, or runner.yaml. Verify and commit task changes. Then run ${reportCommand}. The report JSON must contain attempt, task, session (${identity}), outcome (completed/failed/blocked), commit (full HEAD SHA for completed), summary, and verification (nonempty evidence strings). Write the report input exactly at ${reportPath}, outside the task worktree and inside the runner-owned runtime directory. The reserved session is intent only; the runner must observe matching session evidence before a completed ${a.agent ?? "Codex"} result can be integrated. Stop after reporting.` + pinnedPrompt(this.repo.stateDir, change);
+    return `${skillInvocation} Implement ONLY task ${a.task}: ${a.description}\nChange: ${change}\nAttempt: ${a.id}\nHarness: ${a.agent ?? "codex"}\nFirst run: ${begin}\nRead the change artifacts. Do not modify planning artifacts, checkboxes, execution.yaml, or runner.yaml. Verify and commit task changes. Then run ${reportCommand}. The report JSON must contain attempt, task, session (${identity}), outcome (completed/failed/blocked), commit (full HEAD SHA for completed), summary, and verification (nonempty evidence strings). Write the report input exactly at ${reportPath}, outside the task worktree and inside the runner-owned runtime directory. The reserved session is intent only; the runner must observe matching session evidence before a completed ${a.agent ?? "Codex"} result can be integrated. Stop after reporting.` + pinnedPrompt(this.repo.stateDir, change) + scopedInstructionPrompt(this.read(change)?.instructions, a.instructionDigest);
   }
   command(change: string, a: TaskAttempt) {
     assertSettingsPolicy({ settings: { ...a.settings, harness: a.agent ?? a.settings.harness ?? "codex" }, modelPolicy: a.modelPolicy,
@@ -946,6 +1003,8 @@ export class Runner {
       "worker", change, a.task, "--attempt", a.id, ...this.storeArgs()]);
   }
   async worker(change: string, task: string, id: string) {
+    const captured = this.requireState(change).attempts.find(attempt => attempt.id === id);
+    if (captured) this.verifyCapturedInstructions(change, captured);
     this.assertExecutionAuthority(change);
     const prepared = this.lock(() => {
       if (readFeature(this.repo.stateDir, change))
@@ -1221,6 +1280,7 @@ export class Runner {
     const a = this.latest(s, task);
     if (!a || a.phase !== "completed" || !a.report)
       throw new Error(`Task ${task} needs a completed report`);
+    if (a.instructionDigest !== s.instructions?.digest) throw new Error("Task instruction approval is stale; reconcile and retry");
     const problem = completionProblem(a);
     if (problem) throw new Error(`Task ${task}: ${problem}`);
     if (managed && (!a.worker?.exitedAt || a.worker.exitCode !== 0))
@@ -1239,10 +1299,16 @@ export class Runner {
   }
   private integrateCore(change: string, ids: string[], mode?: "continue" | "abort") {
     if (mode !== "abort") this.assertExecutionAuthority(change);
+    const observed = this.requireState(change);
+    if (!observed.transaction && mode !== "abort") {
+      this.checkInstructions(change, observed.instructions);
+      this.checkInstructions(change, observed.instructions, observed.integration.path);
+    }
     const result = this.lock(() => {
       this.assertActionIdentity(change);
       const s = this.requireState(change),
         path = s.integration.path;
+      if (!s.transaction && mode !== "abort") this.checkInstructions(change, s.instructions);
       if (mode !== "abort") for (const attempt of s.attempts) assertObservedModelPolicy(attempt);
       if (mode === "abort") {
         if (!s.transaction) throw new Error("No integration to abort");
@@ -1447,6 +1513,7 @@ export class Runner {
     });
   }
   reconcile(change: string) {
+    const instructions = this.resolveInstructions(change);
     if (this.execution) throw new Error("Store plan changes require renewed approval and a replacement assignment");
     return this.lock(() => {
       this.assertActionIdentity(change);
@@ -1462,7 +1529,15 @@ export class Runner {
         git(s.integration.path, "rev-parse", "HEAD") !== s.head
       )
         throw new Error("Integration worktree must be clean at recorded HEAD");
-      if (p.fingerprint === s.fingerprint) return { unchanged: true };
+      this.resolveInstructions(change);
+      if (p.fingerprint === s.fingerprint) {
+        if (instructions?.digest === s.instructions?.digest) return { unchanged: true };
+        invalidateFeature(this.repo.stateDir, change, "Effective instructions changed; renew approval");
+        for (const a of s.attempts) if (a.phase !== "integrated") a.phase = "stale";
+        if (instructions) s.instructions = instructions; else delete s.instructions;
+        delete s.completion; this.save(s);
+        return { unchanged: false, instructionDigest: instructions?.digest, head: s.head };
+      }
       invalidateFeature(this.repo.stateDir, change, "Planning artifacts changed; approve the reconciled plan");
       if (
         s.baseline.some((id) => !p.assignments[id]) ||
@@ -1501,6 +1576,7 @@ export class Runner {
       );
       for (const a of s.attempts)
         if (a.phase !== "integrated") a.phase = "stale";
+      if (instructions) s.instructions = instructions; else delete s.instructions;
       s.fingerprint = p.fingerprint;
       s.planTasks = p.tasks.map(t => t.id);
       delete s.completion;

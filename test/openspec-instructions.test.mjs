@@ -73,3 +73,7 @@ test("readiness rejects presets before even invoking upstream status", async t =
   assert.equal(result.status, 1); assert.match(result.stderr, /preset.*unsupported/i);
   assert.equal(existsSync(log) ? readFileSync(log, "utf8") : "", "");
 });
+
+test("custom schema cannot disable task tracking while reporting ready", () => {
+  assert.throws(() => applyInstructions(process.cwd(), "demo", () => JSON.stringify({ state: "ready", taskTrackingConfigured: false })), error => error.code === "unsupported-task-source");
+});
