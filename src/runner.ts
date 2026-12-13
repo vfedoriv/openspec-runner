@@ -1,3 +1,4 @@
+import { readPlanDiff } from "./plan-diff-cli.js";
 import { saveInventory } from "./plan-diff.js";
 import { decodeInstructionSnapshot, scopedInstructionPrompt, assertExecutableInstructions, type InstructionSnapshot } from "./openspec-snapshot.js";
 import { resolveInstructionSnapshot, instructionInputsIdentity } from "./openspec-presets.js";
@@ -477,6 +478,12 @@ export class Runner {
         next: `openspec-runner feature status ${change} --json` };
     const p = this.plan(change),
       s = this.read(change);
+    const drift = !!s && s.fingerprint !== p.fingerprint;
+    const comparison = drift || this.execution || feature?.approval && feature.approval.fingerprint !== p.fingerprint
+      ? readPlanDiff({ cwd: this.repo.root, change, execution: this.execution, refresh: false }) : undefined;
+    const planDiff = comparison && (comparison.entries.length || comparison.errors || comparison.baseline === "unavailable")
+      ? { count: comparison.errors || comparison.baseline === "unavailable" ? null : comparison.entries.length,
+        argv: this.scopeCommand(["plan", "diff", change, "--json"]) } : undefined;
     const tasks = p.tasks.map((t) => ({
       ...t,
       ...(this.execution && s ? { completed: this.satisfied(s, t.id) } : {}),
@@ -498,7 +505,8 @@ export class Runner {
       agent: p.agent,
       harness: p.agent,
       batches: s?.batches,
-      drift: !!s && s.fingerprint !== p.fingerprint,
+      drift,
+      planDiff,
       integration: s?.integration,
       head: s?.head,
       transaction: s?.transaction,

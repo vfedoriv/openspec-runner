@@ -253,12 +253,14 @@ export class Feature {
     const failedTask = r?.attempts.find(a => ["failed", "blocked"].includes(a.phase) && this.runner.latest(r, a.task)?.id === a.id);
     if (failedTask) blocker ??= `Task ${failedTask.task}: ${failedTask.error ?? failedTask.report?.summary ?? failedTask.phase}; inspect before retrying`;
     let tasks: ReturnType<Runner["status"]>["tasks"];
+    let planDiff: ReturnType<Runner["status"]>["planDiff"];
     let nextAction: ReturnType<Runner["status"]>["nextAction"];
     if (!s.archive) {
       try {
         const sameCheckout = !!this.runner.execution || s.planningRoot === this.repo.root;
         const status = (sameCheckout ? this.runner : new Runner(s.planningRoot)).status(change);
         tasks = status.tasks;
+        planDiff = status.planDiff;
         nextAction = sameCheckout ? status.nextAction : this.runner.status(change).nextAction;
       } catch { /* Planning may be incomplete in either checkout. */ }
     }
@@ -294,7 +296,7 @@ export class Feature {
     if (s.delegated && s.phase === "awaiting-final-approval") next[s.phase] = "Export the reviewed component receipt to the coordinator";
     const implementationAction = s.phase === "implementing" ? nextAction
       : s.phase === "awaiting-plan-approval" && nextAction?.blocker ? { blocker: nextAction.blocker } : undefined;
-    return { ...s, blocker, tasks, nextAction: implementationAction, recovery: this.recovery(change),
+    return { ...s, blocker, tasks, ...(planDiff ? { planDiff } : {}), nextAction: implementationAction, recovery: this.recovery(change),
       next: s.jobs.some(featureActive) ? "Inspect the active job and its saved worker command" : next[s.phase], integration: r?.integration, head: r?.head,
       findings: s.jobs.filter(j => j.role === "review").at(-1)?.report?.findings ?? [], cleanup: r?.cleanupResults };
   }

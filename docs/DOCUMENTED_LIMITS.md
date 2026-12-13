@@ -10,6 +10,13 @@ Shared recovery notes reflect `a826c6b` plus the retirement and nested-archive
 changes recorded in [shared recovery verification](SHARED_RECOVERY_VERIFICATION.md).
 See the [maintenance priorities](maintenance-priorities.md) for recommended next work.
 
+## Planning drift — 2026-12-13
+
+[Plan diff](user-guide.md#explain-planning-drift) reports advisory impact.
+Passive reads cannot establish external freshness. A mismatched historical
+fingerprint or corrupt inventory leaves a visible evidence gap. Store comparisons
+use committed inputs and exclude uncommitted edits in the Store checkout.
+
 ## Nested planning preservation — 2026-12-12
 
 Worktree cleanup inspects the filesystem independently of Git status and current

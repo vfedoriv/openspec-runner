@@ -9,6 +9,12 @@ unknown or incomplete observation is BLOCKED and cannot satisfy acceptance.
 Reviewed deterministic driver focus passes28/28, including exact-identity cleanup,
 late-fork forced-deadline regression and unrelated sentinel survival.
 
+## Planning drift — 2026-12-13
+
+Linux, OpenSpec 2.4.0, Git/manual, fake provider discovery. PASS for passive
+local comparison, execution edits and explicit folder preset refresh.
+See the [comparison receipts](verification/2026-12-13-plan-diff.md).
+
 ## Native OpenSpec compatibility — 2026-12-12
 
 Windows 10.0.26300, Node v24.21.0, pnpm 11.7.0; exact local OpenSpec

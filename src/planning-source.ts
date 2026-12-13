@@ -256,11 +256,20 @@ export function pinStorePlan(options: PinOptions): StorePlanningSource {
 
 /** Observe pinned inputs and default project selections using Git only; no tool or scratch checkout. */
 export function readStorePlanRevision(options: { storeRoot: string; source: StorePlanningSource; revision: string }): StorePlanningSource {
+  return observeStoreRevision(options, true);
+}
+
+// Deleted optional artifacts are findings for diagnosis. Execution continues
+// to require every pinned path via readStorePlanRevision.
+export function currentStoreInventory(options: { storeRoot: string; source: StorePlanningSource; revision: string }) {
+  return storeInventory(observeStoreRevision(options, false));
+}
+function observeStoreRevision(options: { storeRoot: string; source: StorePlanningSource; revision: string }, requirePinned: boolean) {
   const { source, revision } = options;
   loadSourcePlan(source);
   const root = storeCheckout(options.storeRoot, source.repository).root;
   const pinned = repinContext({ root, revision, context: { version: 1, repository: source.repository,
-    revision: source.revision, files: source.files.filter(file => file.path !== `${source.openspecRoot}/model-policy.yaml`),
+    revision: source.revision, files: requirePinned ? source.files.filter(file => file.path !== `${source.openspecRoot}/model-policy.yaml`) : [],
     selections: source.selections, fingerprint: "" } });
   const candidate = { ...source, revision, files: pinned.files };
   return { ...candidate, fingerprint: parseStorePlan(candidate).fingerprint };

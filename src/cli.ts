@@ -1,3 +1,4 @@
+import { planDiffCommand } from "./plan-diff-cli.js";
 import { readMachineMap } from "./repository-map.js";
 import { inspectPreset, resolveInstructionSnapshot } from "./openspec-presets.js";
 import { parseArgs } from "node:util";
@@ -39,6 +40,7 @@ execution-settings <change> --file PATCH [--dry-run | --confirm TOKEN]
 model-policy [--store PATH [--component ID]] [--file PATCH (--dry-run | --confirm TOKEN) | --change CHANGE --check] --json
 recommend-models CHANGE [--store PATH [--component ID]] --json
 planning-supplement --agent ID [scope] [--file PATCH [--create] | --pointer PATH | --remove-pointer] [--dry-run | --confirm TOKEN] --json
+plan diff CHANGE [--refresh] [--json]   Explain planning drift. Refresh may use OpenSpec caches and credentials.
 presets inspect CHANGE [--store PATH --component ID] [--preset-map FILE] --json
 store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH --dry-run | --confirm TOKEN] --json
 doctor [--agent ID] [--json]   Check project configuration and local execution tools
@@ -191,6 +193,13 @@ function publicJson(value: unknown): string {
 export async function main(args = process.argv.slice(2)) {
   let jsonOutput = args.includes("--json");
   try {
+    if (args[0] === "plan") {
+      if (args.includes("--help")) { console.log(help); return; }
+      const diff = planDiffCommand(args.slice(1), process.cwd());
+      console.log(publicJson(diff));
+      if (diff.baseline === "unavailable" || diff.errors?.length) process.exitCode = 1;
+      return;
+    }
     if (["model-policy", "recommend-models", "planning-supplement", "planning-rules"].includes(args[0]) || args[0] === "models" && args.includes("--catalog")) {
       const command = args[0];
       let interrupted: number | undefined;

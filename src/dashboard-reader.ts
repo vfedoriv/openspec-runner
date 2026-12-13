@@ -1,3 +1,4 @@
+import { renderArgument } from "./platform-command.js";
 import { parse } from "yaml";
 import { readCurrentSummary } from "./summary-service.js";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -136,6 +137,13 @@ export function collectDashboard(options: DashboardOptions): DashboardSnapshot {
       globalReasons.forEach((reason, index) => attention(`gate:${index}`, reason));
       const tasks = plan?.tasks ?? (existsSync(resolve(directory, "tasks.md")) ? tasksFrom(readFileSync(resolve(directory, "tasks.md"), "utf8")) : (state?.planTasks ?? [...new Set([...(state?.completion?.tasks ?? []), ...(state?.baseline ?? []), ...(state?.attempts.map(a => a.task) ?? [])])]).map(id => ({ id, description: state?.attempts.find(a => a.task === id)?.description ?? id, completed: !!state && runner.satisfied(state, id), line: -1 })));
       const status = plan ? runner.status(change) : undefined;
+      if (status?.planDiff) {
+        const { count, argv } = status.planDiff;
+        const label = count === null ? "comparison unavailable" : `${count} difference${count === 1 ? "" : "s"}`;
+        const shell = process.platform === "win32" ? "powershell" : "posix";
+        const command = argv.map(arg => /^[\w.-]+$/.test(arg) ? arg : renderArgument(arg, shell)).join(" ");
+        attention("plan-diff", `Planning drift · ${label} · openspec-runner ${command}`);
+      }
       const summaries = tasks.map(task => {
         const attempts = state?.attempts.filter(a => a.task === task.id) ?? [], assignment = plan?.assignments[task.id];
         const reasons = [...globalReasons];

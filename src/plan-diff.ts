@@ -81,6 +81,10 @@ const kind = (a: unknown, b: unknown) => a === undefined ? "added" : b === undef
 export function comparePlans(before: PlanInventory, after: PlanInventory, satisfied: string[]): PlanDiff {
   const entries: DiffEntry[] = [], warnings: string[] = [];
   const ids = keys(before.tasks, after.tasks), affected = new Set<string>();
+  const paths = keys(before.files, after.files);
+  const taskPath = paths.find(path => /\/changes\/[^/]+\/tasks\.md$/.test(path)) ?? "tasks.md";
+  const executionPath = paths.find(path => /\/changes\/[^/]+\/execution\.yaml$/.test(path)) ?? "execution.yaml";
+  const explained = new Set<string>();
   const dependents = new Map<string, Set<string>>();
   for (const id of ids) {
     const a = before.tasks[id], b = after.tasks[id];
@@ -94,15 +98,23 @@ export function comparePlans(before: PlanInventory, after: PlanInventory, satisf
     if (JSON.stringify(a?.dependsOn) !== JSON.stringify(b?.dependsOn)) fields.push("dependsOn");
     if (!fields.length) continue;
     affected.add(id);
-    entries.push({ kind: kind(a, b), path: fields.includes("description") ? "tasks.md" : "execution.yaml", task: id, fields });
+    if (fields.includes("description")) {
+      entries.push({ kind: kind(a, b), path: taskPath, task: id, fields: ["description"] });
+      explained.add(taskPath);
+    }
+    const assignmentFields = fields.filter(field => field !== "description");
+    if (assignmentFields.length) {
+      entries.push({ kind: kind(a, b), path: executionPath, task: id, fields: assignmentFields });
+      explained.add(executionPath);
+    }
     if (!b && satisfied.includes(id)) warnings.push(`Removed satisfied task ${id} requires explicit reconciliation.`);
   }
   let global = before.instructionDigest !== after.instructionDigest;
   if (global) entries.push({ path: "instructions", kind: kind(before.instructionDigest, after.instructionDigest), fields: ["instructions"] });
-  for (const path of keys(before.files, after.files)) {
+  for (const path of paths) {
     const a = before.files[path], b = after.files[path];
-    if (a === b) continue;
-    const taskFile = /\/changes\/[^/]+\/(tasks\.md|execution\.yaml)$/.test(path);
+    if (a === b || explained.has(path)) continue;
+    const taskFile = path === taskPath || path === executionPath;
     if (!taskFile) global = true;
     entries.push({ path, kind: kind(a, b), fields: [taskFile ? path.endsWith("tasks.md") ? "tasks" : "assignments" : category(path)] });
   }

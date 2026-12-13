@@ -225,3 +225,11 @@ test("reader blocks valid reserved component import before feature state exists"
 });
 
 test("reader rejects prior runner state without rewriting it", t => { const {root,repo}=fixture(t);const path=join(repo.stateDir,"demo.json"),bytes=JSON.stringify(state(root,[],1));writeFileSync(path,bytes);const s=collect(root);assert.match(s.errors.find(e=>e.source==='local:demo').message,/regenerate.*approval/);assert.equal(readFileSync(path,'utf8'),bytes);});
+
+test("dashboard shows a passive planning difference count and details command", async t => {
+  const { root } = fixture(t);
+  await approval(root, t);
+  writeFileSync(join(root, "openspec/changes/demo/design.md"), "Updated");
+  const snapshot = reader.collectDashboard({ cwd: root });
+  assert.match(snapshot.attention.map(a => a.message).join(" "), /1 difference.*plan diff demo --json/);
+});
