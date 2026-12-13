@@ -1,3 +1,4 @@
+import { presetProject, presetLinks, readPresetYaml } from "./openspec-presets.js";
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { resolve, relative, dirname } from "node:path";
@@ -108,7 +109,11 @@ function documentAt(target: SettingsTarget): SettingsDocument {
     if (document.errors.length) throw new Error(document.errors.map(error => error.message).join("; "));
     visit(document, { Alias() { throw new Error("Settings YAML aliases are unsupported"); } });
     result.explicit = document.toJS();
-    result.effective = target.kind === "runner" ? configFrom(result.explicit) : target.kind === "openspec" ? validateOpenSpecSettings(result.explicit) : target.kind === "coordination" ? decodeManifest({ value: result.explicit }) : result.explicit;
+    result.effective = target.kind === "runner" ? configFrom(result.explicit) : target.kind === "openspec" ? validateOpenSpecSettings(result.explicit, (() => {
+      const project = presetProject(dirname(dirname(target.path))), link = presetLinks(project.config.presets)[0];
+      const schema = link?.path ? readPresetYaml(resolve(dirname(project.path), link.path, "presets", `${link.use[0]}.yaml`)).schema : undefined;
+      return schema ? { schemas: [schema, project.config.schema].filter(Boolean), reasons: [], verifiedPresetSchema: schema } : undefined;
+    })()) : target.kind === "coordination" ? decodeManifest({ value: result.explicit }) : result.explicit;
   } catch (error) { result.errors.push(message(error)); }
   return result;
 }

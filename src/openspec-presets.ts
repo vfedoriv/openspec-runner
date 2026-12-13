@@ -1,0 +1,198 @@
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { join, resolve, isAbsolute, dirname, relative, sep } from "node:path";
+import { parseDocument, visit } from "yaml";
+import { readOpenSpecJson } from "./openspec-instructions.js";
+import type { OpenSpecExecutor } from "./openspec-context.js";
+import { createInstructionSnapshot, instructionDigest, type InstructionSnapshot } from "./openspec-snapshot.js";
+import { decodeInstructions } from "./openspec-instructions.js";
+import { committedTreeEntries, committedBlob, safeContextPath } from "./openspec-context.js";
+import { git, assertRepositoryIdentity } from "./system.js";
+import { samePath } from "./platform-paths.js";
+
+export interface PresetLink { repo?: string; sha?: string; path?: string; use: string[] }
+export interface PresetSelection { schema: string; preset?: { name: string; collectionIndex: number }; taskPath: string }
+const identifier = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
+export function readPresetYaml(path: string): Record<string, any> {
+  if (!existsSync(path)) return {};
+  const stat = lstatSync(path);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) throw new Error("Preset configuration requires a regular file at most 1 MiB");
+  const document = parseDocument(readFileSync(path, "utf8"), { uniqueKeys: true });
+  if (document.errors.length) throw document.errors[0];
+  visit(document, { Alias() { throw new Error("Preset YAML aliases are unsupported"); } });
+  const value = document.toJS();
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Preset configuration requires a mapping");
+  return value;
+}
+export function presetProject(cwd: string, change?: string) {
+  const paths = ["config.yaml", "config.yml"].map(name => join(cwd, "openspec", name)).filter(existsSync);
+  if (paths.length > 1) throw new Error("Ambiguous OpenSpec configuration");
+  if (change && !identifier.test(change)) throw new Error("Invalid change ID");
+  const metadata = change ? [".openspec.yaml", ".openspec.yml"].map(name => join(cwd, "openspec", "changes", change, name)).filter(existsSync) : [];
+  if (metadata.length > 1) throw new Error("Ambiguous OpenSpec change metadata");
+  return { path: paths[0] ?? join(cwd, "openspec/config.yaml"), config: paths[0] ? readPresetYaml(paths[0]) : {}, metadata: metadata[0] ? readPresetYaml(metadata[0]) : {} };
+}
+export function presetLinks(value: unknown): PresetLink[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new Error("Presets must be a list of collections");
+  const seen = new Set<string>();
+  return value.map(link => {
+    if (!link || typeof link !== "object" || Array.isArray(link) || Object.keys(link).some(key => !["repo", "sha", "path", "use"].includes(key)) ||
+        (!!link.repo === !!link.path) || !Array.isArray(link.use) || !link.use.length) throw new Error("Invalid preset collection link");
+    if (link.repo !== undefined && (typeof link.repo !== "string" || !/^(https:\/\/|ssh:\/\/|git@)/.test(link.repo) || /[\x00-\x20?#]/.test(link.repo) || /https:\/\/[^/]*@/.test(link.repo) || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(link.sha))) throw new Error("Preset Git link requires a credential-free repository and full pinned sha");
+    if (link.path !== undefined && (typeof link.path !== "string" || !link.path.trim() || /^~|^[A-Za-z]:(?![\\/])/.test(link.path) || link.sha !== undefined)) throw new Error("Invalid preset folder link");
+    for (const name of link.use) {
+      if (typeof name !== "string" || !identifier.test(name)) throw new Error("Invalid preset name");
+      if (seen.has(name)) throw new Error(`Duplicate preset name: ${name}`);
+      seen.add(name);
+    }
+    return link as PresetLink;
+  });
+}
+export function inspectPreset(cwd: string, change: string, execute?: OpenSpecExecutor, repositories?: Readonly<Record<string, string>>): PresetSelection {
+  const project = presetProject(cwd, change), links = presetLinks(project.config.presets);
+  const raw = readOpenSpecJson(cwd, ["status", "--change", change, "--json"], execute);
+  if (!raw.root || typeof raw.root.path !== "string" || !isAbsolute(raw.root.path) || !samePath(raw.root.path, cwd) || raw.changeName !== undefined && raw.changeName !== change) throw new Error("OpenSpec status root/change differs from selected planning project");
+  const schema = raw.schemaName;
+  if (typeof schema !== "string" || !identifier.test(schema)) throw new Error("OpenSpec status schemaName is unavailable; upgrade OpenSpec");
+  const name = project.metadata.preset;
+  if (name !== undefined && (typeof name !== "string" || !identifier.test(name))) throw new Error("Invalid change preset selection");
+  const index = name === undefined ? -1 : links.findIndex(link => link.use.includes(name));
+  if (name !== undefined && index < 0) throw new Error("Selected change preset is not linked; link it again with openspec preset add");
+  if (raw.preset !== undefined && raw.preset !== name || name !== undefined && raw.preset !== name) throw new Error("OpenSpec preset selection differs from change metadata; upgrade OpenSpec and recheck");
+  const explicit = project.metadata.schema ?? (name === undefined ? project.config.schema : undefined);
+  if (explicit !== undefined && explicit !== schema) throw new Error("OpenSpec schema differs from explicit configuration");
+  if (name !== undefined && links[index].path) {
+    const file = join(resolve(dirname(project.path), links[index].path!), "presets", `${name}.yaml`);
+    if (!existsSync(file)) throw new Error("Selected preset source is missing; restore the collection or link pinned Git");
+    if (readPresetYaml(file).schema !== schema) throw new Error("Preset schema differs from status");
+  }
+  if (name !== undefined && links[index].repo) {
+    const verified = collectionReader(cwd, project.path, links[index], repositories);
+    if (parsePresetBytes(verified.file(`presets/${name}.yaml`)).schema !== schema) throw new Error("Verified preset schema differs from status");
+  }
+  const task = Array.isArray(raw.artifacts) ? raw.artifacts.find((artifact: any) => artifact.id === "tasks") : undefined;
+  if (!task || task.outputPath !== "tasks.md" || raw.apply?.tracks === false || raw.tracks === false) throw Object.assign(new Error("Unsupported task source; use a schema with tasks.md and numbered checkbox tracking"), { code: "unsupported-task-source" });
+  const taskPath = `openspec/changes/${change}/tasks.md`;
+  if (existsSync(join(cwd, taskPath))) {
+    const text = readFileSync(join(cwd, taskPath), "utf8");
+    if (/^\s*[-*]\s+\[[ xX]\]/m.test(text) && !/^\s*[-*]\s+\[[ xX]\]\s+\d+(?:\.\d+)+\s/m.test(text)) throw Object.assign(new Error("Unsupported task source; use numbered checkbox task IDs"), { code: "unsupported-task-source" });
+  }
+  return { schema, ...(name === undefined ? {} : { preset: { name, collectionIndex: index } }), taskPath };
+}
+
+/** Only explicit previews call upstream. Replay consumes the strict snapshot codec. */
+export function resolveInstructionSnapshot(cwd: string, change: string, execute?: OpenSpecExecutor, repositories?: Readonly<Record<string, string>>): InstructionSnapshot | undefined {
+  const project = presetProject(cwd, change);
+  if (project.config.presets === undefined && project.metadata.preset === undefined) return undefined;
+  const selected = inspectPreset(cwd, change, execute, repositories);
+  let preset: InstructionSnapshot["preset"], settings: Record<string, any> = {};
+  if (selected.preset) {
+    const link = presetLinks(project.config.presets)[selected.preset.collectionIndex];
+    const read = collectionReader(cwd, project.path, link, repositories);
+    settings = parsePresetBytes(read.file(`presets/${selected.preset.name}.yaml`));
+    if (settings.schema !== selected.schema) throw new Error("Verified preset schema differs from OpenSpec status");
+    const schemaPath = `schemas/${selected.schema}`;
+    let schemaFiles = read.tree(schemaPath);
+    let schema: Record<string, any>;
+    if (schemaFiles.length) schema = parsePresetBytes(schemaFiles.find(file => file.path === `${schemaPath}/schema.yaml`)?.bytes ?? Buffer.alloc(0));
+    else {
+      const found = readOpenSpecJson(cwd, ["schema", "which", selected.schema, "--json"], execute);
+      if (found.name !== selected.schema || found.source !== "package" || typeof found.path !== "string" || !isAbsolute(found.path)) throw new Error("Cannot verify preset schema content; commit the schema in its collection");
+      schemaFiles = folderTree(found.path).map(file => ({ ...file, path: `${schemaPath}/${file.path}` }));
+      schema = parsePresetBytes(schemaFiles.find(file => file.path === `${schemaPath}/schema.yaml`)?.bytes ?? Buffer.alloc(0));
+    }
+    if (schema.apply?.tracks !== "tasks.md") throw Object.assign(new Error("Unsupported task source; use schema apply.tracks: tasks.md"), { code: "unsupported-task-source" });
+    const files = [{ path: `presets/${selected.preset.name}.yaml`, bytes: read.file(`presets/${selected.preset.name}.yaml`) }, ...schemaFiles];
+    preset = { name: selected.preset.name, source: link.repo ? "git" : "folder", sourceId: link.repo ?? `collection:${selected.preset.collectionIndex}`,
+      ...(link.sha ? { sha: link.sha } : {}), contentDigest: instructionDigest(files.sort((a,b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0).map(file => [file.path, file.bytes.toString("base64")])) };
+  }
+  const context = [settings.context, project.config.context].filter((item): item is string => typeof item === "string" && !!item.trim()).map(item => item.trim());
+  const rules: Record<string, string[]> = Object.create(null);
+  for (const source of [settings.rules, project.config.rules]) for (const [key, list] of Object.entries(source ?? {})) {
+    if (!Array.isArray(list) || list.some(item => typeof item !== "string") || ["__proto__", "constructor", "prototype"].includes(key)) throw new Error("Invalid effective artifact rules");
+    rules[key] = [...(rules[key] ?? []), ...list];
+  }
+  const operation = (kind: "apply" | "archive") => {
+    const raw = readOpenSpecJson(cwd, ["instructions", kind, "--change", change, "--json"], execute);
+    if (!raw.root || !samePath(raw.root.path, cwd) || raw.preset !== selected.preset?.name || raw.schemaName !== undefined && raw.schemaName !== selected.schema || raw.changeName !== undefined && raw.changeName !== change) throw new Error("Instruction selection differs from verified preset");
+    const result = decodeInstructions(raw);
+    const guidance = [settings.operations, project.config.operations].flatMap(ops => ops?.[kind]?.guidance ?? []);
+    if (JSON.stringify(result.guidance) !== JSON.stringify(guidance) || (raw.context ?? "") !== context.join("\n\n")) throw new Error("Upstream instructions differ from verified source; recheck the preset map and collection");
+    if (kind === "apply" && raw.taskTrackingConfigured === false) throw Object.assign(new Error("Task tracking disabled; use tasks.md"), { code: "unsupported-task-source" });
+    if (result.before.length || result.completed.length) throw new Error("Lifecycle actions are unsupported for execution until the lifecycle workflow rollout");
+    return result;
+  };
+  return createInstructionSnapshot({ version: 1, schema: selected.schema, ...(preset ? { preset } : {}), context, rules, apply: operation("apply"), archive: operation("archive") });
+}
+function parsePresetBytes(bytes: Buffer): Record<string, any> {
+  const doc = parseDocument(new TextDecoder("utf-8", { fatal: true }).decode(bytes), { uniqueKeys: true });
+  if (doc.errors.length) throw doc.errors[0];
+  visit(doc, { Alias() { throw new Error("Preset YAML aliases are unsupported"); } });
+  const value = doc.toJS();
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Preset/schema requires a mapping");
+  return value;
+}
+function folderTree(root: string): { path: string; bytes: Buffer }[] {
+  let total = 0;
+  const files: { path: string; bytes: Buffer }[] = [];
+  const walk = (directory: string, prefix: string) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (entry.name === ".git") continue;
+      const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+      safeContextPath(path);
+      const absolute = join(directory, entry.name), stat = lstatSync(absolute);
+      if (stat.isSymbolicLink()) throw new Error("Preset collection cannot contain symlinks");
+      if (stat.isDirectory()) walk(absolute, path);
+      else if (stat.isFile() && stat.size <= 1024 * 1024 && (total += stat.size) <= 16 * 1024 * 1024 && files.length < 2048) files.push({ path, bytes: readFileSync(absolute) });
+      else throw new Error("Preset collection requires bounded regular files");
+    }
+  };
+  // Check ancestors too: a symlinked collection must not redirect trusted reads.
+  for (let path = resolve(root); ; path = dirname(path)) {
+    if (lstatSync(path).isSymbolicLink()) throw new Error("Preset collection path contains a symlink");
+    if (dirname(path) === path) break;
+  }
+  walk(root, ""); return files;
+}
+function collectionReader(cwd: string, config: string, link: PresetLink, repositories?: Readonly<Record<string,string>>) {
+  if (link.repo) {
+    const root = repositories?.[link.repo];
+    if (!root) throw new Error("Preset Git source is unverified; provide --preset-map FILE mapping its repository identity to a local clone with the pinned commit");
+    assertRepositoryIdentity({ root, repository: link.repo });
+    if (git(root, "rev-parse", `${link.sha}^{commit}`) !== link.sha) throw new Error("Preset source pinned commit is missing; fetch it explicitly before rechecking");
+    const entries = committedTreeEntries(root, link.sha!);
+    const read = (path: string) => {
+      const entry = entries.find(entry => entry.path === path);
+      if (!entry || entry.type !== "blob" || !["100644", "100755"].includes(entry.mode)) throw new Error("Verified preset source file is missing or not regular");
+      const bytes = committedBlob({ root, object: entry.object });
+      if (bytes.length > 1024 * 1024) throw new Error("Preset file exceeds 1 MiB"); return bytes;
+    };
+    return { file: read, tree: (path: string) => entries.filter(entry => entry.path.startsWith(`${path}/`)).map(entry => ({ path: entry.path, bytes: read(entry.path) })) };
+  }
+  const root = resolve(dirname(config), link.path!);
+  const files = folderTree(root);
+  return { file: (path: string) => { const file = files.find(file => file.path === path); if (!file) throw new Error("Preset source file is missing"); return file.bytes; }, tree: (path: string) => files.filter(file => file.path.startsWith(`${path}/`)) };
+}
+
+/** Git-only/local observation for publication guards; never invokes OpenSpec or providers. */
+export function instructionInputsIdentity(cwd: string, change: string, repositories?: Readonly<Record<string,string>>): string {
+  const project = presetProject(cwd, change), links = presetLinks(project.config.presets);
+  const name = project.metadata.preset;
+  const index = name === undefined ? -1 : links.findIndex(link => link.use.includes(name));
+  if (name !== undefined && index < 0) throw new Error("Selected preset is no longer linked; renew approval");
+  const reader = index < 0 ? undefined : collectionReader(cwd, project.path, links[index], repositories);
+  const selected = reader ? reader.file(`presets/${name}.yaml`) : undefined;
+  const schema = selected ? parsePresetBytes(selected).schema : undefined;
+  return instructionDigest([project.config, project.metadata, selected?.toString("base64") ?? null,
+    reader ? reader.tree(`schemas/${schema}`).map(file => [file.path, file.bytes.toString("base64")]).sort() : []]);
+}
+export function portablePresetPaths(cwd: string): string[] {
+  const project = presetProject(cwd);
+  return presetLinks(project.config.presets).flatMap(link => {
+    if (!link.path) return [];
+    const root = resolve(dirname(project.path), link.path), path = relative(cwd, root).split(sep).join("/");
+    if (!path || path === ".." || path.startsWith("../") || isAbsolute(path)) throw new Error("Portable preset folder must be contained in the selected project; commit a contained collection or link pinned Git");
+    safeContextPath(path); folderTree(root);
+    return [path];
+  });
+}

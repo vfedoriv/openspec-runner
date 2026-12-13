@@ -1,3 +1,5 @@
+import { readMachineMap } from "./repository-map.js";
+import { inspectPreset, resolveInstructionSnapshot } from "./openspec-presets.js";
 import { parseArgs } from "node:util";
 import { modelPolicyCommand, recommendModelsCommand, planningSupplementCommand, planningContextCommand } from "./model-policy-cli.js";
 import { createPolicyPreflight, evaluatePlanPolicy } from "./model-policy-enforcement.js";
@@ -37,6 +39,7 @@ execution-settings <change> --file PATCH [--dry-run | --confirm TOKEN]
 model-policy [--store PATH [--component ID]] [--file PATCH (--dry-run | --confirm TOKEN) | --change CHANGE --check] --json
 recommend-models CHANGE [--store PATH [--component ID]] --json
 planning-supplement --agent ID [scope] [--file PATCH [--create] | --pointer PATH | --remove-pointer] [--dry-run | --confirm TOKEN] --json
+presets inspect CHANGE [--store PATH --component ID] [--preset-map FILE] --json
 store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH --dry-run | --confirm TOKEN] --json
 doctor [--agent ID] [--json]   Check project configuration and local execution tools
 planning-rules --agent ID      Show versioned model/effort/context planning guidance (codex, claude, copilot)
@@ -196,6 +199,16 @@ export async function main(args = process.argv.slice(2)) {
       } finally { if (command === "models") { process.removeListener("SIGINT", sigint); process.removeListener("SIGTERM", sigterm); } }
       console.log(JSON.stringify(result, null, 2));
       if (command === "model-policy" && args.includes("--check") && (result as any).valid === false) process.exitCode = 1;
+      return;
+    }
+    if (args[0] === "presets") {
+      const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: { json: { type: "boolean" }, store: { type: "string" }, component: { type: "string" }, "preset-map": { type: "string" } } });
+      if (positionals.length !== 2 || positionals[0] !== "inspect" || values.component && !values.store) throw new Error("Use presets inspect CHANGE [--store PATH --component ID] [--preset-map FILE] --json");
+      const cwd = values.store ? storeProjectRoot(values.store, values.component) : repository().root;
+      const repositories = values["preset-map"] ? readMachineMap(values["preset-map"]) : undefined;
+      const selected = inspectPreset(cwd, positionals[1], undefined, repositories);
+      const instructions = resolveInstructionSnapshot(cwd, positionals[1], undefined, repositories);
+      console.log(JSON.stringify({ ...selected, ...(instructions ? { instructionDigest: instructions.digest, provenance: instructions.preset } : {}) }, null, 2));
       return;
     }
     if (args[0] === "store-connections") {

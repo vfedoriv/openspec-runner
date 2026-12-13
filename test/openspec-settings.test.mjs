@@ -213,3 +213,11 @@ test("settings refuse unsupported declarations while preserving their source", (
     assert.deepEqual(source, before);
   }
 });
+
+test("inherited schema edits require verified preset evidence and preserve comments without injecting schema", () => {
+  const source = Buffer.from("# inherited\npresets:\n  - path: ../collection\n    use: [backend]\nunknown: retained\n");
+  assert.throws(() => api.openSpecSettingsPatch(source, patch(["context"], "new"), caps), /verified|schema|unsupported/i);
+  const changed = api.openSpecSettingsPatch(source, patch(["context"], "new"), { ...caps, verifiedPresetSchema: "spec-driven" });
+  assert.equal(changed.effective.schema, undefined);
+  assert.match(changed.next, /# inherited/); assert.match(changed.next, /unknown: retained/);
+});
