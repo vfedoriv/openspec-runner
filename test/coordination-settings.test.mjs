@@ -1,3 +1,5 @@
+import { Coordination } from "../dist/coordination.js";
+import { installDiscoveryProviders } from "./helpers/provider-discovery.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { coordinationSettingsPatch } from "../dist/coordination-settings.js";
@@ -34,7 +36,7 @@ import { discoverStoreSettings, readStoreSettings } from "../dist/store-settings
 function coordinated(t) {
   const f = storePlanningFixture(t);
   f.write("openspec/changes/shared/tasks.md", "- [ ] 1.1 Shared delivery\n");
-  f.write("openspec/runner.yaml", "version: 1\n");
+  f.write("openspec/runner.yaml", "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\n");
   f.write("runner/features/product/manifest.yaml", JSON.stringify({ ...manifest(), featureId: "product" }));
   git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Feature manifest");
   const execute = childProcess.execFileSync;
@@ -96,17 +98,21 @@ test("coordination service refuses preexisting structural draft changes and immu
 import { CoordinationStore, stableDigest } from "../dist/coordination-state.js";
 import { pinStorePlan } from "../dist/planning-source.js";
 import { pinContext } from "../dist/openspec-context.js";
-function addApproval(f) {
-  const head = git(f.storeRoot, "rev-parse", "HEAD"), store = new CoordinationStore({ root: f.storeRoot, featureId: "product" });
-  const contract = pinContext({ context: { implementationRoot: f.storeRoot, planningRoot: f.storeRoot, changeRoot: join(f.storeRoot, "openspec/changes/shared"), change: "shared", source: "store", storeId: "team", artifactPaths: [], references: [] }, repository: "contracts", revision: head });
-  const components = Object.fromEntries(Object.entries(manifest().components).map(([id, c]) => { const planningSource = pinStorePlan({ ...f.input(id), revision: head }); return [id, { repository: c.repository, change: c.change, base: head, planFingerprint: planningSource.fingerprint, planningSource, settings: c.settings }]; }));
-  const payload = { manifestFingerprint: stableDigest({ value: { ...manifest(), featureId: "product" } }), contract, components, verification: [] };
-  const approval = { version: 2, id: "approval", featureId: "product", operationId: "approve", createdAt: "2026-11-28T12:00:00Z", kind: "approval", ...payload, consent: { token: stableDigest({ value: payload }), approvedBy: "user" } };
-  store.writeRecord({ record: approval, expectedHead: head });
-  return { store, approval };
+async function addApproval(f, t) {
+  installDiscoveryProviders(t, f.dir);
+  git(f.code, "config", "openspec-runner.repository", "api");
+  const web = join(f.dir, "web"); mkdirSync(web);
+  git(web, "init", "-b", "main"); git(web, "config", "user.name", "Test"); git(web, "config", "user.email", "test@example.test");
+  git(web, "config", "openspec-runner.repository", "web"); git(web, "commit", "--allow-empty", "-m", "Web base");
+  const c = new Coordination({ root: f.storeRoot, featureId: "product", repositories: { contracts: f.storeRoot, api: f.code, web }, execute: f.input().execute });
+  const contract = { repository: "contracts", context: { implementationRoot: f.code, planningRoot: f.storeRoot, changeRoot: join(f.storeRoot, "openspec/changes/shared"), change: "shared", source: "store", storeId: "team", artifactPaths: [], references: [] } };
+  const preview = c.approvalPreview({ contract });
+  await c.approve({ contract, id: "approval", operationId: "approve", expectedHead: git(f.storeRoot, "rev-parse", "HEAD"), token: preview.token, approvedBy: "user" });
+  return { store: c.store, approval: c.snapshot().records.find(record => record.kind === "approval") };
 }
-test("coordination draft save replays existing approval and leaves immutable bytes unchanged", t => {
-  const f = coordinated(t), { store } = addApproval(f), path = join(f.storeRoot, "runner/features/product/approvals/approval.json"), before = readFileSync(path);
+
+test("coordination draft save replays existing approval and leaves immutable bytes unchanged", async t => {
+  const f = coordinated(t), { store } = await addApproval(f, t), path = join(f.storeRoot, "runner/features/product/approvals/approval.json"), before = readFileSync(path);
   const p = patch(["components", "api", "settings", "maxFixRounds"], 5), preview = editCoordinationSettings(f.selection, p);
   assert.equal(editCoordinationSettings(f.selection, p, preview.token).applied, true);
   assert.deepEqual(readFileSync(path), before); assert.equal(store.readSnapshot().records.length, 1);
@@ -114,8 +120,8 @@ test("coordination draft save replays existing approval and leaves immutable byt
   writeFileSync(path, Buffer.concat([before, Buffer.from("\n")]));
   assert.throws(() => editCoordinationSettings(f.selection, p), /Immutable coordination record/);
 });
-test("coordination settings block active authoritative assignments and uncertain operations", t => {
-  const f = coordinated(t), { store, approval } = addApproval(f);
+test("coordination settings block active authoritative assignments and uncertain operations", async t => {
+  const f = coordinated(t), { store, approval } = await addApproval(f, t);
   store.writeRecord({ expectedHead: git(f.storeRoot, "rev-parse", "HEAD"), record: { version: 2, kind: "assignment", id: "assignment-api", operationId: "assign", featureId: "product", createdAt: "2026-11-28T12:01:00Z", approvalId: approval.id, componentId: "api", owner: "alice", ...approval.components.api, contract: approval.contract, dependencies: [] } });
   const p = patch(["components", "api", "settings", "maxFixRounds"], 4), before = readFileSync(join(f.storeRoot, "runner/features/product/manifest.yaml")), preview = editCoordinationSettings(f.selection, p);
   assert.ok(preview.impacts.some(i => i.blockers.some(b => /Active assignment/.test(b))));
@@ -174,7 +180,7 @@ test("trusted separate approval check uses exact argv and discards results after
 });
 
 test("native imported pin blocks launch authority after committed defaults until renewed approval assignment and import", async t => {
-  const f = coordinated(t), { store, approval } = addApproval(f);
+  const f = coordinated(t), { store, approval } = await addApproval(f, t);
   const { resolveExecutionContext, assertStoreBindingAuthority } = await import("../dist/execution-context.js");
   const { componentBindingPath, expectedContextPaths } = await import("../dist/component-state.js");
   const { withStoreOwnership } = await import("../dist/store-ownership.js");

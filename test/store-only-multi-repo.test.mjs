@@ -18,11 +18,12 @@ const cli = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url))
 const trace = message => { if (process.env.OPENSPEC_TEST_TRACE) appendFileSync(process.env.OPENSPEC_TEST_TRACE, `${new Date().toISOString()} ${message}\n`); };
 if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
   test("four-repository Store CLI lifecycle in a standard Windows session", () => {
-    // Three protected code repositories took ~548s with lower contention; the
-    // concurrent suite exhausted 590s. Keep bounded native scheduling headroom.
+    // Under concurrent native load the real ledger reached completion/archive
+    // and native cleanup by1335s after the old890s wrapper deadline. Allow225s
+    // of finite scheduling/restoration margin; the file watchdog adds60s.
     let output;
     try { output = execFileSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", fileURLToPath(new URL("./helpers/standard-windows-child.ps1", import.meta.url))], {
-      input: JSON.stringify({ node: process.execPath, args: ["--test", fileURLToPath(import.meta.url)] }), encoding: "utf8", windowsHide: true, timeout: 890000,
+      input: JSON.stringify({ node: process.execPath, args: ["--test", fileURLToPath(import.meta.url)] }), encoding: "utf8", windowsHide: true, timeout: 1560000,
     }); } catch (error) { throw new Error(error.stdout || error.stderr || error.message); }
     assert.match(output, /Store CLI delivers three/);
   });
@@ -112,22 +113,22 @@ cp.execFileSync(process.execPath,[entry,...(role?['feature','report','demo','--a
     for (const root of [f.storeRoot, ...Object.values(roots)]) visit(root); return result;
   };
   const preview = (action, extra = []) => { const before = tree(); const result = coordinator[previewMethods[action]](inputs(action, extra)); assert.deepEqual(tree(), before); return result; };
-  const mutate = (action, extra = [], id = action) => {
+  const mutate = async (action, extra = [], id = action) => {
     trace(`Start ${action} ${id}`);
     const p = preview(action, extra), input = { ...inputs(action, extra), id, operationId: id, expectedHead: head(), token: p.token };
     if (["approve", "complete", "archive-approve"].includes(action)) input.approvedBy = "user";
     if (action === "review") input.review = JSON.parse(readFileSync(extra[extra.indexOf("--file") + 1], "utf8"));
     const method = { review: "recordReview", merge: "recordMerge", "archive-approve": "approveArchive", "archive-prepare": "prepareArchive", "archive-deliver": "recordArchiveDelivery" }[action] ?? action;
-    const result = coordinator[method](input); trace(`Finished ${action} ${id}`); return result;
+    const result = await coordinator[method](input); trace(`Finished ${action} ${id}`); return result;
   };
   run(f.code, [...command("init"), "--file", manifestFile, "--expected-head", head(), "--operation", "init"]);
   const beforeApprovalPreview = tree();
   assert.equal(run(f.code, [...command("approve"), "--dry-run"]).token, preview("approve").token);
   assert.deepEqual(tree(), beforeApprovalPreview);
-  mutate("approve", ["--approved-by", "user"]);
+  await mutate("approve", ["--approved-by", "user"]);
   const imported = {};
   const assign = async id => {
-    const assignment = mutate("assign", ["--component", id, "--owner", "owner"], `assign-${id}`);
+    const assignment = await mutate("assign", ["--component", id, "--owner", "owner"], `assign-${id}`);
     const selection = { storeRoot: f.storeRoot, featureId: "product", assignmentId: `assign-${id}`, owner: "owner" };
     const component = new Component({ root: roots[id], repository: id });
     const inspected = await component.inspect(selection); await component.import({ ...selection, token: inspected.token });
@@ -136,28 +137,28 @@ cp.execFileSync(process.execPath,[entry,...(role?['feature','report','demo','--a
   };
   await assign("api"); await assign("worker");
   assert.throws(() => preview("assign", ["--component", "web", "--owner", "owner"]), /./);
-  const implement = async id => { const feature = imported[id]; feature.runner.launch("demo", ["1.1"]); const attempt = feature.runner.read("demo").attempts.at(-1); assert.equal((await feature.runner.worker("demo", "1.1", attempt.id)).exitCode, 0); feature.runner.integrate("demo", ["1.1"]); };
+  const implement = async id => { const feature = imported[id]; (await feature.runner.launch("demo", ["1.1"])); const attempt = feature.runner.read("demo").attempts.at(-1); assert.equal((await feature.runner.worker("demo", "1.1", attempt.id)).exitCode, 0); feature.runner.integrate("demo", ["1.1"]); };
   await Promise.all([implement("api"), implement("worker")]);
   const submit = async id => {
-    const feature = imported[id], review = feature.launch("demo", "review"); assert.equal((await feature.worker("demo", review.id)).exitCode, 0);
+    const feature = imported[id], review = (await feature.launch("demo", "review")); assert.equal((await feature.worker("demo", review.id)).exitCode, 0);
     const base = ["component", "export", "product", "--store", f.storeRoot, "--repository", id, "--component", id, "--change", "demo", "--outcome", "completed"];
     const p = run(roots[id], [...base, "--dry-run"]), file = join(f.dir, `${id}-receipt.json`);
     const receipt = run(roots[id], [...base, "--id", `receipt-${id}`, "--operation", `receipt-${id}`, "--expected-head", head(), "--confirm", p.token, "--output", file]);
     coordinator.importSubmission({ bytes: readFileSync(file), expectedHead: head() });
     assert.doesNotMatch(git(f.storeRoot, "show", `HEAD:components/${id}/openspec/changes/demo/tasks.md`), /\[x\]/);
-    mutate("accept", ["--submission", receipt.record.id], `accept-${id}`);
+    await mutate("accept", ["--submission", receipt.record.id], `accept-${id}`);
     assert.match(git(f.storeRoot, "show", `HEAD:components/${id}/openspec/changes/demo/tasks.md`), /\[x\]/);
   };
   writeFileSync(control, '{"api":true}');
-  const review = imported.api.launch("demo", "review"); await imported.api.worker("demo", review.id);
-  const repair = imported.api.launch("demo", "repair"); await imported.api.worker("demo", repair.id); imported.api.integrate("demo", repair.id);
+  const review = (await imported.api.launch("demo", "review")); await imported.api.worker("demo", review.id);
+  const repair = (await imported.api.launch("demo", "repair")); await imported.api.worker("demo", repair.id); imported.api.integrate("demo", repair.id);
   writeFileSync(control, '{}'); await submit("api"); await submit("worker");
   await assign("web"); await implement("web"); await submit("web");
-  const reviewTuple = stage => { const p = preview("review", ["--stage", stage]), file = join(f.dir, `${stage}.json`); writeFileSync(file, JSON.stringify({ tuple: p.tuple, token: p.token, reviewedBy: "user", summary: "Reviewed exact tuple", findings: [] })); mutate("review", ["--stage", stage, "--file", file], stage); };
-  reviewTuple("combined");
+  const reviewTuple = async stage => { const p = preview("review", ["--stage", stage]), file = join(f.dir, `${stage}.json`); writeFileSync(file, JSON.stringify({ tuple: p.tuple, token: p.token, reviewedBy: "user", summary: "Reviewed exact tuple", findings: [] })); await mutate("review", ["--stage", stage, "--file", file], stage); };
+  await reviewTuple("combined");
   const delivered = {};
-  for (const id of Object.keys(roots)) { delivered[id] = imported[id].runner.read("demo").head; git(roots[id], "merge", "--ff-only", delivered[id]); mutate("merge", ["--component", id, "--delivery-commit", delivered[id], "--merge-style", "merge", "--pr-url", `https://example.test/pr/${id}`, "--attested-by", "user"], `merged-${id}`); }
-  reviewTuple("final"); mutate("complete", ["--approved-by", "user"]);
+  for (const id of Object.keys(roots)) { delivered[id] = imported[id].runner.read("demo").head; git(roots[id], "merge", "--ff-only", delivered[id]); await mutate("merge", ["--component", id, "--delivery-commit", delivered[id], "--merge-style", "merge", "--pr-url", `https://example.test/pr/${id}`, "--attested-by", "user"], `merged-${id}`); }
+  await reviewTuple("final"); await mutate("complete", ["--approved-by", "user"]);
   const clone = join(f.dir, "cloned-store"); git(f.dir, "clone", "--quiet", f.storeRoot, clone); git(clone, "config", "openspec-runner.repository", "contracts");
   const cloneMap = { contracts: clone };
   for (const id of Object.keys(roots)) { const root = join(f.dir, `cloned-${id}`); git(f.dir, "clone", "--quiet", roots[id], root); git(root, "config", "openspec-runner.repository", id); cloneMap[id] = root; }
@@ -165,10 +166,10 @@ cp.execFileSync(process.execPath,[entry,...(role?['feature','report','demo','--a
   assert.equal(run(cloneMap.api, ["coordination", "status", "product", "--store", clone, "--map", map2]).phase, "completed");
   assert.ok(run(cloneMap.api, ["coordination", "summary", "product", "--store", clone, "--map", map2, "--refresh"]).available);
   const scope = join(f.dir, "scope.json"); writeFileSync(scope, JSON.stringify({ componentIds: ["api", "web", "worker"], includeStore: true, storeDeliveryBranch: "main" }));
-  mutate("archive-approve", ["--file", scope, "--approved-by", "user"]); mutate("archive-prepare", ["--file", scope], "archive");
+  await mutate("archive-approve", ["--file", scope, "--approved-by", "user"]); await mutate("archive-prepare", ["--file", scope], "archive");
   const receipt = run(f.code, [...command("archive-inspect"), "--operation", "archive"]);
   git(f.storeRoot, "merge", "--no-ff", receipt.targets._store.branch, "-m", "Deliver Store archive"); const archiveCommit = head();
-  for (const id of Object.keys(receipt.targets)) mutate("archive-deliver", ["--prepared", `archive-${id}`, "--delivery-commit", archiveCommit], `archived-${id}`);
+  for (const id of Object.keys(receipt.targets)) await mutate("archive-deliver", ["--prepared", `archive-${id}`, "--delivery-commit", archiveCommit], `archived-${id}`);
   assert.equal(run(f.code, command("status")).archive, "archived");
   for (const [id, root] of Object.entries(roots)) { assert.equal(git(root, "rev-parse", "HEAD"), delivered[id]); assert.equal(existsSync(join(root, "openspec")), false); assert.equal(existsSync(join(root, ".openspec-runner")), false); }
 });

@@ -6,11 +6,11 @@ import { coordinationFixture } from "./helpers/coordination-fixture.mjs";
 import { git } from "./helpers/feature-fixture.mjs";
 import { collectSharedSummary, collectComponentSummary } from "../dist/summary-shared.js";
 
-function completed(t) {
+async function completed(t) {
   const f = coordinationFixture(t, { unchecked: false });
   writeFileSync(join(f.storeRoot, "openspec/changes/shared/proposal.md"), "Give people shared delivery visibility");
   git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Describe shared intent");
-  f.approve(); f.assign();
+  (await f.approve()); f.assign();
   const a = f.c.snapshot().records.find(r => r.kind === "assignment");
   const record = { version: 1, kind: "submission", featureId: "feature", id: "receipt", operationId: "op-receipt",
     createdAt: "2026-10-28T12:00:00Z", assignmentId: a.id, owner: a.owner, repository: a.repository, change: a.change,
@@ -36,8 +36,8 @@ function completed(t) {
   return { ...f, a, map };
 }
 
-test("shared summary binds completed merged tuple without local worker runtime", t => {
-  const f = completed(t);
+test("shared summary binds completed merged tuple without local worker runtime", async t => {
+  const f = (await completed(t));
   const before = git(f.storeRoot, "rev-parse", "HEAD");
   const bundle = collectSharedSummary({ cwd: f.root, featureId: "feature", store: f.storeRoot, map: f.map });
   assert.equal(bundle.evidence.lifecycle, "shared-completed");
@@ -49,8 +49,8 @@ test("shared summary binds completed merged tuple without local worker runtime",
   assert.ok(bundle.evidence.facts.some(x => x.category === "delivery" && /pending/i.test(x.text)));
 });
 
-test("shared archive facts reference the revision that contains them", t => {
-  const f = completed(t);
+test("shared archive facts reference the revision that contains them", async t => {
+  const f = (await completed(t));
   const scope = { componentIds: ["api"], includeStore: false };
   let p = f.c.archivePreview({ scope });
   f.c.approveArchive({ scope, token: p.token, approvedBy: "user", expectedHead: p.head, id: "archive-approval", operationId: "op-archive-approval" });
@@ -69,21 +69,21 @@ test("incomplete shared feature cannot produce a completion summary", t => {
   assert.throws(() => collectSharedSummary({ cwd: f.root, featureId: "feature", store: f.storeRoot, map }), /complet/i);
 });
 
-test("independent Store clone reconstructs the same evidence and renewed authority invalidates completion", t => {
-  const f = completed(t);
+test("independent Store clone reconstructs the same evidence and renewed authority invalidates completion", async t => {
+  const f = (await completed(t));
   const original = collectSharedSummary({ cwd: f.root, featureId: "feature", store: f.storeRoot, map: f.map });
   const clone = join(f.dir, "independent-store"); git(f.dir, "clone", "--local", f.storeRoot, clone);
   git(clone, "config", "openspec-runner.repository", "contracts");
   const map = join(f.dir, "clone-map.json"); writeFileSync(map, JSON.stringify({ ...f.c.repositories, contracts: clone }));
   const reconstructed = collectSharedSummary({ cwd: f.root, featureId: "feature", store: clone, map });
   assert.equal(reconstructed.digest, original.digest);
-  f.approve("renewed");
+  (await f.approve("renewed"));
   assert.throws(() => collectSharedSummary({ cwd: f.root, featureId: "feature", store: f.storeRoot, map: f.map }), /complet/i);
 });
 
 test("component summary validates receipt bytes rather than trusting runtime record", async t => {
   const f = coordinationFixture(t);
-  const { component, input } = f.imported();
+  const { component, input } = (await f.imported());
   const p = await component.inspect(input);
   await component.import({ ...input, token: p.token });
   const directory = join(component.repo.stateDir, "submissions");

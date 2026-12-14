@@ -1,3 +1,7 @@
+import { decodeInstructionSnapshot, type InstructionSnapshot } from "./openspec-snapshot.js";
+import { validateResolvedSettings } from "./harnesses/types.js";
+import { decodeModelPolicySnapshot } from "./model-policy.js";
+import type { ModelPolicySnapshot } from "./model-policy-types.js";
 import { validateLinuxWorker } from "./harnesses/lifecycle.js";
 import { existsSync, readdirSync, readFileSync, lstatSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -8,7 +12,7 @@ import type { TaskAttempt } from "./runner.js";
 import { agentMayBeActive } from "./harnesses/lifecycle.js";
 import { loadPlan, type Plan } from "./plan.js";
 import { loadSourcePlan } from "./planning-source.js";
-import { decodeRecord, stableDigest, type AssignmentRecord } from "./coordination-state.js";
+import { decodeRecord, decodeSatisfiedTasks, stableDigest, type AssignmentRecord, type SatisfiedTaskBaseline } from "./coordination-state.js";
 import { assertDeclaredSnapshotEntries, assignmentContexts, componentBindingPath, readComponentBinding, type ComponentBinding, type ComponentResources } from "./component-state.js";
 import { verifyWindowsContext, windowsContextRequest } from "./windows-context.js";
 
@@ -42,6 +46,10 @@ export interface FeatureJob extends Omit<TaskAttempt, "task" | "description" | "
   round: number;
 }
 export interface FeatureApproval {
+  inventoryDigest?: string;
+  instructions?: InstructionSnapshot;
+  modelPolicy: ModelPolicySnapshot | null;
+  satisfiedTasks: SatisfiedTaskBaseline[];
   token: string;
   fingerprint: string;
   base: string;
@@ -58,6 +66,7 @@ export interface FeatureState {
   version: 1;
   change: string;
   planningRoot: string;
+  presetMapPath?: string;
   phase: FeaturePhase;
   jobs: FeatureJob[];
   fixRounds: number;
@@ -169,6 +178,22 @@ export function readFeature(stateDir: string, change: string): FeatureState | un
     return undefined;
   }
   const s = json<FeatureState>(path);
+  for (const entry of [...(s.approvalHistory ?? []), ...(s.approval ? [s.approval] : []), ...(s.jobs ?? [])]) {
+    if ("instructions" in entry && entry.instructions !== undefined) decodeInstructionSnapshot(entry.instructions);
+    if ("instructionDigest" in entry && entry.instructionDigest !== undefined && !/^[a-f0-9]{64}$/.test(entry.instructionDigest as string)) throw new Error("Invalid feature instruction digest");
+    if (!Object.hasOwn(entry, "modelPolicy")) throw new Error("Unsupported feature snapshot; regenerate and obtain fresh approval");
+    if (entry.modelPolicy !== null) decodeModelPolicySnapshot(entry.modelPolicy);
+    if ("settings" in entry) {
+      if (entry.agent !== undefined && entry.harness !== undefined && entry.agent !== entry.harness ||
+          entry.settings?.harness !== undefined && (entry.agent ?? entry.harness) !== undefined && entry.settings.harness !== (entry.agent ?? entry.harness))
+        throw new Error("Feature job has conflicting harness identity");
+      validateResolvedSettings({ ...entry.settings, harness: entry.settings?.harness ?? entry.agent ?? entry.harness ?? "codex" });
+    }
+    else {
+      decodeSatisfiedTasks(entry.satisfiedTasks);
+      for (const settings of [entry.implementation, entry.review, entry.repair, ...Object.values(entry.tasks ?? {})]) validateResolvedSettings(settings);
+    }
+  }
   if (s.version !== 1 || s.change !== change || !Array.isArray(s.jobs) ||
       !Array.isArray(s.approvalHistory) || !Number.isInteger(s.fixRounds) || s.fixRounds < 0 ||
       typeof s.planningRoot !== "string" || !["planning", "awaiting-plan-approval", "implementing", "reviewing",
@@ -195,7 +220,7 @@ export function approvedFeature(stateDir: string, plan: Plan) {
   if (!s) return undefined;
   if (s.delegated) {
     const assignment = validateDelegatedBinding(s.delegated);
-    const expected = { token: stableDigest({ value: assignment }), fingerprint: assignment.planFingerprint, base: assignment.base, ...assignment.settings, at: assignment.createdAt };
+    const expected: FeatureApproval = { ...(assignment.instructions ? { instructions: structuredClone(assignment.instructions) } : {}), modelPolicy: structuredClone(assignment.modelPolicy), satisfiedTasks: structuredClone(assignment.satisfiedTasks), token: stableDigest({ value: assignment }), fingerprint: assignment.planFingerprint, base: assignment.base, ...assignment.settings, at: assignment.createdAt };
     if (!s.approval || stableDigest({ value: s.approval }) !== stableDigest({ value: expected }))
       throw new Error("Delegated approval settings differ from imported assignment binding");
   }
@@ -211,9 +236,9 @@ export function implementationGate(stateDir: string, plan: Plan) {
   return s;
 }
 // Ignore provenance labels, but compare every setting that changes execution.
-export function settingsIdentity(s: HarnessSettings) {
-  return digest({ harness: s.harness ?? "codex", model: s.model,
-    effort: s.effort ?? s.reasoningEffort ?? null, options: s.options ?? {} });
+export function settingsIdentity(s: HarnessSettings, modelPolicy: ModelPolicySnapshot | null): string {
+  return stableDigest({ value: { harness: s.harness ?? null, model: s.model, effort: s.effort ?? null,
+    contextWindowTokens: s.contextWindowTokens ?? null, ...(s.contextTier !== undefined ? { contextTier: s.contextTier } : {}), options: s.options ?? null, modelPolicy: modelPolicy?.digest ?? null } });
 }
 export function invalidateFeature(stateDir: string, change: string, reason: string) {
   const s = readFeature(stateDir, change);

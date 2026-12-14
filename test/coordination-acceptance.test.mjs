@@ -10,7 +10,7 @@ import { Feature } from "../dist/feature.js";
 
 async function prepared(t, options = {}) {
   const f = coordinationFixture(t, { unchecked: false, ...options });
-  const { component, input } = f.imported(), p = await component.inspect(input);
+  const { component, input } = (await f.imported()), p = await component.inspect(input);
   await component.import({ ...input, token: p.token });
   return { ...f, component };
 }
@@ -53,7 +53,7 @@ function legacyAcceptance(f, args, interruption) {
 
 test("legacy committed acceptance retries preserve raw immutable evidence and reject changed intent without repeated checks", async t => {
   const check = ["node", "-e", "console.log(process.cwd()); console.log('useful legacy evidence'); if(process.env.LEGACY_ACCEPT_COUNTER) require('node:fs').appendFileSync(process.env.LEGACY_ACCEPT_COUNTER,'check\\n')"];
-  const f = await completed(t, { checks: [check] }); imported(f);
+  const f = await completed(t, { checks: [check] }); (await imported(f));
   const args = { ...acceptArgs(f), createdAt: "2026-10-05T12:00:00Z" }, counter = join(f.dir, "legacy-checks");
   process.env.LEGACY_ACCEPT_COUNTER = counter; t.after(() => delete process.env.LEGACY_ACCEPT_COUNTER);
   legacyAcceptance(f, args);
@@ -71,7 +71,7 @@ test("legacy committed acceptance retries preserve raw immutable evidence and re
 
 for (const interruption of ["before", "after"]) test(`legacy pending acceptance recovers ${interruption} commit with exact bytes and validated journal evidence`, async t => {
   const check = ["node", "-e", "console.log(process.cwd()); console.log('useful legacy evidence'); if(process.env.LEGACY_ACCEPT_COUNTER) require('node:fs').appendFileSync(process.env.LEGACY_ACCEPT_COUNTER,'check\\n')"];
-  const f = await completed(t, { checks: [check] }); imported(f); const args = acceptArgs(f), counter = join(f.dir, "legacy-checks");
+  const f = await completed(t, { checks: [check] }); (await imported(f)); const args = acceptArgs(f), counter = join(f.dir, "legacy-checks");
   process.env.LEGACY_ACCEPT_COUNTER = counter; t.after(() => delete process.env.LEGACY_ACCEPT_COUNTER);
   const journalPath = legacyAcceptance(f, args, interruption), journal = JSON.parse(readFileSync(journalPath, "utf8")), head = f.c.snapshot().head;
   assert.ok(journal.pendingEvent.verification[0].evidence.includes(f.root));
@@ -123,7 +123,7 @@ for (const boundary of ["export", "acceptance"]) test(`approved stdout stays por
   const f = coordinationFixture(t, { unchecked: false, checks: [check] });
   const external = join(f.dir, 'private delegated "checkouts"');
   mkdirSync(external);
-  const { component, input } = f.imported(); input.resources = { worktreeRoot: external };
+  const { component, input } = (await f.imported()); input.resources = { worktreeRoot: external };
   const inspection = await component.inspect(input); await component.import({ ...input, token: inspection.token }); await f.review();
   f.component = component;
   const binding = component.readBinding({ change: "demo" }), integration = f.r.read("demo").integration.path, counter = join(f.dir, "check-count");
@@ -216,17 +216,17 @@ test("independent coordinator clone accepts available exact commit in its own ch
 
 test("import preserves exact bytes and changed immutable identity fails", async t => {
   const f = await completed(t), bytes = JSON.stringify(f.exported.record, null, 4) + "\n\n";
-  const first = imported(f, bytes); assert.equal(imported(f, bytes).created, false);
+  const first = (await imported(f, bytes)); assert.equal((await imported(f, bytes)).created, false);
   assert.equal(readFileSync(join(f.storeRoot, first.path), "utf8"), bytes);
-  assert.throws(() => imported(f, JSON.stringify({ ...f.exported.record, owner: "bob" })), /immutable|bytes/i);
+  await assert.rejects(async () => (await imported(f, JSON.stringify({ ...f.exported.record, owner: "bob" }))), /immutable|bytes/i);
 });
 
 test("acceptance rejects forged review, missing object, stale approval, revocation and changed contract", async t => {
-  const f = await completed(t), forged = structuredClone(f.exported.record); forged.review.commit = "a".repeat(40); imported(f, JSON.stringify(forged));
+  const f = await completed(t), forged = structuredClone(f.exported.record); forged.review.commit = "a".repeat(40); (await imported(f, JSON.stringify(forged)));
   assert.throws(() => acceptArgs(f), /review|commit/i);
-  const g = await completed(t); imported(g); g.c.revoke({ assignmentId: "assignment", reason: "cancelled", id: "revoke", operationId: "op-revoke", expectedHead: git(g.storeRoot, "rev-parse", "HEAD") });
+  const g = await completed(t); (await imported(g)); g.c.revoke({ assignmentId: "assignment", reason: "cancelled", id: "revoke", operationId: "op-revoke", expectedHead: git(g.storeRoot, "rev-parse", "HEAD") });
   assert.throws(() => acceptArgs(g), /active|revoked/i);
-  const h = await completed(t); imported(h); writeFileSync(join(h.storeRoot, "AGENTS.md"), "new contract guidance\n"); git(h.storeRoot, "add", "."); git(h.storeRoot, "commit", "-m", "Context drift");
+  const h = await completed(t); (await imported(h)); writeFileSync(join(h.storeRoot, "AGENTS.md"), "new contract guidance\n"); git(h.storeRoot, "add", "."); git(h.storeRoot, "commit", "-m", "Context drift");
   assert.throws(() => acceptArgs(h), /context|contract|drift/i);
 });
 
@@ -256,7 +256,7 @@ test("blocking review export gate receives accepted evidence after delayed super
 });
 
 test("acceptance requires token and expected branch/head then recovers exact recorded operation without repeated checks", async t => {
-  const f = await completed(t); imported(f); const args = acceptArgs(f);
+  const f = await completed(t); (await imported(f)); const args = acceptArgs(f);
   assert.throws(() => f.c.accept({ ...args, token: "bad" }), /token/i);
   git(f.storeRoot, "switch", "-c", "other"); assert.throws(() => f.c.accept(args), /branch/i); git(f.storeRoot, "switch", "coordination");
   assert.throws(() => f.c.accept({ ...args, expectedHead: "a".repeat(40) }), /head/i);
@@ -270,7 +270,7 @@ test("acceptance recovers interruption after started or accepted commit without 
     const counter = join(process.env.TMPDIR || "/tmp", `accept-count-${process.pid}-${interruptedType}`);
     t.after(async () => { const { rmSync } = await import("node:fs"); rmSync(counter, { force: true }); });
     const check = ["node", "-e", "const fs=require('node:fs'); if(process.env.ACCEPT_COUNTER) fs.appendFileSync(process.env.ACCEPT_COUNTER,'check\\n'); console.log('passed')"];
-    const f = await completed(t, { checks: [check] }); imported(f); const args = acceptArgs(f);
+    const f = await completed(t, { checks: [check] }); (await imported(f)); const args = acceptArgs(f);
     process.env.ACCEPT_COUNTER = counter; t.after(() => delete process.env.ACCEPT_COUNTER);
     const original = f.c.store.writeRecord.bind(f.c.store); let interrupted = false;
     f.c.store.writeRecord = options => { const result = original(options); if (!interrupted && options.record.type === interruptedType) { interrupted = true; throw new Error("Simulated interruption after commit"); } return result; };
@@ -285,7 +285,7 @@ test("acceptance recovers interruption after started or accepted commit without 
 
 test("coordinator executes required checks independently and never accepts failed or ambiguous checks", async t => {
   const check = ["node", "-e", "console.log('required check'); process.exit(process.env.FAIL_ACCEPTANCE ? 3 : 0)"];
-  const f = await completed(t, { checks: [check] }); imported(f); const args = acceptArgs(f);
+  const f = await completed(t, { checks: [check] }); (await imported(f)); const args = acceptArgs(f);
   process.env.FAIL_ACCEPTANCE = "1"; t.after(() => delete process.env.FAIL_ACCEPTANCE);
   assert.throws(() => f.c.accept(args), /acceptance.*failed/i); delete process.env.FAIL_ACCEPTANCE;
   assert.equal(f.c.status().components.api.acceptedCommit, undefined);
@@ -297,16 +297,16 @@ test("coordinator executes required checks independently and never accepts faile
 
 test("typed completed claims cannot substitute for available Git objects, base ancestry or exact approved planning", async t => {
   const f = await completed(t); const receipt = structuredClone(f.exported.record); receipt.result.commit = "a".repeat(40); receipt.review.commit = receipt.result.commit;
-  imported(f, JSON.stringify(receipt)); assert.throws(() => acceptArgs(f), /unavailable|retrieve/i);
+  (await imported(f, JSON.stringify(receipt))); assert.throws(() => acceptArgs(f), /unavailable|retrieve/i);
   const g = await completed(t); const r = g.r.read("demo"); writeFileSync(join(r.integration.path, "openspec/changes/demo/tasks.md"), "- [x] 1.1 Changed scope\n"); git(r.integration.path, "add", "."); git(r.integration.path, "commit", "-m", "Alter planning");
   const forged = structuredClone(g.exported.record); forged.result.commit = git(r.integration.path, "rev-parse", "HEAD"); forged.review.commit = forged.result.commit;
-  imported(g, JSON.stringify(forged)); assert.throws(() => acceptArgs(g), /planning.*drift/i);
-  const h = await completed(t); imported(h); h.approve("new-approval"); assert.throws(() => acceptArgs(h), /approval.*stale/i);
+  (await imported(g, JSON.stringify(forged))); assert.throws(() => acceptArgs(g), /planning.*drift/i);
+  const h = await completed(t); (await imported(h)); (await h.approve("new-approval")); assert.throws(() => acceptArgs(h), /approval.*stale/i);
 });
 
 test("corrupt verified journal cannot replace independent required check evidence", async t => {
   const check = ["node", "-e", "process.exit(process.env.FAIL_ACCEPTANCE ? 3 : 0)"];
-  const f = await completed(t, { checks: [check] }); imported(f); const args = acceptArgs(f);
+  const f = await completed(t, { checks: [check] }); (await imported(f)); const args = acceptArgs(f);
   process.env.FAIL_ACCEPTANCE = "1"; t.after(() => delete process.env.FAIL_ACCEPTANCE);
   assert.throws(() => f.c.accept(args), /failed/i); delete process.env.FAIL_ACCEPTANCE;
   const path = join(f.storeRoot, ".git/openspec-runner/acceptance/op-accept.json"), journal = JSON.parse(readFileSync(path, "utf8"));
@@ -321,6 +321,7 @@ test("real supervised task integration exports canonical completed tasks and cha
   executable(codex, `
 if(process.argv.includes('--help')) { console.log('--cd --add-dir --model'); process.exit(0); }
 if(process.argv.includes('--version')) { console.log('test-cli'); process.exit(0); }
+if(process.argv[2]==='app-server') { require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const request=JSON.parse(line);if(request.id)console.log(JSON.stringify({id:request.id,error:{message:'Fixture has no catalog'}}));}); return; }
 (async()=>{
 const fs=require('node:fs'), cp=require('node:child_process');
 const {Runner}=await import(${JSON.stringify(new URL("../dist/runner.js", import.meta.url).href)});
@@ -329,10 +330,10 @@ process.env.CODEX_THREAD_ID=session; r.begin('demo',a.task,a.id,session);
 fs.writeFileSync('output.txt','implemented\\n'); cp.execFileSync('git',['add','.']); cp.execFileSync('git',['commit','-m','Implement']);
 r.report('demo',a.task,a.id,{attempt:a.id,task:a.task,session,outcome:'completed',commit:cp.execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),summary:'Implemented',verification:['Checked output']});
 })().catch(error=>{console.error(error);process.exitCode=1;});`);
-  const task = f.r.launch("demo", ["1.1"])[0]; await f.r.worker("demo", task.task, task.id);
+  const task = (await f.r.launch("demo", ["1.1"]))[0]; await f.r.worker("demo", task.task, task.id);
   assert.equal(f.r.read("demo").attempts[0].worker.exitCode, 0);
   f.r.integrate("demo", ["1.1"]); writeFileSync(codex, original); await f.review();
-  f.exported = f.component.exportSubmission(exportArgs(f)); imported(f);
+  f.exported = f.component.exportSubmission(exportArgs(f)); (await imported(f));
   const preview = f.c.acceptancePreview({ submissionId: "receipt" });
   assert.deepEqual(preview.changedPaths, ["openspec/changes/demo/tasks.md", "output.txt"]);
   f.c.accept(acceptArgs(f)); assert.equal(f.c.status().components.api.acceptedCommit, f.exported.record.result.commit);
@@ -347,7 +348,7 @@ test("independent acceptance rejects non-descendant, archived and unchecked comm
       else writeFileSync(join(r.integration.path, "openspec/changes/demo/tasks.md"), "- [ ] 1.1 Produce output\n");
       git(r.integration.path, "add", "."); git(r.integration.path, "commit", "-m", alteration); commit = git(r.integration.path, "rev-parse", "HEAD");
     }
-    receipt.result.commit = commit; receipt.review.commit = commit; imported(f, JSON.stringify(receipt));
+    receipt.result.commit = commit; receipt.review.commit = commit; (await imported(f, JSON.stringify(receipt)));
     assert.throws(() => acceptArgs(f), /ancestor|archived|completion/i);
   }
 });
@@ -365,7 +366,7 @@ test("malformed export identity fails before verification side effects and faile
 });
 
 test("explicit acceptance inputs cannot pin obsolete contract revision to bypass current drift", async t => {
-  const f = await completed(t); imported(f);
+  const f = await completed(t); (await imported(f));
   const revision = git(f.storeRoot, "rev-parse", "HEAD");
   writeFileSync(join(f.storeRoot, "AGENTS.md"), "Changed current contract\n"); git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Contract drift");
   assert.throws(() => f.c.acceptancePreview({ submissionId: "receipt", inputs: { contract: { ...f.contract, revision } } }), /current|drift|revision/i);
@@ -383,9 +384,9 @@ test("committed plan acceptance preserves contained relative planning-rule suppl
     const { loadPlan } = await import("../dist/plan.js"), { committedPlan } = await import("../dist/submission.js");
     const local = loadPlan(f.root, "demo"), commit = git(f.root, "rev-parse", "HEAD");
     assert.equal(committedPlan({ root: f.root, change: "demo", commit }).fingerprint, local.fingerprint);
-    const { component, input } = f.imported(), preview = await component.inspect(input);
+    const { component, input } = (await f.imported()), preview = await component.inspect(input);
     await component.import({ ...input, token: preview.token }); await f.review();
-    f.component = component; f.exported = component.exportSubmission(exportArgs(f)); imported(f);
+    f.component = component; f.exported = component.exportSubmission(exportArgs(f)); (await imported(f));
     f.c.accept(acceptArgs(f)); assert.equal(f.c.status().components.api.acceptedCommit, commit);
   }
 });
@@ -410,9 +411,9 @@ async function scopeCompleted(t, relevantPaths) {
   writeFileSync(join(f.storeRoot, "openspec/specs/unselected/spec.md"), "Unselected specification\n");
   git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Specification scope");
   if (relevantPaths) f.contract.relevantPaths = relevantPaths;
-  const { component, input } = f.imported(), preview = await component.inspect(input);
+  const { component, input } = (await f.imported()), preview = await component.inspect(input);
   await component.import({ ...input, token: preview.token }); await f.review();
-  f.component = component; f.exported = component.exportSubmission(exportArgs(f)); imported(f);
+  f.component = component; f.exported = component.exportSubmission(exportArgs(f)); (await imported(f));
   return f;
 }
 

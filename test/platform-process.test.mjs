@@ -122,3 +122,13 @@ test("Linux receipt reconciliation rejects unreadable proc rather than inferring
   const original=fs.readdirSync;fs.readdirSync=function(path,...args){if(path==='/proc')throw Object.assign(new Error('denied'),{code:'EACCES'});return original.call(this,path,...args)};syncBuiltinESMExports();
   try{assert.equal(processes.linuxStopIsGone(receipt),false)}finally{fs.readdirSync=original;syncBuiltinESMExports()}
 });
+
+test("Windows waits for a confirmed orphan to finish shutdown", { skip: process.platform !== "win32", timeout: 10000 }, async t => {
+  const parent = spawn(process.execPath, ["-e", `const c=require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>{},400)'],{detached:true,stdio:'ignore'});console.log(c.pid);process.stdin.once('data',()=>process.exit(0));`], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+  const [bytes] = await once(parent.stdout, "data");
+  const pid = Number(bytes.toString());
+  t.after(() => { try { process.kill(pid); } catch {} try { parent.kill(); } catch {} });
+  const identity = processes.observeProcess(parent.pid);
+  const closed = once(parent, "close"); parent.stdin.end("exit"); await closed;
+  assert.equal(processes.windowsTreeIsGone(parent.pid, identity.createdAt), true);
+});

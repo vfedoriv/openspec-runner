@@ -10,6 +10,39 @@ Shared recovery notes reflect `a826c6b` plus the retirement and nested-archive
 changes recorded in [shared recovery verification](SHARED_RECOVERY_VERIFICATION.md).
 See the [maintenance priorities](maintenance-priorities.md) for recommended next work.
 
+## Planning drift — 2026-12-13
+
+[Plan diff](user-guide.md#explain-planning-drift) reports advisory impact.
+Passive reads cannot establish external freshness. A mismatched historical
+fingerprint or corrupt inventory leaves a visible evidence gap. Store comparisons
+use committed inputs and exclude uncommitted edits in the Store checkout.
+
+## Nested planning preservation — 2026-12-12
+
+Worktree cleanup inspects the filesystem independently of Git status and current
+OpenSpec bindings, both during preview and immediately before removal. Ignored
+or unbound Store checkouts still contain user work. Nested `.git` directories or
+files, nonempty `openspec/.local` directories, redirected entries, special files,
+and unreadable entries block automatic and forced removal. The registered
+worktree's own root `.git` file is expected. Empty `.local` directories are allowed.
+The same check protects temporary committed Store validation trees after external
+OpenSpec inspection. A blocked temporary tree remains at the diagnostic path.
+
+This is intentionally conservative: a redirected entry or ambiguous local file
+can require manual preservation even when it is harmless. Inspect the reported
+path, preserve independent repositories (including detached or unpushed commits),
+and move local planning outside the tree before retrying cleanup. Removing a
+binding or supplying force does not override this check. Do not delete metadata
+just to pass the check. The pre-removal scan reduces preview drift; it cannot
+provide an atomic filesystem snapshot against concurrent writers, so stop writers
+before manual recovery or removal.
+
+The disposable eight-scenario Store smoke driver records the CLI version on each
+result and records Node, host platform and isolated configuration, data, cache,
+registry override and home paths. Run it separately with each installed CLI on
+each target platform; passing simulated tests alone does not establish upstream
+or cross-platform acceptance. Its disposable fixture is retained for inspection.
+
 ## Copilot remediation boundaries — 2026-11-22
 
 Current Linux CLI catalog and prepared late-stop recovery evidence is in the
@@ -309,3 +342,17 @@ guide](WINDOWS_PORTABILITY_VERIFICATION.md) and [real harness acceptance
 record](REAL_WINDOWS_HARNESS_ACCEPTANCE.md). Neither simulated tests nor the
 narrow live runs extend support to excluded configurations or prove that all
 startup interleavings have been tested.
+
+## Preset instruction snapshots
+
+Preset execution requires verified OpenSpec 2.4.0 and compatible numbered
+`tasks.md` tracking. Git presets need an explicitly mapped local clone at the pinned
+SHA; the runner never infers a private OpenSpec cache. Mutable folders are inspected
+and rechecked locally. Portable Store folders must be committed inside their
+selected planning project and resolve equivalently in scratch/archive projects.
+Lifecycle actions remain blocked pending their dedicated workflow rollout.
+
+External freshness is established at explicit operation boundaries. Passive views
+and worker replay use captured data; they do not refresh links. All participating
+runners must understand optional instruction snapshots before a project opts in.
+See [the Linux verification scope](verification/2026-12-13-openspec-presets.md).

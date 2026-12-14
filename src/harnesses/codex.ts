@@ -25,6 +25,21 @@ const rulesFile = fileURLToPath(
   new URL("../../harnesses/codex/planning-rules.md", import.meta.url),
 );
 
+export function validateCodexModelSettings(settings: HarnessSettings, capabilities: HarnessCapabilities): void {
+  if (settings.effort !== undefined &&
+      (!settings.effort.trim() || /[\x00-\x1f\x7f]/.test(settings.effort) || !capabilities.features.effort ||
+       capabilities.supportedEfforts && !capabilities.supportedEfforts.includes(settings.effort)))
+    throw new Error(`Unsupported Codex effort: ${settings.effort}`);
+  if (settings.contextWindowTokens === undefined) return;
+  if (!Number.isSafeInteger(settings.contextWindowTokens) || settings.contextWindowTokens <= 0)
+    throw new Error("Codex contextWindowTokens must be a positive safe integer");
+  const context = capabilities.contextWindow;
+  if (capabilities.harness !== "codex" || !capabilities.supported || context?.status !== "supported")
+    throw new Error(`Codex context override is unavailable: ${context?.reason ?? "context capability has not been verified"}`);
+  if (context.discoveredMaximumTokens !== undefined && settings.contextWindowTokens > context.discoveredMaximumTokens)
+    throw new Error(`Codex context override exceeds discovered maximum capacity (${context.discoveredMaximumTokens} tokens)`);
+}
+
 function rules(root?: string, config?: AgentConfig): PlanningRulesResult {
   const content = readFileSync(rulesFile, "utf8");
   const docs = [{
@@ -54,18 +69,24 @@ function resolveSettings(
   inherited?: HarnessSettings,
   _config?: AgentConfig,
 ): HarnessSettings {
+  if (assignment.contextTier !== undefined || inherited?.contextTier !== undefined) throw new Error("Context tiers are supported only by Copilot CLI");
   if (inherited?.harness && inherited.harness !== "codex")
     throw new Error("Codex cannot use settings resolved for another harness");
-  const legacy = resolveCodexSettings(assignment, inherited as Settings | undefined);
-  const effort = assignment.effort ?? legacy.reasoningEffort;
+  const resolved = resolveCodexSettings(assignment, inherited as Settings | undefined);
+  const sameModel = !assignment.model || assignment.model === "session" || assignment.model === inherited?.model;
+  const effort = assignment.effort === null ? undefined : assignment.effort ??
+    (sameModel ? inherited?.effort : undefined);
+  const contextWindowTokens = assignment.contextWindowTokens === null ? undefined : assignment.contextWindowTokens ??
+    (sameModel ? inherited?.contextWindowTokens : undefined);
   return {
-    ...legacy,
+    ...resolved,
     harness: "codex",
-    requestedModel: assignment.model ?? inherited?.model ?? legacy.model,
-    ...(effort ? { effort, reasoningEffort: effort } : {}),
+    requestedModel: assignment.model ?? inherited?.model ?? resolved.model,
+    ...(effort ? { effort } : {}),
+    ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
     sources: [
       assignment.model && assignment.model !== "session" ? "task.model" : inherited?.model ? "calling-session" : "agent.defaultModel",
-      assignment.effort || assignment.reasoningEffort ? "task.effort" : inherited?.reasoningEffort ? "calling-session.effort" : "codex.model-default",
+      assignment.effort === null ? "codex.model-default" : assignment.effort ? "task.effort" : sameModel && inherited?.effort ? "calling-session.effort" : "codex.model-default",
     ],
   };
 }
@@ -75,13 +96,23 @@ export const codexHarness: HarnessAdapter = {
   displayName: "Codex",
   planningRulesPath: rulesFile,
   resolveSettings,
+  validateModelSettings: validateCodexModelSettings,
   async capabilities(cwd = process.cwd()): Promise<HarnessCapabilities> {
     try {
       const { run } = await import("../system.js");
+      const version = run("codex", ["--version"], cwd, 10000);
       const help = run("codex", ["exec", "--help"], cwd, 10000);
+      const resumeHelp = run("codex", ["resume", "--help"], cwd, 10000);
+      const contextConfig = help.includes("--config") && resumeHelp.includes("--config");
       const missing = ["--add-dir", "--model", "--cd"].filter((x) => !help.includes(x));
       return {
-        harness: "codex", installed: true, supported: !missing.length,
+        harness: "codex", installed: true, supported: !missing.length, version,
+        contextWindow: {
+          status: contextConfig ? "supported" : "unsupported",
+          reason: contextConfig
+            ? "Codex per-invocation --config model_context_window; effective provider capacity remains unverified"
+            : "Installed Codex lacks per-invocation --config",
+        },
         reasons: missing.length ? [`Codex exec lacks required capabilities: ${missing.join(", ")}`] : [],
         features: {
           supervisedExecution: true, sessionOwnership: true, workerReports: true,
@@ -94,6 +125,7 @@ export const codexHarness: HarnessAdapter = {
     } catch (error: any) {
       return {
         harness: "codex", installed: false, supported: false, reasons: [error.message],
+        contextWindow: { status: "unsupported", reason: "Codex CLI is unavailable" },
         features: {
           supervisedExecution: true, sessionOwnership: true, workerReports: true,
           inspection: true, callingSessionInheritance: true, modelDiscovery: true,
@@ -112,8 +144,7 @@ export const codexHarness: HarnessAdapter = {
     };
   },
   initialInvocation(settings, cwd, commonGitDir, prompt, _session, store): Invocation {
-    const legacy = settings as Settings;
-    return { executable: "codex", args: ["exec", ...codexArgs(legacy, cwd, undefined, commonGitDir), ...(store ? ["--add-dir", store.runtimeDir] : []), "-"], cwd, stdin: prompt };
+    return { executable: "codex", args: ["exec", ...codexArgs(settings, cwd, undefined, commonGitDir), ...(store ? ["--add-dir", store.runtimeDir] : []), "-"], cwd, stdin: prompt };
   },
   managedInvocation: (invocation, context) => process.platform === "win32" ? scopedCodexInvocation(invocation, context) : invocation,
   validateManagedInvocation: (invocation, context) => { if (process.platform === "win32") validateCodexInvocation(invocation, context); },

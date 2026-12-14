@@ -27,14 +27,14 @@ const entries = log => readFileSync(log + ".activity.jsonl", "utf8").trim().spli
 function fakeCodex(t, dir, help, body = "console.log(JSON.stringify({type:'turn.completed'}));") {
   const bin = join(dir, "bin"); mkdirSync(bin);
   const executable = join(bin, "codex");
-  writeFileSync(executable, `#!/usr/bin/env node\n${codexDiagnostics}\nif(process.argv.includes('--help'))console.log(${JSON.stringify(help)});else{let prompt='';process.stdin.on('data',c=>prompt+=c);process.stdin.on('end',()=>{require('fs').writeFileSync(${JSON.stringify(join(dir, "args.json"))},JSON.stringify(process.argv.slice(2)));require('fs').writeFileSync(${JSON.stringify(join(dir, "prompt.txt"))},prompt);${body}});}`);
+  writeFileSync(executable, `#!/usr/bin/env node\n${codexDiagnostics}\nif(process.argv[2]==='app-server'){require('readline').createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.id)console.log(JSON.stringify({id:m.id,error:{message:'No catalog'}}))});return;}if(process.argv.includes('--help'))console.log(${JSON.stringify(help)});else{let prompt='';process.stdin.on('data',c=>prompt+=c);process.stdin.on('end',()=>{require('fs').writeFileSync(${JSON.stringify(join(dir, "args.json"))},JSON.stringify(process.argv.slice(2)));require('fs').writeFileSync(${JSON.stringify(join(dir, "prompt.txt"))},prompt);${body}});}`);
   chmodSync(executable, 0o755);
   const oldPath = process.env.PATH;
   process.env.PATH = `${bin}${process.platform === "win32" ? ";" : ":"}${oldPath}`;
   t.after(() => { process.env.PATH = oldPath; });
 }
 function session(dir, id = "attempt-real", agent = "codex") {
-  return { ...(id === undefined ? {} : { id }), agent, path: dir, settings: { model: "fixture" }, worker: { log: join(dir, "worker.log") } };
+  return { modelPolicy: null, ...(id === undefined ? {} : { id }), agent, path: dir, settings: { model: "fixture" }, worker: { log: join(dir, "worker.log") } };
 }
 
 // Catches unconditional --json injection and accidentally decorating resume or legacy/custom invocations.
@@ -288,11 +288,11 @@ test("Codex activity turn success leaves missing-report attempts failed and inel
   const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   git("init", "-b", "main"); git("config", "user.email", "test@example.invalid"); git("config", "user.name", "Runner Test");
   mkdirSync(join(root, "openspec/changes/demo"), { recursive: true });
-  writeFileSync(join(root, "openspec/runner.yaml"), JSON.stringify({ version: 1, worktrees: "git", terminal: "manual" }));
+  writeFileSync(join(root, "openspec/runner.yaml"), JSON.stringify({ version: 2, defaultAgent: "codex", agents: { codex: { defaultModel: "session" } }, worktrees: "git", terminal: "manual" }));
   writeFileSync(join(root, "openspec/changes/demo/tasks.md"), "- [ ] 1.1 Task\n");
-  writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), JSON.stringify({ version: 1, tasks: { "1.1": {} } }));
+  writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), JSON.stringify({ version: 2, tasks: { "1.1": {} } }));
   git("add", "."); git("commit", "-m", "baseline");
-  const runner = new Runner(root), attempt = runner.launch("demo", ["1.1"], { model: "fixture", reasoningEffort: "high" })[0];
+  const runner = new Runner(root), attempt = (await runner.launch("demo", ["1.1"], { model: "fixture", effort: "high" }))[0];
   assert.equal((await runner.worker("demo", "1.1", attempt.id)).exitCode, 0);
   const saved = runner.read("demo").attempts[0];
   assert.equal(saved.phase, "failed");

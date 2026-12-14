@@ -69,7 +69,7 @@ test("Store-only settings action reads previews and applies through CLI without 
   const dir = mkdtempSync(join(tmpdir(), "dashboard-settings-store-")); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = join(dir, "store"), code = join(dir, "code"); mkdirSync(store); mkdirSync(code);
   for (const root of [store, code]) { git(root, "init", "-b", "main"); git(root, "config", "user.name", "Test"); git(root, "config", "user.email", "test@example.test"); }
-  mkdirSync(join(store, "openspec")); writeFileSync(join(store, "openspec/runner.yaml"), "version: 1\nmaxParallel: 4\n"); git(store, "add", "."); git(store, "commit", "-m", "Defaults");
+  mkdirSync(join(store, "openspec")); writeFileSync(join(store, "openspec/runner.yaml"), "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\nmaxParallel: 4\n"); git(store, "add", "."); git(store, "commit", "-m", "Defaults");
   writeFileSync(join(code, "README"), "Code"); git(code, "add", "."); git(code, "commit", "-m", "Code");
   const snapshot = collectDashboard({ cwd: code, store }); assert.equal(snapshot.tasks.length, 0);
   const action = actionsFor(snapshot, "project").find(item => item.id === "project:store-settings"); assert.equal(action.available, true);

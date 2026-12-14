@@ -62,6 +62,7 @@ function unscopedActionsFor(snapshot: DashboardSnapshot, targetId: string): Dash
       id: `project:catalog:${agent}`, label: `Browse models · ${agent}`, kind: "check" as const,
       available: true, argv: ["models", "--agent", agent, "--catalog"],
     })),
+    { id: "project:planning", label: "Planning & Models", kind: "change", available: true },
   ];
   const assignment = snapshot.assignments.find(row => row.id === targetId);
   const task = snapshot.tasks.find(t => t.id === targetId), session = snapshot.sessions.find(s => s.id === targetId);

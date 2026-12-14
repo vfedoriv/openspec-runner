@@ -5,6 +5,7 @@ import { attempt, git, gitRaw, repository } from "./system.js";
 import type { SettingsImpact, SettingsTarget } from "./settings-types.js";
 import { agentMayBeActive } from "./harnesses/lifecycle.js";
 import type { Config } from "./plan.js";
+import { committedBlobs, committedTreeEntries } from "./openspec-context.js";
 
 /** Include journals before their first immutable event, and fail closed on malformed evidence. */
 export function pendingStoreSettingsOperations(storeRoot: string, except?: string): string[] {
@@ -111,12 +112,19 @@ export function observeStoreSettings(target: SettingsTarget, proposed?: Config) 
 
 /** Short fresh byte check; no harness or OpenSpec process is launched. */
 export function assertStorePlanningClean(storeRoot: string, openspecRoot: string): void {
-  if (git(storeRoot, "diff", "--no-ext-diff", "--name-only", "HEAD", "--", openspecRoot) ||
-      git(storeRoot, "ls-files", "--others", "--exclude-standard", "--", openspecRoot))
+  if (git(storeRoot, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all", "--", openspecRoot))
     throw new Error("Store planning bytes must be committed before reserving execution");
-  for (const path of git(storeRoot, "ls-files", "--", openspecRoot).split("\n").filter(Boolean)) {
+  const paths = git(storeRoot, "ls-files", "-z", "--", openspecRoot).split("\0").filter(Boolean);
+  const entries = new Map(committedTreeEntries(storeRoot, "HEAD", openspecRoot === "." ? undefined : openspecRoot).map(entry => [entry.path, entry]));
+  const objects = paths.map(path => {
+    const entry = entries.get(path);
+    if (!entry || entry.type !== "blob") throw new Error(`Store planning bytes must be committed: ${path}`);
+    return entry.object;
+  });
+  const blobs = committedBlobs({ root: storeRoot, objects });
+  for (const [index, path] of paths.entries()) {
     const actual = readFileSync(resolve(storeRoot, path), "utf8").replace(/\r\n/g, "\n");
-    const expected = gitRaw(storeRoot, "show", `HEAD:${path}`).replace(/\r\n/g, "\n");
+    const expected = blobs[index].toString("utf8").replace(/\r\n/g, "\n");
     if (actual !== expected) throw new Error(`Store planning bytes must be committed: ${path}`);
   }
 }

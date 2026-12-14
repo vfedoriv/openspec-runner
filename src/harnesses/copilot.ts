@@ -4,7 +4,7 @@ import { delimiter, dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveCommand } from "../platform-command.js";
 import { copilotRules, copilotRulesFile, resolveCopilotSettings } from "./copilot-settings.js";
-import type { HarnessAdapter, HarnessCapabilities } from "./types.js";
+import { validateResolvedSettings, type HarnessAdapter, type HarnessCapabilities } from "./types.js";
 
 function storeSkillArgs(): string[] {
   return ["implement", "review", "repair"].flatMap(role => {
@@ -30,18 +30,41 @@ function copilotExecutable(cwd: string): string {
   throw new Error("Copilot executable not found on PATH");
 }
 
-export async function copilotCapabilities(cwd = process.cwd()): Promise<HarnessCapabilities> {
+export function copilotDeploymentCapabilities(cwd = process.cwd()): HarnessCapabilities {
   const features = { supervisedExecution: true, sessionOwnership: true, workerReports: true, inspection: true, callingSessionInheritance: false, modelDiscovery: false, exactResume: false, effort: false };
   try {
     const version = run("copilot", ["--version"], cwd, 10000), help = run("copilot", ["--help"], cwd, 10000);
     const missing = ["--model", "--trust-folder", "--prompt", "--add-dir", "--allow-tool"].filter(flag => !help.includes(flag));
-    return { harness: "copilot", installed: true, version, supported: !missing.length, reasons: missing.map(flag => `Copilot lacks ${flag}`), features: { ...features, storeReadPermissions: help.includes("--deny-tool"), exactResume: !missing.length && help.includes("--resume") } };
+    return { harness: "copilot", installed: true, version, supported: !missing.length, reasons: missing.map(flag => `Copilot lacks ${flag}`), contextTier: help.includes("--context") && /default, long_context/.test(help)
+      ? { status: "conditional", tiers: ["default", "long_context"], reason: "CLI tier override is available; support depends on fresh model metadata. Effective settings and internal agents are unobserved." }
+      : { status: "unsupported", tiers: [], reason: "Installed CLI does not advertise the known context tier override." },
+      features: { ...features, effort: help.includes("--reasoning-effort"), storeReadPermissions: help.includes("--deny-tool"), exactResume: !missing.length && help.includes("--resume") } };
   } catch (error) { return { harness: "copilot", installed: false, supported: false, reasons: [String(error)], features }; }
 }
+export async function copilotCapabilities(cwd = process.cwd()): Promise<HarnessCapabilities> {
+  return copilotDeploymentCapabilities(cwd);
+}
+
+function requestArgs(settings: Parameters<HarnessAdapter["initialInvocation"]>[0]): string[] {
+  if (settings.harness !== undefined && settings.harness !== "copilot")
+    throw new Error("Copilot invocation settings contain another harness");
+  validateResolvedSettings({ ...settings, harness: "copilot" });
+  return ["--model", settings.model,
+    ...(settings.effort !== undefined ? ["--reasoning-effort", settings.effort] : []),
+    ...(settings.contextTier !== undefined ? ["--context", settings.contextTier] : [])];
+}
+
 export const copilotHarness: HarnessAdapter = {
   id: "copilot", displayName: "GitHub Copilot CLI", planningRulesPath: copilotRulesFile("copilot"),
   lifecycle: { transport: "process", ownership: "hook", reservedSession: false, skillPrefix: "/" },
   resolveSettings: (a, i, c) => resolveCopilotSettings("copilot", a, i, c), capabilities: copilotCapabilities,
+  validateModelSettings(settings, capabilities) {
+    requestArgs(settings);
+    if (settings.effort !== undefined && !capabilities.features.effort)
+      throw new Error("Copilot CLI does not advertise --reasoning-effort");
+    if (settings.contextTier !== undefined && (!capabilities.contextTier || capabilities.contextTier.status === "unsupported" || !capabilities.contextTier.tiers.includes(settings.contextTier)))
+      throw new Error("Copilot CLI does not advertise the requested --context tier");
+  },
   async models(options) {
     const fallback = "Choose a selector from /model in your authenticated Copilot CLI";
     if (!options?.discover) return { harness: "copilot", status: "unavailable", exhaustive: false, reason: fallback };
@@ -79,14 +102,14 @@ export const copilotHarness: HarnessAdapter = {
     }
   },
   initialInvocation(settings, cwd, common, prompt, _session, store) {
-    return { executable: "copilot", args: ["--model", settings.model, "--trust-folder", "-p", prompt, "--add-dir", common,
+    return { executable: "copilot", args: [...requestArgs(settings), "--trust-folder", "-p", prompt, "--add-dir", common,
       "--add-dir", store?.runtimeDir ?? resolve(dirname(cwd), "reports"),
       ...(store ? storeSkillArgs() : []),
       ...((settings.options?.allowedTools as string[] | undefined) ?? []).flatMap(t => ["--allow-tool", t])], cwd };
   },
   resumeInvocation(settings, cwd, _common, session, store) {
     if (!/^[a-zA-Z0-9_-]+$/.test(session)) throw new Error("Invalid Copilot session ID");
-    return { executable: "copilot", args: ["--resume", session, "--model", settings.model,
+    return { executable: "copilot", args: ["--resume", session, ...requestArgs(settings),
       ...(store ? ["--add-dir", store.runtimeDir, ...storeSkillArgs()] : [])], cwd };
   },
   planningRules: (r, c) => copilotRules("copilot", r, c),

@@ -229,7 +229,7 @@ export async function linkedCommand(args: string[]): Promise<unknown> {
       }
       case "approve": {
         const input = inputs(c, manifest, v);
-        result = dryRun ? c.approvalPreview(input) : c.approve({ ...input, ...identity(v), token: value(v, "confirm"), approvedBy: value(v, "approved-by") }); break;
+        result = dryRun ? await c.verifiedApprovalPreview(input) : await c.approve({ ...input, ...identity(v), token: value(v, "confirm"), approvedBy: value(v, "approved-by") }); break;
       }
       case "assign": {
         const input = { ...inputs(c, manifest, v), componentId: value(v, "component"), owner: value(v, "owner") };

@@ -4,6 +4,7 @@ import { decodeRecord, stableDigest, validateId, type AssignmentRecord } from ".
 import { json } from "./system.js";
 import type { Config } from "./plan.js";
 import { unredirectedStorePath } from "./planning-source.js";
+import { contextFingerprint } from "./openspec-context.js";
 import type { ContextFile } from "./openspec-context.js";
 
 export interface ComponentResources {
@@ -45,7 +46,9 @@ export function expectedContextPaths(options: { stateDir: string; assignment: As
   return assignmentContexts(options.assignment).map((_, index) => resolve(options.stateDir, "component-context", options.assignment.featureId, options.assignment.id, String(index)));
 }
 export function assignmentContexts(assignment: AssignmentRecord) {
-  return [assignment.contract, ...(assignment.contract.references ?? []), ...(assignment.version === 2 ? [assignment.planningSource] : [])];
+  const files = assignment.instructions ? [{ path: "openspec-runner/instructions.json", content: JSON.stringify(assignment.instructions, null, 2) + "\n" }] : [];
+  const instructions = files.length ? [{ version: 1 as const, repository: assignment.repository, revision: assignment.base, files, fingerprint: contextFingerprint({ files }) }] : [];
+  return [assignment.contract, ...(assignment.contract.references ?? []), ...instructions, ...(assignment.version === 2 ? [assignment.planningSource] : [])];
 }
 /** A partial import may lack approved entries, but must never contribute extra planning inputs. */
 export function assertDeclaredSnapshotEntries(root: string, files: ContextFile[], partial = false) {

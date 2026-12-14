@@ -1,3 +1,13 @@
+import { tasksFrom } from "./task-source.js";
+export { tasksFrom } from "./task-source.js";
+import { selectedPresetFiles } from "./openspec-presets.js";
+import { committedBlob } from "./openspec-context.js";
+import type { InstructionSnapshot } from "./openspec-snapshot.js";
+import { createModelPolicySnapshot } from "./model-policy.js";
+import { readInstructionResponse } from "./openspec-instructions.js";
+import { assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
+import type { ModelPolicySnapshot } from "./model-policy-types.js";
+import { readModelPolicy } from "./model-policy-source.js";
 import {
   readFileSync,
   readdirSync,
@@ -11,13 +21,15 @@ import { parse, stringify } from "yaml";
 import { publishExclusive } from "./platform-files.js";
 import { git, run } from "./system.js";
 import { hasHarness, harnessIds } from "./harnesses/registry.js";
-import type { AgentConfig } from "./harnesses/types.js";
+import type { AgentConfig, CopilotContextTier } from "./harnesses/types.js";
 import { containedPath, unredirectedPath } from "./platform-paths.js";
 import type { OpenSpecExecutor } from "./openspec-context.js";
 export interface Assignment {
   model?: string;
-  effort?: string;
-  reasoningEffort?: string;
+  effort?: string | null;
+  contextWindowTokens?: number | null;
+  contextTier?: CopilotContextTier | null;
+  taskType?: string;
   dependsOn: string[];
   parallel: boolean;
 }
@@ -40,6 +52,7 @@ export interface Config {
   verifyIntegration: string[][];
 }
 export interface Plan {
+  modelPolicy: ModelPolicySnapshot | null;
   change: string;
   directory: string;
   relativeDir: string;
@@ -49,6 +62,8 @@ export interface Plan {
   agent: string;
   fingerprint: string;
   files: string[];
+  fileDigests?: Record<string, string>;
+  instructionFiles?: string[];
 }
 const object = (x: unknown): x is Record<string, any> =>
   !!x && typeof x === "object" && !Array.isArray(x);
@@ -59,37 +74,6 @@ function keys(x: Record<string, any>, allowed: string[]) {
 }
 function identifier(x: unknown): x is string {
   return typeof x === "string" && !!x.trim() && !/[\0\r\n]/.test(x);
-}
-export function tasksFrom(text: string): Task[] {
-  const tasks: Task[] = [];
-  let fence: string | undefined;
-  text.replace(/\r\n/g, "\n").split("\n").forEach((line, i) => {
-    const f = line.match(/^\s*(`{3,}|~{3,})/);
-    if (f) {
-      if (!fence) fence = f[1];
-      else if (f[1][0] === fence[0] && f[1].length >= fence.length)
-        fence = undefined;
-      return;
-    }
-    if (fence) return;
-    const box = line.match(/^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/);
-    if (!box) return;
-    const m = box[2].match(/^(\d+(?:\.\d+)+)\s+(.+?)\s*$/);
-    if (!m)
-      throw new Error(
-        `Checkbox on line ${i + 1} requires a numbered identifier such as 2.1 and a description`,
-      );
-    if (tasks.some((t) => t.id === m[1]))
-      throw new Error(`Duplicate task number: ${m[1]}`);
-    tasks.push({
-      id: m[1],
-      description: m[2],
-      completed: box[1] !== " ",
-      line: i,
-    });
-  });
-  if (!tasks.length) throw new Error("No numbered checkbox tasks found");
-  return tasks;
 }
 export function configFrom(raw: unknown): Config {
   if (!object(raw) || ![1, 2].includes(raw.version))
@@ -217,9 +201,9 @@ function validateConfig(c: Config): Config {
 }
 
 export function executionAgentFrom(raw: unknown): string {
-  if (!object(raw) || ![1, 2].includes(raw.version))
-    throw new Error("execution.yaml requires version: 1 or 2");
-  if (raw.version === 1) return "codex";
+  if (!object(raw) || raw.version !== 2)
+    throw new Error("Unsupported execution format; regenerate execution.yaml with version: 2 and obtain fresh approval");
+
   if (raw.agent === undefined) return "";
   if (!hasHarness(raw.agent))
     throw new Error(
@@ -231,11 +215,10 @@ export function assignmentsFrom(
   raw: unknown,
   tasks: Task[],
 ): Record<string, Assignment> {
-  if (!object(raw) || ![1, 2].includes(raw.version) || !object(raw.tasks))
-    throw new Error("execution.yaml requires version: 1 or 2 and tasks mapping");
-  const version = raw.version as 1 | 2;
-  keys(raw, version === 1 ? ["version", "tasks"] : ["version", "agent", "tasks"]);
-  if (version === 2) {
+  if (!object(raw) || raw.version !== 2 || !object(raw.tasks))
+    throw new Error("Unsupported execution format; regenerate execution.yaml with version: 2 and tasks mapping, then obtain fresh approval");
+  keys(raw, ["version", "agent", "tasks"]);
+  {
     if (raw.agent !== undefined && !hasHarness(raw.agent))
       throw new Error(
         `Unknown execution agent ${String(raw.agent)}; available harnesses: ${harnessIds().join(", ")}`,
@@ -245,20 +228,22 @@ export function assignmentsFrom(
   for (const task of tasks) {
     const a = raw.tasks[task.id];
     if (!object(a)) throw new Error(`Missing assignment: ${task.id}`);
+    if (Object.hasOwn(a, "reasoningEffort")) throw new Error("Unsupported effort alias; regenerate execution.yaml with effort and obtain fresh approval");
     keys(
       a,
-      version === 1
-        ? ["model", "reasoningEffort", "dependsOn", "parallel"]
-        : ["model", "effort", "dependsOn", "parallel"],
+      ["model", "effort", "contextWindowTokens", "contextTier", "taskType", "dependsOn", "parallel"],
     );
     if (a.model !== undefined && !identifier(a.model))
       throw new Error(`Invalid model: ${task.id}`);
-    const effort = version === 1 ? a.reasoningEffort : a.effort;
-    if (effort !== undefined && !identifier(effort))
-      throw new Error(`Invalid ${version === 1 ? "reasoningEffort" : "effort"}: ${task.id}`);
+    const effort = a.effort;
+    if (effort !== undefined && effort !== null && !identifier(effort))
+      throw new Error(`Invalid effort: ${task.id}`);
+    if (a.taskType !== undefined && !identifier(a.taskType)) throw new Error(`Invalid taskType: ${task.id}`);
+    if (a.contextTier !== undefined && a.contextTier !== null && !["default", "long_context"].includes(a.contextTier)) throw new Error(`Invalid contextTier: ${task.id}`);
+    if (a.contextWindowTokens !== undefined && a.contextWindowTokens !== null && (!Number.isSafeInteger(a.contextWindowTokens) || a.contextWindowTokens <= 0)) throw new Error(`Invalid contextWindowTokens: ${task.id}`);
     if (a.parallel !== undefined && typeof a.parallel !== "boolean")
       throw new Error(`Invalid parallel permission: ${task.id}`);
-    const deps = a.dependsOn ?? [];
+    const deps = a.dependsOn === undefined ? [] : a.dependsOn;
     if (
       !Array.isArray(deps) ||
       deps.some(
@@ -269,13 +254,10 @@ export function assignmentsFrom(
       throw new Error(`Invalid dependencies: ${task.id}`);
     result[task.id] = {
       ...(a.model !== undefined ? { model: a.model } : {}),
-      ...(version === 1
-        ? effort !== undefined
-          ? { reasoningEffort: effort }
-          : {}
-        : effort !== undefined
-          ? { effort }
-          : {}),
+      ...(effort !== undefined ? { effort } : {}),
+      ...(a.taskType !== undefined ? { taskType: a.taskType } : {}),
+      ...(a.contextTier !== undefined ? { contextTier: a.contextTier } : {}),
+      ...(a.contextWindowTokens !== undefined ? { contextWindowTokens: a.contextWindowTokens } : {}),
       dependsOn: deps,
       parallel: a.parallel === true,
     };
@@ -297,6 +279,7 @@ export function assignmentsFrom(
 }
 export function projectPlanFiles(root: string, config: Config): string[] {
   const files = ["openspec/runner.yaml"];
+  if (readModelPolicy(root).status === "present") files.push("openspec/model-policy.yaml");
   if (existsSync(resolve(root, "openspec/config.yaml"))) files.push("openspec/config.yaml");
   // Project planning-rule supplements are reviewed planning inputs too.
   for (const agent of Object.values(config.agents)) {
@@ -368,6 +351,7 @@ export function loadPlan(root: string, change: string, executionDraft?: string):
   const config = configFrom(
     parse(readFileSync(resolve(root, "openspec/runner.yaml"), "utf8")),
   );
+  if (config.version !== 2) throw new Error("Unsupported planning config; regenerate runner.yaml with version: 2 and obtain fresh approval");
   const executionPath = resolve(directory, "execution.yaml");
   const execution = parse(executionDraft ?? readFileSync(executionPath, "utf8"));
   const assignments = assignmentsFrom(execution, tasks);
@@ -386,15 +370,19 @@ export function loadPlan(root: string, change: string, executionDraft?: string):
   const executionFile = relative(root, executionPath).split(sep).join("/");
   if (executionDraft !== undefined && !files.includes(executionFile)) files.push(executionFile);
   files.push(...projectPlanFiles(root, config));
-  const hash = createHash("sha256");
-  for (const p of files.sort()) {
-    let content = (p === executionFile && executionDraft !== undefined ? executionDraft : readFileSync(resolve(root, p), "utf8")).replace(/\r\n/g, "\n");
-    if (p === relative(root, resolve(directory, "tasks.md")).split(sep).join("/")) {
-      content = uncheckedTaskContent(content, tasks);
-    }
-    hash.update(p).update("\0").update(content).update("\0");
+  const instructionFiles = selectedPresetFiles(root, change);
+  files.push(...instructionFiles.filter(file => !files.includes(file)));
+  const evidence = localEvidence(files, instructionFiles, relative(root, resolve(directory, "tasks.md")).split(sep).join("/"), tasks,
+    path => path === executionFile && executionDraft !== undefined ? Buffer.from(executionDraft) : readFileSync(resolve(root, path)));
+  // config.yml was never part of the Git fingerprint. Track its rules as
+  // advisory evidence without changing the identity of existing approvals.
+  const alternate = resolve(root, "openspec/config.yml");
+  if (existsSync(alternate) && unredirectedPath(alternate) && lstatSync(alternate).isFile()) {
+    evidence.fileDigests["openspec/config.yml"] = createHash("sha256")
+      .update(readFileSync(alternate, "utf8").replace(/\r\n/g, "\n")).digest("hex");
   }
   return {
+    modelPolicy: (() => { const source = readModelPolicy(root); return source.status === "present" ? createModelPolicySnapshot(source.policy) : null; })(),
     change,
     directory,
     relativeDir: relative(root, directory).split(sep).join("/"),
@@ -402,17 +390,42 @@ export function loadPlan(root: string, change: string, executionDraft?: string):
     assignments,
     config,
     agent: executionAgentFrom(execution) || config.defaultAgent,
-    fingerprint: hash.digest("hex"),
-    files,
+    ...evidence, files,
+    ...(instructionFiles.length ? { instructionFiles } : {}),
   };
 }
+export function localEvidence(files: string[], instructionFiles: string[], tasksPath: string, tasks: Task[], read: (path: string) => Buffer) {
+  const hash = createHash("sha256");
+  const fileDigests: Record<string, string> = Object.create(null);
+  for (const p of files.sort()) {
+    if (instructionFiles.includes(p)) {
+      const bytes = read(p);
+      fileDigests[p] = createHash("sha256").update(bytes).digest("hex");
+      hash.update(p).update("\0").update(bytes).update("\0");
+      continue;
+    }
+    let content = read(p).toString("utf8").replace(/\r\n/g, "\n");
+    if (p === tasksPath) {
+      content = uncheckedTaskContent(content, tasks);
+    }
+    fileDigests[p] = createHash("sha256").update(content).digest("hex");
+    hash.update(p).update("\0").update(content).update("\0");
+  }
+  return { fingerprint: hash.digest("hex"), fileDigests };
+}
+
 export function uncheckedTaskContent(content: string, tasks: Task[]): string {
   const lines = content.split("\n");
   for (const task of tasks) lines[task.line] = lines[task.line].replace(/\[[ xX]\]/, "[ ]");
   return lines.join("\n");
 }
-export function assertCommitted(root: string, plan: Pick<Plan, "files">, ref = "HEAD") {
+export function assertCommitted(root: string, plan: Pick<Plan, "files" | "instructionFiles">, ref = "HEAD") {
   for (const file of plan.files) {
+    if (plan.instructionFiles?.includes(file)) {
+      const bytes = committedBlob({ root, object: git(root, "rev-parse", `${ref}:${file}`) });
+      if (!bytes.equals(readFileSync(resolve(root, file)))) throw new Error(`Commit current preset source before launch: ${file}`);
+      continue;
+    }
     // Compare bytes against the selected commit, including untracked planning files.
     const committed = run("git", ["show", `${ref}:${file}`], root);
     if (committed.replace(/\r\n/g, "\n") !== readFileSync(resolve(root, file), "utf8").replace(/\r\n/g, "\n").trim())
@@ -433,15 +446,11 @@ function openspecJson<T>(root: string, args: string[], execute?: OpenSpecExecuto
     throw new Error(`${command} returned invalid JSON: ${e.message}`);
   }
 }
-export function readiness(root: string, change: string) {
+export function readiness(root: string, change: string, instructions?: InstructionSnapshot) {
+  assertSupportedOpenSpecDeclarations(root, change, !!instructions);
   const status = openspecJson(root, ["status", "--change", change, "--json"]);
-  return { status, instructions: applyInstructions(root, change) };
+  return { status, instructions: applyInstructions(root, change, undefined, instructions) };
 }
-export function applyInstructions(root: string, change: string, execute?: OpenSpecExecutor) {
-  const instructions = openspecJson<any>(root, ["instructions", "apply", "--change", change, "--json"], execute);
-  if (!["ready", "all_done"].includes(instructions.state))
-    throw new Error(
-      `OpenSpec is not ready: ${instructions.instruction ?? instructions.state}`,
-    );
-  return instructions;
+export function applyInstructions(root: string, change: string, execute?: OpenSpecExecutor, instructions?: InstructionSnapshot) {
+  return readInstructionResponse(root, "apply", change, execute, instructions);
 }

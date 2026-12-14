@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const execute = promisify(execFile);
@@ -14,7 +14,6 @@ async function fixture(t, stream, { hidden = false, configured, split = false, e
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const cwd = join(root, "checkout with spaces"), bin = join(root, "bin");
   mkdirSync(cwd); mkdirSync(bin);
-  cpSync(fileURLToPath(new URL("../dist", import.meta.url)), join(root, "dist"), { recursive: true });
   writeFileSync(join(root, "package.json"), '{"type":"module"}');
   const record = join(root, "request.json");
   writeFileSync(join(bin, "claude"), `#!${process.execPath}
@@ -35,10 +34,10 @@ AbortSignal.timeout=()=>{
   },20);
   return controller.signal;
 };` : ''}
-const {modelCatalog}=await import('./dist/model-catalog.js');
+const {modelCatalog}=await import(${JSON.stringify(new URL("../dist/model-catalog.js", import.meta.url).href)});
 console.log(JSON.stringify(await modelCatalog('claude',${JSON.stringify(cwd)},${JSON.stringify(configured)},${hidden})));
 `);
-  const { stdout } = await execute(process.execPath, [join(root, "probe.mjs")], { cwd, env: { ...process.env, PATH: bin }, timeout: 8000 });
+  const { stdout } = await execute(process.execPath, [join(root, "probe.mjs")], { cwd, env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` }, timeout: 8000 });
   const request = JSON.parse(readFileSync(record, "utf8"));
   assert.ok(request.input, JSON.stringify({request,result:stdout}));
   assert.equal(request.cwd, cwd);

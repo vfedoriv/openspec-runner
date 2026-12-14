@@ -1,0 +1,23 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { initializeTestRepository } from "./helpers/git-seed.mjs";
+import { git } from "./helpers/feature-fixture.mjs";
+test("Git seeds preserve branch and identity without sharing mutable repository files", t => {
+  const dir = mkdtempSync(join(tmpdir(), "seed-isolation-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const options = { branch: "coordination", name: "Test", email: "test@example.test", repository: "contracts" };
+  const first = join(dir, "first"), second = join(dir, "second");
+  initializeTestRepository(first, options);
+  writeFileSync(join(first, "private"), "private"); git(first, "add", "."); git(first, "commit", "-m", "Private");
+  git(first, "config", "user.name", "Changed");
+  initializeTestRepository(second, options);
+  assert.equal(git(second, "symbolic-ref", "HEAD"), "refs/heads/coordination");
+  assert.equal(git(second, "config", "user.name"), "Test");
+  assert.equal(git(second, "config", "openspec-runner.repository"), "contracts");
+  assert.equal(git(second, "ls-files"), "");
+  assert.equal(existsSync(join(second, "private")), false);
+  assert.throws(() => git(second, "rev-parse", "--verify", "HEAD"));
+});

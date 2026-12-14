@@ -5,16 +5,27 @@ import { join } from "node:path";
 import { run } from "../../dist/system.js";
 import { resolveContext } from "../../dist/openspec-context.js";
 
-const root = mkdtempSync(join(tmpdir(), "openspec-store-211-"));
+const root = mkdtempSync(join(tmpdir(), "openspec-store-smoke-"));
 process.env.XDG_CONFIG_HOME = join(root, "config");
 process.env.XDG_DATA_HOME = join(root, "data");
+process.env.XDG_CACHE_HOME = join(root, "cache");
+process.env.APPDATA = join(root, "config");
+process.env.LOCALAPPDATA = join(root, "data");
+process.env.OPENSPEC_HOME = join(root, "openspec-home");
+// HOME is process-local so registry and tool caches cannot reach the operator's profile.
+process.env.HOME = join(root, "home");
+process.env.USERPROFILE = process.env.HOME;
+for (const path of [process.env.XDG_CONFIG_HOME, process.env.XDG_DATA_HOME, process.env.XDG_CACHE_HOME, process.env.OPENSPEC_HOME, process.env.HOME]) mkdirSync(path, { recursive: true });
 const store = join(root, "store"), code = join(root, "code");
 mkdirSync(code);
 const call = args => run("openspec", args, code, 30000);
-const evidence = { root, version: call(["--version"]), checks: [] };
+const evidence = { root, version: call(["--version"]), node: process.version, platform: process.platform,
+  architecture: process.arch, command: "openspec", startedAt: new Date().toISOString(),
+  isolation: { config: process.env.XDG_CONFIG_HOME, data: process.env.XDG_DATA_HOME,
+    cache: process.env.XDG_CACHE_HOME, registry: process.env.OPENSPEC_HOME, home: process.env.HOME }, checks: [] };
 function check(name, fn) {
-  try { fn(); evidence.checks.push({ name, status: "PASS" }); }
-  catch (error) { evidence.checks.push({ name, status: "FAIL", error: error.message.slice(0, 1500) }); process.exitCode = 1; }
+  try { fn(); evidence.checks.push({ name, version: evidence.version, status: "PASS" }); }
+  catch (error) { evidence.checks.push({ name, version: evidence.version, status: "FAIL", error: error.message.slice(0, 1500) }); process.exitCode = 1; }
 }
 check("project-scope Copilot skills install", () => {
   const skillsProject = join(root, "skills-project"); mkdirSync(skillsProject);

@@ -1,8 +1,9 @@
+param($InputRequest)
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion -lt [version]'7.2') { throw 'Windows delegation requires PowerShell 7.2 or newer' }
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$request = if ($null -ne $InputRequest) { $InputRequest } else { [Console]::In.ReadToEnd() | ConvertFrom-Json }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $sid = $identity.User
 # The native Codex sandbox can execute tools under its own Windows account.
@@ -77,14 +78,14 @@ if ($request.operation -eq 'paths') {
     }
     foreach ($path in $request.paths) { Assert-Path $path }
     @{ sid = $sid.Value } | ConvertTo-Json -Compress
-    exit
+    return
 }
 
 if ($request.sid -and $request.sid -ne $sid.Value) {
     throw 'The active Windows identity differs from the protection journal'
 }
 
-if ($request.operation -eq 'apply' -or $request.operation -eq 'verify') {
+if (($request.operation -eq 'apply' -or $request.operation -eq 'verify') -and -not ('RunnerContextAccess' -as [type])) {
     Add-Type -TypeDefinition @'
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;

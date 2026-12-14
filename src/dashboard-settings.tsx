@@ -7,7 +7,7 @@ import type { CatalogEntry } from "./model-catalog.js";
 import type { SettingsDocument, SettingsEdit, SettingsPatch, SettingsPreview } from "./settings-types.js";
 import { actionsFor } from "./dashboard-actions.js";
 import { readDashboardCatalog, runDashboardAction } from "./dashboard-action-runner.js";
-import { loadPickerCatalog, searchCatalog, settingsCatalogKey, type CatalogCache } from "./dashboard-catalog.js";
+import { loadPickerCatalog, searchCatalog, settingsCatalogKey, catalogSelectorAllowed, type CatalogCache } from "./dashboard-catalog.js";
 import { harnessIds } from "./harnesses/registry.js";
 import { dashboardFrame, dashboardLayout, wrapDashboardText } from "./dashboard-layout.js";
 import { samePath } from "./platform-paths.js";
@@ -68,7 +68,7 @@ export function executionSettingsFields(explicit: any, effective?: any): Setting
     { label: "Change harness (restore default: d)", path: ["agent"], type: "enum", choices: harnessIds(), reason: explicit?.version === 1 ? "Version 1 remains Codex; migrate explicitly outside this editor" : undefined },
     ...Object.keys(explicit?.tasks ?? {}).flatMap(id => [
       { label: `Task ${id} · model`, path: ["tasks", id, "model"], type: "model" as const, harness },
-      { label: `Task ${id} · effort`, path: ["tasks", id, explicit?.version === 1 ? "reasoningEffort" : "effort"], type: "effort" as const, harness, model: explicit.tasks[id].model, reason: harness.startsWith("copilot") ? "Effort unavailable for this harness; d restores default" : undefined },
+      { label: `Task ${id} · effort`, path: ["tasks", id, "effort"], type: "effort" as const, harness, model: explicit.tasks[id].model, reason: harness.startsWith("copilot") ? "Effort unavailable for this harness; d restores default" : undefined },
       { label: `Task ${id} · dependencies (task IDs)`, path: ["tasks", id, "dependsOn"], type: "list" as const },
       { label: `Task ${id} · parallel permission`, path: ["tasks", id, "parallel"], type: "boolean" as const, choices: ["true", "false"] },
     ]),
@@ -167,7 +167,8 @@ export function settingsPreviewConfirmable(preview: Pick<SettingsPreview, "chang
 }
 
 /** This component owns all modal input and drafts; collector refreshes only replace observations. */
-export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, onConnectionChange, signal, runAction = runDashboardAction, readCatalog = readDashboardCatalog, framed = false, onNavigate, onQuit, onRefresh }: {
+export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, onPlanning, onConnectionChange, signal, runAction = runDashboardAction, readCatalog = readDashboardCatalog, framed = false, onNavigate, onQuit, onRefresh }: {
+  onPlanning?(selection?: import("./settings-types.js").PlanningProjectSelection): void;
   framed?: boolean; onNavigate?(delta: number): void; onQuit?(): void; onRefresh?(): void;
   snapshot: DashboardSnapshot; onClose(): void; onSaved(): void; onConnectionChange?(connection: { store: string; map?: string }): void; onRoles?(featureId: string): void; signal: AbortSignal;
   runAction?: typeof runDashboardAction; readCatalog?: typeof readDashboardCatalog;
@@ -218,8 +219,8 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
   const activeField = settingsEffortField(field, catalog && catalog.harness === field.harness ? catalog.entries : []);
   const modelEntries = [...(catalog?.entries ?? [])];
   const savedModel = valueAt(document?.explicit, field.path);
-  if (typeof savedModel === "string" && !modelEntries.some(entry => entry.selector === savedModel)) modelEntries.push({ selector: savedModel, source: "saved" });
-  const matches = searchCatalog(modelEntries, text);
+  if (typeof savedModel === "string" && !modelEntries.some(entry => entry.selector === savedModel)) modelEntries.push({ selector: savedModel, source: "saved", provenance: ["saved"] });
+  const matches = searchCatalog(modelEntries, text).filter(entry => catalogSelectorAllowed(catalog, entry.selector));
   const action = actionsFor(snapshot, "project").find(item => item.id === "project:store-settings")!;
   const editable = !!target?.editable && document?.target?.editable !== false && !!document && !snapshot.settings?.stale && !document.errors.length;
   const request = async (operation: "read" | "preview" | "apply" | "approval-check", id: string, patch?: SettingsPatch, token?: string) => {
@@ -257,6 +258,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
     return edit ? edit.remove ? undefined : edit.value : target?.kind === "planning-rules" ? document?.explicit : valueAt(document?.explicit, field.path) ?? valueAt(document?.effective, field.path);
   };
   useInput((input, key) => {
+    if (screen === "scope" && input === "p" && onPlanning) { const selected = targets[scopeIndex]?.selection; onPlanning(selected ? { kind: "store", storeRoot: selected.storeRoot, ...(selected.componentId ? { componentId: selected.componentId } : {}) } : undefined); return; }
     if (machine) return;
     if (saving) return;
     if (busy) {
@@ -273,6 +275,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
       if (key.upArrow || key.downArrow) setScopeIndex(index => Math.max(0, Math.min(targets.length - 1, index + (key.upArrow ? -1 : 1))));
       if (key.return && targets[scopeIndex]) {
         const selected = targets[scopeIndex];
+        if (selected.kind === "model-policy" && onPlanning) { onPlanning({ kind: "store", storeRoot: selected.selection.storeRoot, ...(selected.selection.componentId ? { componentId: selected.selection.componentId } : {}) }); return; }
         setTargetId(selected.id); setDocument(undefined); setPreview(undefined); setFieldIndex(0); setError("");
         if (!["runner", "openspec", "planning-rules", "execution", "coordination", "metadata", "machine-map"].includes(selected.kind)) { setError(selected.reason ?? "Editing available in a later phase"); return; }
         setScreen("fields"); void request("read", selected.id);
@@ -375,7 +378,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
     if (key.return || multiline && key.ctrl && input === "s") {
       try {
         if (screen === "cell") { parseSettingsField({ ...field, type: multiline ? "multiline" : "text" }, text); setCollection(previous => previous.map((item, index) => index === row ? item.map((value, i) => i === cell ? text : value) : item)); setScreen("collection"); }
-        else { stage({ path: field.path, value: parseSettingsField(activeField, modelIndex === undefined ? text : matches[modelIndex]?.selector ?? text) }); setScreen("fields"); }
+        else { const value = modelIndex === undefined ? text : matches[modelIndex]?.selector ?? text; if (field.type === "model" && !catalogSelectorAllowed(catalog, value)) { setError("Model is blocked by access policy"); return; } stage({ path: field.path, value: parseSettingsField(activeField, value) }); setScreen("fields"); }
         setError("");
       } catch (failure) { setError((failure as Error).message); }
       return;
@@ -458,7 +461,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
       filters: `${target?.path ?? selectedStoreRoot ?? "No Store selected · --store PATH"}${refs ? ` · ${refs}` : ""}`,
       error: error || (snapshot.settings?.stale ? "Stale settings inventory; refresh before saving" : document?.errors.join("; ") || target?.reason || ""),
       lines, footer: [
-        screen === "scope" ? "↑↓ Enter open · m machine · ←→ · q" : screen === "fields" ? "↑↓ fields · Enter edit · Esc back" : screen === "preview" ? preview && editable && settingsPreviewConfirmable(preview.result) ? "↑↓ scroll · Enter save · Esc cancel" : "↑↓ scroll · Esc cancel" : screen === "edit" || screen === "cell" ? multiline ? "Arrows move · Ctrl+S stage · Esc back" : "Type · ↑↓ choose · Enter · Esc back" : screen === "collection" ? "↑↓ ←→ · Enter edit · s stage · Esc" : "↑↓ scroll · Esc back",
+        screen === "scope" ? "↑↓ Enter · p Planning & Models · m machine" : screen === "fields" ? "↑↓ fields · Enter edit · Esc back" : screen === "preview" ? preview && editable && settingsPreviewConfirmable(preview.result) ? "↑↓ scroll · Enter save · Esc cancel" : "↑↓ scroll · Esc cancel" : screen === "edit" || screen === "cell" ? multiline ? "Arrows move · Ctrl+S stage · Esc back" : "Type · ↑↓ choose · Enter · Esc back" : screen === "collection" ? "↑↓ ←→ · Enter edit · s stage · Esc" : "↑↓ scroll · Esc back",
         screen === "scope" ? "←→ views · r refresh · q exit · m THIS MACHINE · i pinned evidence" : footer,
       ],
     });
@@ -472,6 +475,3 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
     <Text color="green" wrap="wrap">{footer}</Text>
   </Box>;
 }
-
-
-

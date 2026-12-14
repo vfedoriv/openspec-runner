@@ -37,20 +37,22 @@ test("failed lifecycle retains bounded child evidence without retrying", async (
 test("timeout and unobserved requested cancellation cannot pass", async () => {
   const { runLifecycle } = await import("./live/lifecycle-acceptance.mjs");
   for (const evidence of [{ exitCode: 0, timedOut: true }, { exitCode: 0, timedOut: false, interrupted: false }]) {
-    const result = await runLifecycle({ agent: "copilot", scenario: "cancel", model: "auto", infer: true, cancel: true, timeoutMs: 100 }, {
+    const result = await runLifecycle({ agent: "copilot", scenario: "cancel", model: "gpt-5", infer: true, cancel: true, timeoutMs: 100 }, {
       invoke: async () => ({ stdout: "", evidence: { ...evidence, remainingBeforeCleanup: [], processObservationSupported: true } }),
     });
     assert.equal(result.status, "FAIL");
   }
 });
 
-test("shared real fixture initializes explicit Copilot model without Codex configuration", async () => {
+test("shared real fixture initializes explicit Copilot model without Codex configuration", async t => {
+  const { featureFixture } = await import("./helpers/feature-fixture.mjs");
+  featureFixture(t);
   const { fixture } = await import("./live/acceptance-fixture.mjs");
   const root = mkdtempSync(join(tmpdir(), "lifecycle-fixture-"));
-  fixture(root, "auto", { agent: "copilot" });
+  fixture(root, "gpt-5", { agent: "copilot" });
   const config = JSON.parse(readFileSync(join(root, "openspec/runner.yaml"), "utf8"));
   assert.equal(config.defaultAgent, "copilot");
-  assert.equal(config.agents.copilot.defaultModel, "auto");
+  assert.equal(config.agents.copilot.defaultModel, "gpt-5");
   assert.equal(config.agents.codex, undefined);
 });
 
@@ -62,9 +64,16 @@ test("invalid-model acceptance requires model rejection rather than unrelated st
   assert.equal(isModelRejection("The model runner-invalid-model-never-exists does not exist"), true);
 });
 
-test("hooks-disabled scenario accepts exact early launch rejection without any worker", async () => {
+test("hooks-disabled scenario accepts exact early launch rejection without any worker", async t => {
+  const { featureFixture, executable } = await import("./helpers/feature-fixture.mjs");
+  const f = featureFixture(t);
+  executable(join(f.bin, "copilot"), `
+if(process.argv.includes('--version')) { console.log('fixture 1.0.0'); process.exit(0); }
+if(process.argv.includes('--help')) { console.log('--model --trust-folder --prompt --add-dir --allow-tool'); process.exit(0); }
+throw new Error('Hooks-disabled fixture must never invoke a worker');
+`);
   const { runLifecycle } = await import("./live/lifecycle-acceptance.mjs");
-  const result = await runLifecycle({ agent: "copilot", scenario: "hooks-disabled", model: "auto", infer: true, timeoutMs: 30000 });
+  const result = await runLifecycle({ agent: "copilot", scenario: "hooks-disabled", model: "gpt-5", infer: true, timeoutMs: 30000 });
   if (process.platform !== "linux") {
     assert.equal(result.status, "BLOCKED");
     assert.equal(result.child.exitCode, 0);
@@ -120,11 +129,13 @@ test("planner rejects unsupported selectors, Codex substitution, and invented ef
   }
 });
 
-test("repair acceptance fixture plants an independently reviewable LF policy defect", async () => {
+test("repair acceptance fixture plants an independently reviewable LF policy defect", async t => {
+  const { featureFixture } = await import("./helpers/feature-fixture.mjs");
+  featureFixture(t);
   const { fixture } = await import("./live/acceptance-fixture.mjs");
   const { existsSync } = await import("node:fs");
   const root = mkdtempSync(join(tmpdir(), "lifecycle-repair-fixture-"));
-  fixture(root, "auto", { agent: "copilot", scenario: "repair" });
+  fixture(root, "gpt-5", { agent: "copilot", scenario: "repair" });
   assert.equal(existsSync(join(root, ".gitattributes")), false);
   assert.match(readFileSync(join(root, "openspec/changes/verify-runner/specs/greeting/spec.md"), "utf8"), /SHALL track.*gitattributes/);
   assert.match(readFileSync(join(root, "openspec/changes/verify-runner/tasks.md"), "utf8"), /independent whole-feature review/);
@@ -181,7 +192,7 @@ test("recovery permits explicit retry but rejects an unproved verified receipt",
   const { writeFileSync } = await import("node:fs");
   assert.equal(parseLifecycleArgs(["recovery", "--model", "auto", "--infer", "--cancel", "--retry"], "copilot").retry, true);
   for (const scenario of ["recovery", "recovery-abrupt"]) {
-    const result = await runLifecycle({ agent: "copilot", scenario, model: "auto", infer: true, cancel: true }, { invoke: async (_, args) => {
+    const result = await runLifecycle({ agent: "copilot", scenario, model: "gpt-5", infer: true, cancel: true }, { invoke: async (_, args) => {
       writeFileSync(join(args[2], "receipt.json"), JSON.stringify({ scenario, verified: true }));
       return { evidence: { exitCode: 0, remainingBeforeCleanup: [], processObservationSupported: true } };
     } });

@@ -200,9 +200,9 @@ test("collector metadata records missing worktree and valid capacity and harness
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs"); const { join } = await import("node:path"); const { tmpdir } = await import("node:os"); const { execFileSync } = await import("node:child_process"); const { loadPlan } = await import("../dist/plan.js"); const { repository } = await import("../dist/system.js");
   const root = mkdtempSync(join(tmpdir(), "dashboard-ui-metadata-")); t.after(() => rmSync(root, { recursive: true, force: true }));
   execFileSync("git", ["init", "-b", "main"], { cwd: root, stdio: "ignore" }); mkdirSync(join(root, "openspec/changes/demo"), { recursive: true });
-  writeFileSync(join(root, "openspec/runner.yaml"), "version: 1\n"); writeFileSync(join(root, "openspec/changes/demo/tasks.md"), "- [ ] 1.1 First\n"); writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), "version: 1\ntasks:\n  1.1: {}\n");
+  writeFileSync(join(root, "openspec/runner.yaml"), "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\n"); writeFileSync(join(root, "openspec/changes/demo/tasks.md"), "- [ ] 1.1 First\n"); writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), "version: 2\ntasks:\n  1.1: {}\n");
   const repo = repository(root); mkdirSync(repo.stateDir, { recursive: true });
-  writeFileSync(join(repo.stateDir, "demo.json"), JSON.stringify({ version: 1, change: "demo", fingerprint: loadPlan(root, "demo").fingerprint, integration: { path: root, branch: "main", base: "base" }, head: "head", baseline: [], attempts: [{ id: "missing", task: "1.1", description: "First", fingerprint: "f", settings: { model: "m", reasoningEffort: "high" }, phase: "running", terminal: {}, path: join(root, "missing"), branch: "a", base: "base" }] }));
+  writeFileSync(join(repo.stateDir, "demo.json"), JSON.stringify({ version: 2, batches: [{ id: "batch", harness: "codex", attempts: ["missing"] }], change: "demo", fingerprint: loadPlan(root, "demo").fingerprint, integration: { path: root, branch: "main", base: "base" }, head: "head", baseline: [], attempts: [{ modelPolicy: null, id: "missing", task: "1.1", description: "First", fingerprint: "f", settings: { model: "m", effort: "high" }, phase: "running", terminal: {}, path: join(root, "missing"), branch: "a", base: "base" }] }));
   const { collectDashboard } = await import("../dist/dashboard-reader.js"); const result = collectDashboard({ cwd: root });
   assert.equal(result.sessions[0].worktreeAvailable, false);
   assert.equal(result.repository.maxParallel, 4); assert.equal(result.tasks[0].harness, "codex");
@@ -491,13 +491,13 @@ test("Settings managed roles navigation uses the explicitly opened feature inste
   assert.match(output, /Beta-approved/); assert.doesNotMatch(output, /Alpha-approved|collision-model/);
 });
 
-test("Store is the sixth dashboard view without assignment rows", async () => {
+test("Planning and Store are top-level dashboard views without assignment rows", async () => {
   const { dashboardViews, selectDashboardRows } = await import("../dist/dashboard-view.js");
-  assert.deepEqual(dashboardViews, ["Overview", "Attention", "Features", "Sessions", "Assignments", "Store"]);
+  assert.deepEqual(dashboardViews, ["Overview", "Attention", "Features", "Sessions", "Assignments", "Planning", "Store"]);
   assert.deepEqual(selectDashboardRows(snapshot, "Store", filters), []);
 });
 
-test("Store top tab cycles six views and owns idle shortcuts without a selected Store", async t => {
+test("Store top tab cycles seven views and owns idle shortcuts without a selected Store", async t => {
   const React = await import("react"), { render } = await import("ink"), { DashboardUi } = await import("../dist/dashboard-ui.js"), { PassThrough, Writable } = await import("node:stream");
   const stdin = new PassThrough(); stdin.isTTY = true; stdin.setRawMode = () => stdin;
   let output = "", quits = 0, refreshes = 0;

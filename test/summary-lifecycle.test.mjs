@@ -6,7 +6,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 test("summary-only disk failure preserves completion and retry source identity", async t => {
-  const f = featureFixture(t); f.approve(); await f.review(); f.f.approveFinal("demo", f.f.finalPreview("demo").token);
+  const f = featureFixture(t); (await f.approve()); await f.review(); f.f.approveFinal("demo", f.f.finalPreview("demo").token);
   writeFileSync(join(f.r.repo.stateDir, "summaries"), "blocked directory");
   const result = f.f.archive("demo");
   assert.equal(result.completed, true); assert.equal(result.summary.basic, "failed");
@@ -16,7 +16,7 @@ test("summary-only disk failure preserves completion and retry source identity",
 
 test("successful local archival automatically saves a feature summary outside the runner lock", async t => {
   const f = featureFixture(t);
-  f.approve(); await f.review();
+  (await f.approve()); await f.review();
   const p = f.f.finalPreview("demo"); f.f.approveFinal("demo", p.token);
   const result = f.f.archive("demo");
   assert.equal(result.completed, true);

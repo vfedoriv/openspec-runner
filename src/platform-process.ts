@@ -1,3 +1,4 @@
+import { windowsHelper } from "./windows-helper.js";
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, readlinkSync } from "node:fs";
 import { probeLinuxSignals, signalLinuxIdentity } from "./linux-signal.js";
@@ -8,10 +9,7 @@ function validPid(pid: number): boolean { return Number.isSafeInteger(pid) && pi
 function snapshot(pid?: number): ProcessIdentity[] | undefined {
   try {
     if (process.platform === "win32") {
-      const script = `$ErrorActionPreference='Stop'; $rows=Get-CimInstance Win32_Process${pid ? ` -Filter 'ProcessId = ${pid}'` : ""} | ForEach-Object { if ($_.CreationDate -and $_.ProcessId -gt 0) { @{pid=[int]$_.ProcessId; parentPid=[int]$_.ParentProcessId; createdAt=$_.CreationDate.ToUniversalTime().ToString('o')} } }; ConvertTo-Json -Compress -InputObject @($rows)`;
-      const shell = join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe");
-      const output = execFileSync(shell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", windowsHide: true, timeout: 10000, maxBuffer: 4 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
-      const rows: ProcessIdentity[] = JSON.parse(output.replace(/^\uFEFF/, ""));
+      const rows = windowsHelper<ProcessIdentity[]>({ operation: "processes", pid }, 10000);
       if (!Array.isArray(rows) || rows.some(row => !validPid(row.pid) || typeof row.createdAt !== "string" || !row.createdAt)) return undefined;
       return rows;
     }
@@ -57,8 +55,18 @@ export function observeDescendants(pid: number, createdAt?: string): ProcessIden
 }
 /** A vanished Windows root retains parent IDs in its orphaned children. */
 export function windowsTreeIsGone(pid: number, createdAt: string): boolean {
-  const rows = observeDescendants(pid, createdAt);
-  return !!rows && rows.every(row => processIsGone(row.pid));
+  // Interpreter reuse makes observation fast enough to see children still
+  // completing shutdown after their parent exits. Bound the settling period
+  // and re-observe every identity, retaining uncertainty for surviving trees.
+  const deadline = Date.now() + 1000;
+  do {
+    const rows = observeDescendants(pid, createdAt);
+    if (!rows) return false;
+    if (rows.every(row => processIsGone(row.pid))) return true;
+    if (!processIsGone(pid)) return false;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+  } while (Date.now() < deadline);
+  return false;
 }
 export function processIsGone(pid: number): boolean {
   if (!validPid(pid)) return false;

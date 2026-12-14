@@ -22,7 +22,7 @@ function fixture(t) {
   writeFileSync(config, JSON.stringify({ defaultStore: "team", opaque: { nested: true }, telemetry: { anonymousId: "preserved" } }));
   const store = join(root, "store"); mkdirSync(store); mkdirSync(join(store, ".openspec-store")); writeFileSync(join(store, ".openspec-store", "store.yaml"), "version: 1\nid: team\n");
   const registry = join(root, "data", "openspec", "stores"); mkdirSync(registry, { recursive: true }); writeFileSync(join(registry, "registry.yaml"), "original\n");
-  writeFileSync(join(bin, "fake.mjs"), `import fs from 'node:fs';import path from 'node:path'; const a=process.argv.slice(2), root=process.env.FIXTURE_ROOT;fs.appendFileSync(path.join(root,'calls'),JSON.stringify(a)+'\\n');const config=path.join(process.env.XDG_CONFIG_HOME,'openspec','config.json'); const emit=v=>console.log(JSON.stringify(v)); if(a.includes('--version'))console.log(process.env.FAKE_VERSION??'2.1.1');else if(a.includes('--help'))console.log(process.env.FAKE_HELP_MISSING?'':'--json --id --yes --path --init-git --no-init-git --remote --string');else if(a[0]==='config'&&a[1]==='path')console.log(config);else if(a[0]==='config'&&a[1]==='list')console.log(fs.readFileSync(config,'utf8'));else if(a[0]==='config'){const c=JSON.parse(fs.readFileSync(config));if(a[1]==='unset')delete c.defaultStore;else c.defaultStore=a[3];fs.writeFileSync(config,JSON.stringify(c));console.log('updated');}else if(a[1]==='list')emit({stores:fs.existsSync(path.join(root,'removed'))?[]:[{id:'team',root:path.join(root,'store')}],status:[]});else if(a[1]==='doctor')emit({stores:[],status:[]});else {if(process.env.FAKE_PAYLOAD){if(process.env.FAKE_REMOVE)fs.writeFileSync(path.join(root,'removed'),'true');if(process.env.FAKE_WARNING)console.error('upstream warning retained');console.log(process.env.FAKE_PAYLOAD);process.exit(0);}if(process.env.FAKE_MALFORMED){console.log('not-json');process.exit(0);}fs.writeFileSync(path.join(process.env.XDG_DATA_HOME,'openspec','stores','registry.yaml'),'partial');emit({status:[{severity:'error',code:'failed',message:'partial failure'}]});process.exitCode=1;}`);
+  writeFileSync(join(bin, "fake.mjs"), `import fs from 'node:fs';import path from 'node:path'; const a=process.argv.slice(2), root=process.env.FIXTURE_ROOT;fs.appendFileSync(path.join(root,'calls'),JSON.stringify(a)+'\\n');const config=path.join(process.env.XDG_CONFIG_HOME,'openspec','config.json'); const emit=v=>console.log(JSON.stringify(v)); if(a.includes('--version'))console.log(process.env.FAKE_VERSION??'2.1.1');else if(a.includes('--help'))console.log(process.env.FAKE_HELP_MISSING || process.env.FAKE_HELP_COMMAND===a[1]?'':'Usage: openspec '+a.slice(0,-1).join(' ')+' [options]'+String.fromCharCode(10)+'--json --id --yes --path --init-git --no-init-git --remote --string');else if(a[0]==='config'&&a[1]==='path')console.log(config);else if(a[0]==='config'&&a[1]==='list')console.log(fs.readFileSync(config,'utf8'));else if(a[0]==='config'){const c=JSON.parse(fs.readFileSync(config));if(a[1]==='unset')delete c.defaultStore;else c.defaultStore=a[3];fs.writeFileSync(config,JSON.stringify(c));console.log('updated');}else if(a[1]==='list')emit({stores:fs.existsSync(path.join(root,'removed'))?[]:[{id:'team',root:path.join(root,'store')}],status:[]});else if(a[1]==='doctor')emit({stores:[],status:[]});else {if(process.env.FAKE_PAYLOAD){if(process.env.FAKE_REMOVE)fs.writeFileSync(path.join(root,'removed'),'true');if(process.env.FAKE_WARNING)console.error('upstream warning retained');console.log(process.env.FAKE_PAYLOAD);process.exit(0);}if(process.env.FAKE_MALFORMED){console.log('not-json');process.exit(0);}fs.writeFileSync(path.join(process.env.XDG_DATA_HOME,'openspec','stores','registry.yaml'),'partial');emit({status:[{severity:'error',code:'failed',message:'partial failure'}]});process.exitCode=1;}`);
   writeFileSync(join(bin, "openspec.cmd"), '@echo off\nnode "%~dp0fake.mjs" %*\n');
   writeFileSync(join(bin, "openspec"), '#!/usr/bin/env node\nimport "./fake.mjs";\n', { mode: 0o755 });
   const env = { ...process.env, PATH: `${bin}${process.platform === "win32" ? ";" : ":"}${process.env.PATH}`, XDG_CONFIG_HOME: join(root, "config"), XDG_DATA_HOME: join(root, "data"), FIXTURE_ROOT: root };
@@ -47,7 +47,7 @@ test("preview binds raw config and metadata and late setup destination; ID misma
   }
   assert.equal(f.run(`import fs from 'node:fs';const op={kind:'setup',id:'new',path:${JSON.stringify(join(f.root,"new"))},initGit:false};const p=api.editStoreConnections(op);fs.mkdirSync(op.path);try{api.editStoreConnections(op,p.token);console.log('false')}catch(e){console.log(JSON.stringify(/new ID|absent|stale/.test(e.message)))}`), true);
   assert.equal(f.run(`try{api.editStoreConnections({kind:'register',id:'wrong',path:${JSON.stringify(f.store)},createMetadata:false});console.log('false')}catch(e){console.log(JSON.stringify(/mismatch|different/.test(e.message)))}`), true);
-  assert.equal(f.run(`try{api.readStoreConnections();console.log('false')}catch(e){console.log(JSON.stringify(/2.1.1/.test(e.message)))}`, { FAKE_VERSION: "2.0.0" }), true);
+  assert.equal(f.run(`try{api.editStoreConnections({kind:"unregister",id:"team"});console.log('false')}catch(e){console.log(JSON.stringify(/2.1.1/.test(e.message)))}`, { FAKE_VERSION: "2.0.0" }), true);
 });
 test("actual runner CLI reads, previews and confirms through isolated upstream executable", t => {
   const f = fixture(t), entry = resolve("bin/openspec-runner.js");
@@ -108,4 +108,41 @@ test("structured mutation success requires supported outcome and matching postst
   }
   const payload = { store: {id:"team",root:f.store}, registry: {path:join(f.root,"data","openspec","stores","registry.yaml"),removed:true}, files:{deleted:false,deleted_path:null,left_on_disk:f.store},status:[] };
   const success = f.run('const op={kind:"unregister",id:"team"};const p=api.editStoreConnections(op);console.log(JSON.stringify(api.editStoreConnections(op,p.token)))', {FAKE_PAYLOAD:JSON.stringify(payload),FAKE_REMOVE:"1",FAKE_WARNING:"1"});assert.equal(success.applied,true);assert.match(success.stderr,/upstream warning retained/);
+});
+
+
+test("Store mutations probe only their selected command and unknown versions remain inspectable", t => {
+  const f = fixture(t);
+  for (const version of ["2.1.1", "2.3.0", "2.4.0"]) {
+    const preview = f.run('console.log(JSON.stringify(api.editStoreConnections({kind:"default-store",id:"team"})))', { FAKE_VERSION: version, FAKE_HELP_COMMAND: "setup" });
+    assert.equal(preview.applied, false);
+    assert.equal(preview.before.version, version);
+  }
+  assert.equal(f.run('console.log(JSON.stringify(api.readStoreConnections()))', { FAKE_VERSION: "3.0.0" }).version, "3.0.0");
+  for (const kind of ["register", "unregister", "setup", "default-store"]) {
+    const op = kind === "register" ? { kind, path: f.store, createMetadata: false } : kind === "setup" ? { kind, id: "new", path: join(f.root, "new"), initGit: false } : { kind, id: "team" };
+    assert.equal(f.run(`try{api.editStoreConnections(${JSON.stringify(op)});console.log("false")}catch(error){console.log(JSON.stringify(/capability/.test(error.message)))}`, { FAKE_HELP_COMMAND: kind === "default-store" ? "set" : kind }), true);
+  }
+  const calls = readFileSync(join(f.root, "calls"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.equal(calls.filter(args => ["register", "unregister", "setup", "set"].includes(args[1]) && !args.includes("--help")).length, 0);
+});
+
+
+test("missing unset help blocks default clearing before any mutation", t => {
+  const f = fixture(t);
+  assert.equal(f.run('try{api.editStoreConnections({kind:"default-store",id:null});console.log("false")}catch(error){console.log(JSON.stringify(/config unset capability/.test(error.message)))}', { FAKE_HELP_COMMAND: "unset" }), true);
+  assert.equal(JSON.parse(readFileSync(f.config, "utf8")).defaultStore, "team");
+  const calls = readFileSync(join(f.root, "calls"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.equal(calls.filter(args => args[1] === "unset" && !args.includes("--help")).length, 0);
+});
+
+test("unregister impact recognizes scalar and dedicated checkout map pointers", t => {
+  const f = fixture(t); mkdirSync(join(f.store, "openspec"));
+  const path = join(f.store, "openspec", "config.yaml");
+  for (const pointer of ["store: team\n", "store:\n  id: team\n  checkout: dedicated\n"]) {
+    writeFileSync(path, pointer);
+    const result = f.run('console.log(JSON.stringify(api.editStoreConnections({kind:"unregister",id:"team"})))');
+    assert.ok(result.before.localReferences.some(reference => reference.id === "team" && reference.path === path));
+    assert.equal(readFileSync(path, "utf8"), pointer);
+  }
 });

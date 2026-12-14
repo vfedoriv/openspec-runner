@@ -16,18 +16,19 @@ test("Git-only Store observation detects semantic drift without treating progres
   assert.notEqual(current().fingerprint, source.fingerprint);
 });
 
-test("older Store pins retain fingerprints and fail closed on additions with unknown selectors", t => {
-  const f = storePlanningFixture(t), input = f.input();
-  const source = pinStorePlan({ ...input, kind: "store" });
-  assert.equal(source.selections, undefined);
-  assert.deepEqual(pinStorePlan({ ...source, storeRoot: f.storeRoot, execute: input.execute }), source);
+test("older Store pins require regeneration without adopting their selector scope", t => {
+  const f = storePlanningFixture(t), input = f.input(), source = pinStorePlan(input);
+  const { selections, ...legacy } = source;
+  assert.ok(selections.includes("components/api/openspec/model-policy.yaml"));
+  const bytes = JSON.stringify(legacy);
+  const check = () => assert.throws(() => readStorePlanRevision({ storeRoot: f.storeRoot, source: legacy, revision: git(f.storeRoot, "rev-parse", "HEAD") }), /regenerate|renew approval/i);
+  check();
   f.write("components/api/openspec/changes/demo/tasks.md", "- [x] 1.1 Deliver change\n");
   f.write("components/web/guidance.md", "Unrelated component progress\n");
-  git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Progress");
-  assert.equal(readStorePlanRevision({ storeRoot: f.storeRoot, source, revision: git(f.storeRoot, "rev-parse", "HEAD") }).fingerprint, source.fingerprint);
+  git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Progress"); check();
   f.write("components/api/contracts/new.md", "Potential custom input\n");
-  git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Add potentially selected input");
-  assert.throws(() => readStorePlanRevision({ storeRoot: f.storeRoot, source, revision: git(f.storeRoot, "rev-parse", "HEAD") }), /scope.*stale|renew approval/i);
+  git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Add potentially selected input"); check();
+  assert.equal(JSON.stringify(legacy), bytes);
 });
 
 test("Store pins retain custom selector roots for Git-only freshness checks", t => {

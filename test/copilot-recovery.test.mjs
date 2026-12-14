@@ -26,7 +26,7 @@ test("public Linux attempt cancellation retains failed evidence and permits a fr
  assert.ok(a.worker.launcher.exitedAt); assert.equal(a.worker.completion, undefined); assert.ok(a.worker.linuxStop);
  assert.equal(a.session, 'session-'+a.id); assert.ok(existsSync(a.path)); assert.ok(existsSync(a.worker.log));
  x.preview(); assert.throws(() => x.r.integrate('demo',['1.1']), /completed|report|failed|exit/i);
- const replacement = x.r.launch('demo',['1.1'],copilotSettings,undefined,true,undefined,"copilot")[0];
+ const replacement = (await x.r.launch('demo',['1.1'],copilotSettings,undefined,true,undefined,"copilot"))[0];
  assert.notEqual(replacement.id,a.id);
  const before = readFileSync(x.r.path('demo'),'utf8');
  const old = new Runner(a.path);
@@ -129,7 +129,10 @@ test("unprepared historical Linux roots remain blocked after disappearing", { sk
  await x.reconcile();assert.throws(x.preview,/stopped|active|worker|attempt/i);
  assert.equal(x.current().worker.linuxStop,undefined);assert.equal(x.current().worker.completion,undefined);
  assert.equal(x.current().worker.launcher.exitedAt,undefined);
- const before=readFileSync(x.r.path('demo'),'utf8');assert.throws(x.prepare,/roots disappeared|Python 3.*pidfd/i);
+ const before=readFileSync(x.r.path('demo'),'utf8');
+ // A host without coherent provenance cannot establish the exact binding needed
+ // to reach the disappeared-root check; it must refuse before any signal too.
+ assert.throws(x.prepare,a.worker.linuxIdentity ? /roots disappeared|Python 3.*pidfd/i : /Copilot cancellation lacks exact session\/report\/root-stop binding/);
  assert.equal(readFileSync(x.r.path('demo'),'utf8'),before);
 });
 

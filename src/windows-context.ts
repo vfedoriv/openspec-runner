@@ -1,11 +1,9 @@
-import { execFileSync } from "node:child_process";
+import { windowsHelper } from "./windows-helper.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import { assignmentContexts, type ComponentBinding } from "./component-state.js";
 import type { ContextFile } from "./openspec-context.js";
-import { resolveCommand } from "./platform-command.js";
 import { atomic, json } from "./system.js";
 
 interface ContextRequest {
@@ -22,15 +20,10 @@ const deleteChild = 64;
 const deleteObject = 65536;
 const changeAttributes = 16 | 256;
 const writeData = 2 | 4;
-const helper = fileURLToPath(new URL("../bin/windows-context.ps1", import.meta.url));
 
 function windows<T>(input: object): T {
   try {
-    const invocation = resolveCommand({ executable: "pwsh.exe", args: ["-NoProfile", "-NonInteractive", "-File", helper], cwd: process.cwd() });
-    return JSON.parse(execFileSync(invocation.executable, invocation.args, {
-      env: invocation.env, input: JSON.stringify(input), encoding: "utf8", windowsHide: true,
-      timeout: 60000, maxBuffer: 16 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"],
-    }));
+    return windowsHelper<T>(input);
   } catch (error) {
     const failure = error as { stderr?: string; message?: string };
     throw new Error(`Windows delegated-context protection could not be verified: ${failure.stderr?.trim() || failure.message}`);

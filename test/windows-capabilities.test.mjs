@@ -13,7 +13,7 @@ test("Windows rejects missing caller and protected-context capabilities before m
   execFileSync("git", ["init", root], { stdio: "ignore" });
   mkdirSync(join(root, "openspec/changes/demo"), { recursive: true });
   writeFileSync(join(root, "openspec/changes/demo/tasks.md"), "- [ ] 1.1 Task\n");
-  writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), "version: 1\ntasks:\n  '1.1': {}\n");
+  writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), "version: 2\ntasks:\n  '1.1': {}\n");
   const component = new Component({ root, repository: "test" }), prior = process.env.HERDR_ENV;
   delete process.env.HERDR_ENV;
   try { assert.throws(() => terminalAdapter(root, "herdr"), /HERDR_ENV/); }

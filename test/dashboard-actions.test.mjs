@@ -97,7 +97,7 @@ test("coordination authority blockers prevent previews even with explicit settin
 });
 
 test("fully explicit unmanaged assignments avoid calling-session overrides", () => {
-  const s = snapshot(); s.tasks[0].assignment = { model: "explicit", reasoningEffort: "high", dependsOn: [], parallel: false };
+  const s = snapshot(); s.tasks[0].assignment = { model: "explicit", effort: "high", dependsOn: [], parallel: false };
   const a = actionsFor(s, s.tasks[0].id).find(a => a.id.endsWith(":launch-preview"));
   assert.deepEqual(previewCommand(s, a, { taskIds: ["1.1"] }), ["launch", "change", "--tasks", "1.1", "--dry-run", "--json"]);
 });
@@ -122,7 +122,8 @@ test("child cancellation stops promptly while streams remain separate and saniti
 });
 
 test("unresponsive action child times out without accepting partial output", async () => {
-  await assert.rejects(runnerModule.dashboardChild(process.execPath, ["-e", "process.stdout.write('partial');setInterval(()=>{},1000)"], process.cwd(), new AbortController().signal), /timed out after 30 seconds/);
+  assert.equal(runnerModule.dashboardChildTimeoutMs, 30000);
+  await assert.rejects(runnerModule.dashboardChild(process.execPath, ["-e", "process.stdout.write('partial');setInterval(()=>{},1000)"], process.cwd(), new AbortController().signal, false, undefined, false, 500), /timed out after 500 milliseconds/);
 });
 
 test("finished ambiguous manual missing and feature-role sessions cannot auto resume", () => {
@@ -148,12 +149,12 @@ test("focus preserves the exact historical attempt and never creates or resumes 
   t.after(() => rmSync(root, { recursive: true, force: true }));
   execFileSync("git", ["init", "-b", "main"], { cwd: root, stdio: "ignore" });
   mkdirSync(join(root, "openspec/changes/demo"), { recursive: true });
-  writeFileSync(join(root, "openspec/runner.yaml"), "version: 1\n");
+  writeFileSync(join(root, "openspec/runner.yaml"), "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\n");
   writeFileSync(join(root, "openspec/changes/demo/tasks.md"), "- [ ] 1.1 First\n");
-  writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), '{"version":1,"tasks":{"1.1":{}}}');
+  writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), '{"version":2,"tasks":{"1.1":{}}}');
   const repo = repository(root); mkdirSync(repo.stateDir, { recursive: true });
-  const old = { id: "old", task: "1.1", description: "First", fingerprint: "f", settings: { model: "m", reasoningEffort: "high" }, phase: "running", session: "old-session", terminal: {}, path: root, branch: "old", base: "base" };
-  const state = { version: 1, change: "demo", fingerprint: loadPlan(root, "demo").fingerprint, head: "head", integration: { path: root, branch: "main", base: "base" }, baseline: [], attempts: [old, { ...old, id: "new", session: "new-session" }] };
+  const old = { modelPolicy: null, id: "old", task: "1.1", description: "First", fingerprint: "f", settings: { model: "m", effort: "high" }, phase: "running", session: "old-session", terminal: {}, path: root, branch: "old", base: "base" };
+  const state = { version: 2, batches: [{ id: "batch", harness: "codex", attempts: ["old", "new"] }], change: "demo", fingerprint: loadPlan(root, "demo").fingerprint, head: "head", integration: { path: root, branch: "main", base: "base" }, baseline: [], attempts: [old, { ...old, id: "new", session: "new-session" }] };
   const path = join(repo.stateDir, "demo.json"); writeFileSync(path, JSON.stringify(state));
   const selected = collectDashboard({ cwd: root }), action = actionsFor(selected, "local:demo:attempt:old").find(a => a.kind === "focus");
   const before = readFileSync(path, "utf8"), refs = execFileSync("git", ["for-each-ref"], { cwd: root, encoding: "utf8" });
@@ -208,7 +209,7 @@ function audit(root) {
 
 test("launch retry review and repair CLI previews preserve repository and runtime bytes", async t => {
   const fixture = featureFixture(t, { unchecked: true });
-  fixture.approve();
+  (await fixture.approve());
   const run = async suffix => {
     const s = collectDashboard({ cwd: fixture.root });
     const target = suffix === "retry" ? s.tasks[0].id : s.features[0].id;
@@ -294,7 +295,8 @@ test("dashboard manages approval, review, repair, final approval and archive", a
   assert.equal(fixture.f.read("demo").approval.maxFixRounds, 2);
   await runnerModule.runDashboardAction({ ...fromForm, confirmation: formPreview.confirmation });
   assert.equal(fixture.f.read("demo").approval.maxFixRounds, 3);
-  assert.equal(fixture.f.read("demo").approval.tasks["1.1"].model, "new-default");
+  assert.equal(fixture.f.read("demo").approval.implementation.model, "new-default");
+  assert.equal(fixture.f.read("demo").approval.tasks["1.1"].model, "test-model", "completed task retains its historical approved tuple");
   assert.equal(fixture.f.read("demo").approval.review.effort, undefined);
   assert.equal(fixture.f.read("demo").approval.repair.harness, "codex");
   fixture.control({ findings: [blocker] });
@@ -436,3 +438,17 @@ test("Store settings trusted action routes both upstream kinds and configured ag
     }
   }
 });
+
+ test("task execution editor sends typed remove and explicit default patches", async t => {
+  const childProcess = await import("node:child_process"), { syncBuiltinESMExports } = await import("node:module");
+  const root = mkdtempSync(join(tmpdir(), "dashboard-assignment-patch-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fake = join(root, "fake.mjs");
+  writeFileSync(fake, `let input='';for await(const chunk of process.stdin)input+=chunk;console.log(JSON.stringify({token:'token',changes:[{}],diff:JSON.stringify(JSON.parse(input))}));`);
+  const spawn = childProcess.default.spawn;
+  childProcess.default.spawn = (command, args, options) => spawn(process.execPath, [fake, ...args.slice(1)], options); syncBuiltinESMExports();
+  t.after(() => { childProcess.default.spawn = spawn; syncBuiltinESMExports(); });
+  const s = snapshot(); s.repository.root = root;
+  const action = actionsFor(s, s.tasks[0].id).find(action => action.id.endsWith(":edit-models"));
+  const result = await runnerModule.runDashboardAction({ snapshot: s, action, signal: new AbortController().signal, input: { taskIds: ["1.1"], model: ":inherit", effort: ":default" } });
+  assert.ok(result.text.includes(JSON.stringify({ changes: [{ path: ["tasks", "1.1", "model"], remove: true }, { path: ["tasks", "1.1", "effort"], value: null }] })));
+ });

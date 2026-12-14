@@ -4,6 +4,7 @@ import { mkdtemp, readFile, writeFile, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs, runDiscovery, boundedChild, sanitize, discoverySucceeded } from "./live/model-discovery.mjs";
+const envelope = catalog => ({ harness: catalog.harness, scope: "current", policy: null, diagnostics: [], catalog });
 
 test("driver validates before side effects and rejects inference switches", async () => {
   for (const args of [[], ["--agent", "copilot", "--cwd", "/tmp", "--model", "auto"], ["--agent", "claude", "--cwd", "/tmp", "--worker"]]) assert.throws(() => parseArgs(args));
@@ -14,7 +15,7 @@ test("driver validates before side effects and rejects inference switches", asyn
 test("driver forwards exact independent scopes and retains allowlisted evidence without inference", async t => {
   const root = await mkdtemp(join(tmpdir(), "discovery-test-")); t.after(() => rm(root, { recursive: true, force: true }));
   const script = join(root, "fake.mjs");
-  await writeFile(script, 'import fs from "node:fs";if(JSON.stringify(process.argv.slice(2))!==JSON.stringify(["models","--agent","claude","--catalog","--json"])) {fs.writeFileSync("INFERENCE_MARKER","bad");process.exit(90)};console.log(JSON.stringify({harness:"claude",status:"available",scope:process.cwd(),entries:[{selector:"exact-alias",source:"discovered"}],secret:"NEVER_RETAIN"}));');
+  await writeFile(script, 'import fs from "node:fs";if(JSON.stringify(process.argv.slice(2))!==JSON.stringify(["models","--agent","claude","--catalog","--json"])) {fs.writeFileSync("INFERENCE_MARKER","bad");process.exit(90)};console.log(JSON.stringify({harness:"claude",scope:"current",policy:null,diagnostics:[],catalog:{harness:"claude",status:"available",scope:process.cwd(),entries:[{selector:"exact-alias",source:"discovered"}],secret:"NEVER_RETAIN"}}));');
   const result = await runDiscovery({ agent: "claude", cwd: root, workerCwd: tmpdir() }, { evidenceRoot: root, runner: script });
   assert.deepEqual(result.scopes.map(x => x.cwd), [root, tmpdir()]);
   await assert.rejects(access(join(root,"INFERENCE_MARKER")));
@@ -75,7 +76,7 @@ test("requested interrupt requires readiness, exact interrupted exit and absolut
 test("catalog rejects tainted metadata instead of retaining arbitrary JSON", async t => {
   const root = await mkdtemp(join(tmpdir(), "discovery-taint-")); t.after(() => rm(root, {recursive:true,force:true}));
   for(const patch of [{fetchedAt:{token:"NEVER_RETAIN"}},{fetchedAt:"secret=NEVER_RETAIN"},{entries:[{selector:"auto",source:"discovered",effortSupport:{token:"NEVER_RETAIN"}}]},{entries:[{selector:"auto",source:"discovered",efforts:[{token:"NEVER_RETAIN"}]}]}]) {
-    const stdout=JSON.stringify({harness:"copilot",status:"available",scope:root,entries:[{selector:"auto",source:"discovered"}],...patch});
+    const stdout=JSON.stringify(envelope({harness:"copilot",status:"available",scope:root,entries:[{selector:"auto",source:"discovered"}],...patch}));
     const result=await runDiscovery({agent:"copilot",cwd:root},{evidenceRoot:root,invoke:async()=>({stdout,evidence:{exitCode:0,remainingBeforeCleanup:[]}})});
     assert.equal(result.scopes[0].validCatalog,false);
     assert.ok(!(await readFile(join(result.evidenceDir,"result.json"),"utf8")).includes("NEVER_RETAIN"));
@@ -114,7 +115,7 @@ test("discovery requires affirmative process observation even with a valid catal
   const root = await mkdtemp(join(tmpdir(), "discovery-observation-")); t.after(() => rm(root, { recursive: true, force: true }));
   for (const supported of [false, undefined, true]) {
     const result = await runDiscovery({ agent: "codex", cwd: root }, { evidenceRoot: root, invoke: async () => ({
-      stdout: JSON.stringify({ harness: "codex", status: "available", scope: root, entries: [{ selector: "model", source: "discovered" }] }),
+      stdout: JSON.stringify(envelope({ harness: "codex", status: "available", scope: root, entries: [{ selector: "model", source: "discovered" }] })),
       evidence: { exitCode: 0, remainingBeforeCleanup: [], processObservationSupported: supported },
     }) });
     assert.equal(discoverySucceeded(result), supported === true);
@@ -167,7 +168,7 @@ test("explicit interruption signal is validated and SIGTERM requires exit 143", 
 
 test("discovery retains provider label separately from selectors and unobserved runtime model", async t => {
   const root=await mkdtemp(join(tmpdir(),"discovery-label-"));t.after(()=>rm(root,{recursive:true,force:true}));
-  const result=await runDiscovery({agent:"copilot",cwd:root},{evidenceRoot:root,invoke:async (_command,args)=>({stdout:args[0]==="--version"?"1.0.114":JSON.stringify({harness:"copilot",status:"available",scope:root,entries:[{selector:"opaque:auto",label:"Copilot Fusion",source:"discovered",effortSupport:"unsupported"}]}),evidence:{exitCode:0,processObservationSupported:true,remainingBeforeCleanup:[]}})});
+  const result=await runDiscovery({agent:"copilot",cwd:root},{evidenceRoot:root,invoke:async (_command,args)=>({stdout:args[0]==="--version"?"1.0.114":JSON.stringify(envelope({harness:"copilot",status:"available",scope:root,entries:[{selector:"opaque:auto",label:"Copilot Fusion",source:"discovered",effortSupport:"unsupported"}]})),evidence:{exitCode:0,processObservationSupported:true,remainingBeforeCleanup:[]}})});
   assert.deepEqual(result.scopes[0].catalog.entries,[{selector:"opaque:auto",label:"Copilot Fusion",source:"discovered",effortSupport:"unsupported"}]);
   assert.equal(result.requestedModel,null);assert.equal(result.observedModel,null);assert.equal(result.inferenceStarted,false);
 });

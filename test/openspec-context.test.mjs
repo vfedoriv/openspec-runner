@@ -227,3 +227,43 @@ test("pinned selections preserve portable directory scope and bind fingerprints 
   const { selections, ...legacy } = directory; legacy.fingerprint = contextFingerprint({ files: legacy.files });
   assert.deepEqual(decodePinnedContext({ value: legacy }), legacy);
 });
+
+test("structured unbound errors survive nonzero status and never fall back", t => {
+  const root = fixture(t); let calls = 0;
+  assert.throws(() => resolveContext({ cwd: root, change: "shared", execute: () => {
+    calls++; const error = new Error("command failed");
+    error.stdout = JSON.stringify({ root: null, error: { code: "store_checkout_unbound", message: "Missing dedicated checkout", fix: "Bind a checkout" } });
+    throw error;
+  } }), error => { assert.equal(error.code, "store_checkout_unbound"); return /Missing dedicated checkout/.test(error.message); });
+  assert.equal(calls, 1);
+});
+test("doctor structured errors cannot be replaced by context fallback", t => {
+  const root = fixture(t), original = adapter(root);
+  assert.throws(() => resolveContext({ cwd: root, change: "shared", execute: request => request.args[0] === "doctor" ? JSON.stringify({ error: { code: "store_checkout_unbound", message: "Missing dedicated checkout" }, root: null }) : original(request) }), /Missing dedicated checkout/);
+});
+test("selected change identity cannot be overridden by status", t => {
+  const root = fixture(t), original = adapter(root);
+  assert.throws(() => resolveContext({ cwd: root, change: "shared", execute: request => {
+    const result = JSON.parse(original(request)); if (request.args[0] === "status") result.changeName = "other"; return JSON.stringify(result);
+  } }), /change.*match/i);
+});
+
+test("actual upstream diagnostic status preserves missing dedicated checkout failures", t => {
+  const root = fixture(t);
+  const unbound = { severity: "error", code: "store_checkout_unbound", message: "This project needs its own checkout", fix: "Bind a checkout" };
+  assert.throws(() => resolveContext({ cwd: root, change: "shared", execute: () => {
+    const error = new Error("upstream failed"); error.stdout = JSON.stringify({ root: null, status: [unbound] }); throw error;
+  } }), error => error.code === unbound.code && /own checkout/.test(error.message));
+});
+
+test("malformed doctor references cannot be replaced by context fallback", t => {
+  const root = fixture(t), original = adapter(root);
+  assert.throws(() => resolveContext({ cwd: root, change: "shared", execute: request => request.args[0] === "doctor" ? '{"references":{}}' : original(request) }), /references/i);
+});
+
+test("reported change directory must identify the selected change", t => {
+  const root = fixture(t), original = adapter(root);
+  assert.throws(() => resolveContext({ cwd: root, change: "shared", execute: request => {
+    const result = JSON.parse(original(request)); if (request.args[0] === "status") result.changeRoot = join(root, "planning/changes/other"); return JSON.stringify(result);
+  } }), /change.*match/i);
+});

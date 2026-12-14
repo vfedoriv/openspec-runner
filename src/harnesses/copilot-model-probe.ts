@@ -8,6 +8,28 @@ function failureKind(error: unknown): string {
   if (/ERR_MODULE_NOT_FOUND|Cannot find (?:package|module)|artifact|architecture|Exec format|ENOEXEC|ENOENT/i.test(message)) return "runtime";
   return "unavailable";
 }
+// SDK 2.0.1 Model fields only: never pass provider metadata/config through.
+const safeString = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 200 && !/[\x00-\x1f\x7f]/.test(value);
+function normalizeModel(model: Awaited<ReturnType<Client["listModels"]>>[number]) {
+  // SDK runtime rows are untrusted; selectors remain opaque string bytes.
+  if (!model || typeof model !== "object" || Array.isArray(model) || typeof model.id !== "string") return undefined;
+  // A partial list could falsely deny a supported choice; malformed lists stay unknown.
+  const efforts = Array.isArray(model.supportedReasoningEfforts) && model.supportedReasoningEfforts.every(safeString)
+    ? model.supportedReasoningEfforts : undefined;
+  const tiers = Array.isArray(model.supportedContextTiers) && model.supportedContextTiers.every(value => value === "default" || value === "long_context")
+    ? model.supportedContextTiers : undefined;
+  const reasoningEffort = model.capabilities?.supports?.reasoningEffort;
+  const maximum = model.capabilities?.limits?.max_context_window_tokens;
+  const supports = typeof reasoningEffort === "boolean" ? { reasoningEffort } : undefined;
+  const limits = Number.isSafeInteger(maximum) && maximum! > 0 ? { max_context_window_tokens: maximum } : undefined;
+  return { id: model.id,
+    ...(typeof model.name === "string" ? { name: model.name } : {}),
+    ...(efforts === undefined ? {} : { supportedReasoningEfforts: efforts }),
+    ...(safeString(model.defaultReasoningEffort) ? { defaultReasoningEffort: model.defaultReasoningEffort } : {}),
+    ...(tiers === undefined ? {} : { supportedContextTiers: tiers }),
+    ...(supports || limits ? { capabilities: { ...(supports ? { supports } : {}), ...(limits ? { limits } : {}) } } : {}),
+  };
+}
 let client: Client | undefined;
 let stopping: ReturnType<Client["stop"]> | undefined;
 // Published 2.0.1 explicitly returns Promise<Error[]>; errors prevent success.
@@ -34,7 +56,7 @@ try {
     const errors = await stop();
     if (errors.length) throw new AggregateError(errors, "Could not shut down Copilot model discovery");
   }
-  if (!interrupted) console.log(JSON.stringify(models.map(model => ({ id: model.id, name: model.name }))));
+  if (!interrupted) console.log(JSON.stringify(models.map(normalizeModel).filter(model => model !== undefined)));
 } catch (error) {
   // Only fixed codes cross the process boundary; SDK/provider diagnostics may contain secrets.
   if (!interrupted) {

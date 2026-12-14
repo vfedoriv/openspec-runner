@@ -1,3 +1,4 @@
+import { commitMetadata } from "./system.js";
 import type { AssignmentRecord, SubmissionRecord } from "./coordination-state.js";
 import { loadSourcePlan } from "./planning-source.js";
 import { git, gitRaw } from "./system.js";
@@ -52,8 +53,7 @@ export function validateStoreSubmission(options: { root: string; assignment: Ass
       throw new Error("Task requires distinct integrated evidence, not baseline completion");
     attempts.add(evidence.attemptId);
     integrations.add(evidence.integrationCommit); workers.add(evidence.workerCommit);
-    const parents = git(root, "show", "-s", "--format=%P", evidence.integrationCommit).split(" ");
-    const message = git(root, "show", "-s", "--format=%B", evidence.integrationCommit);
+    const { parents, message } = commitMetadata(root, evidence.integrationCommit);
     const markers = message.split(/\r?\n/).filter(line => line.startsWith("openspec-runner:"));
     if (parents.length !== 2 || parents[1] !== evidence.workerCommit || markers.length !== 1 || markers[0] !== `openspec-runner:${evidence.attemptId}`)
       throw new Error("Task integration marker or worker merge parent differs");

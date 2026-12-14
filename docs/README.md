@@ -6,6 +6,7 @@ Start with the guide for the workflow you want to use.
 
 | Guide | Audience | Availability |
 |---|---|---|
+| [Model policy guide](model-policy-guide.md) | Planners choosing task/role tuples | Current v2 and checked examples |
 | [User guide](user-guide.md) | People installing the runner and executing changes in one repository | Current CLI |
 | [Dashboard guide](dashboard-guide.md) | People monitoring features, sessions, and shared assignments in the terminal | Current CLI |
 | [Team workflow](team-workflow.md) | Users, coordinators, and component owners | Roles, approval steps, process diagrams, and status explanations |
@@ -19,6 +20,10 @@ Start with the guide for the workflow you want to use.
 | [Startup readiness verification](WORKER_STARTUP_VERIFICATION.md) | Maintainers checking worker dispatch ordering | Fast-child tests and native CLI acceptance |
 | [Shared recovery verification](SHARED_RECOVERY_VERIFICATION.md) | Maintainers checking assignment retirement and nested Store archives | Retained evidence, interruption/race tests and exact archive scope |
 | [Maintenance priorities](maintenance-priorities.md) | Maintainers choosing the next fixes | Current required gates and deferred work |
+
+## Proposed improvements
+
+The [OpenSpec 2.3 and 2.4 adoption roadmap](superpowers/plans/2026-12-12-openspec-roadmap.md) links the design, feature plans, dependencies and release checks. Its proposed commands and settings describe future work.
 
 ## Verification maintenance
 

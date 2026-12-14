@@ -1,3 +1,6 @@
+import { executable } from "./helpers/feature-fixture.mjs";
+import { Feature } from "../dist/feature.js";
+import { installDiscoveryProviders } from "./helpers/provider-discovery.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
@@ -16,9 +19,9 @@ export function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   execFileSync("git", ["init", "-b", "main"], { cwd: root, stdio: "ignore" });
   mkdirSync(join(root, "openspec/changes/demo"), { recursive: true });
-  writeFileSync(join(root, "openspec/runner.yaml"), "version: 1\n");
+  writeFileSync(join(root, "openspec/runner.yaml"), "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\n");
   writeFileSync(join(root, "openspec/changes/demo/tasks.md"), "- [ ] 1.1 First\n- [ ] 1.2 Second\n");
-  writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), JSON.stringify({ version: 1, tasks: { "1.1": {}, "1.2": { dependsOn: ["1.1"] } } }));
+  writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), JSON.stringify({ version: 2, tasks: { "1.1": {}, "1.2": { dependsOn: ["1.1"] } } }));
   const repo = repository(root);
   mkdirSync(repo.stateDir, { recursive: true });
   return { root, repo };
@@ -46,7 +49,17 @@ test("dashboard discovers a task-only change and creates settings only after con
   assert.equal(readFileSync(destination, "utf8"), content);
 });
 
-function state(root, attempts = [], version = 1) {
+async function approval(root, t) {
+  installDiscoveryProviders(t, root);
+  executable(join(root, "discovery-bin/openspec"), "console.log(JSON.stringify(process.argv[2] === 'status' ? { artifacts: [] } : { state: 'ready' }));");
+  const git = (...args) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
+  git("config", "user.name", "Test"); git("config", "user.email", "test@example.invalid"); git("add", "."); git("commit", "-m", "Planning");
+  const f = new Feature(root); f.start("demo");
+  const role = { harness: "codex", model: "fixture", effort: "low" }, settings = { implementation: role, review: role, repair: role, maxFixRounds: 2 };
+  await f.approve("demo", settings, f.planPreview("demo", settings).token);
+  return f.read("demo").approval;
+}
+function state(root, attempts = [], version = 2) {
   return { version, change: "demo", fingerprint: loadPlan(root, "demo").fingerprint, integration: { path: root, branch: "main", base: "base" }, head: "head", baseline: [], attempts, ...(version === 2 ? { batches: attempts.map(a => ({ id: `batch-${a.id}`, harness: "codex", attempts: [a.id] })) } : {}) };
 }
 
@@ -80,7 +93,7 @@ test("dashboard integration confirmation rejects a changed recorded head", async
   assert.equal(new Runner(root).read("demo").transaction, undefined);
 });
 function attempt(root, id, phase = "running") {
-  return { id, task: "1.1", description: "First", fingerprint: "fingerprint", settings: { model: "a", reasoningEffort: "high" }, parallel: false, phase, terminal: {}, path: root, branch: id, base: "base", worker: { token: id, log: join(root, `${id}.log`), pid: process.pid, processStart: "reused-pid" } };
+  return { modelPolicy: null, id, task: "1.1", description: "First", fingerprint: "fingerprint", settings: { model: "a", effort: "high" }, parallel: false, phase, terminal: {}, path: root, branch: id, base: "base", worker: { token: id, log: join(root, `${id}.log`), pid: process.pid, processStart: "reused-pid" } };
 }
 function collect(root) { assert.equal(typeof reader.collectDashboard, "function", "snapshot reader must exist"); return reader.collectDashboard({ cwd: root }); }
 test("reader discovers prelaunch and retained features", t => {
@@ -97,11 +110,11 @@ test("reader discovers prelaunch and retained features", t => {
   assert.equal(s.features[1].total, 2);
   assert.equal(s.features[1].completed, 0);
 });
-test("reader isolates malformed sources and reads state versions without writes", t => {
+test("reader isolates malformed sources and reads current state without writes", t => {
   const { root, repo } = fixture(t);
   writeFileSync(join(repo.stateDir, "broken.json"), "{");
   writeFileSync(join(repo.stateDir, "unsupported.json"), '{"version":99}');
-  for (const version of [1, 2]) {
+  for (const version of [2]) {
     const path = join(repo.stateDir, "demo.json"), bytes = JSON.stringify(state(root, [], version));
     writeFileSync(path, bytes);
     const s = collect(root);
@@ -111,8 +124,9 @@ test("reader isolates malformed sources and reads state versions without writes"
     assert.deepEqual(readdirSync(repo.stateDir).sort(), ["broken.json", "demo.json", "unsupported.json"]);
   }
 });
-test("reader explains dependencies drift transactions approvals findings and repair limits", t => {
+test("reader explains dependencies drift transactions approvals findings and repair limits", async t => {
   const { root, repo } = fixture(t);
+  const approved = await approval(root, t);
   const initial = collect(root);
   assert.equal(initial.tasks[0].ready, true);
   assert.match(initial.tasks[1].reasons.join(" "), /depend.*1\.1/i);
@@ -120,8 +134,8 @@ test("reader explains dependencies drift transactions approvals findings and rep
   saved.fingerprint = "changed";
   saved.transaction = { tasks: ["1.1"], current: "1.1", before: "a", phase: "merging", marker: "m" };
   writeFileSync(join(repo.stateDir, "demo.json"), JSON.stringify(saved));
-  mkdirSync(join(repo.stateDir, "features"));
-  writeFileSync(join(repo.stateDir, "features/demo.json"), JSON.stringify({ version: 1, change: "demo", planningRoot: root, phase: "awaiting-final-approval", fixRounds: 1, jobs: [{ ...attempt(root, "review", "completed"), role: "review", round: 1, approvalToken: "a", findings: [{ id: "blocking", category: "spec", impact: "broken", location: "x", correction: "fix" }, { id: "advisory", category: "style", impact: "style", location: "x", correction: "polish" }] }], approvalHistory: [], approval: { maxFixRounds: 1, fingerprint: "old" } }));
+  mkdirSync(join(repo.stateDir, "features"), { recursive: true });
+  writeFileSync(join(repo.stateDir, "features/demo.json"), JSON.stringify({ version: 1, change: "demo", planningRoot: root, phase: "awaiting-final-approval", fixRounds: 1, jobs: [{ ...attempt(root, "review", "completed"), role: "review", round: 1, approvalToken: "a", findings: [{ id: "blocking", category: "spec", impact: "broken", location: "x", correction: "fix" }, { id: "advisory", category: "style", impact: "style", location: "x", correction: "polish" }] }], approvalHistory: [], approval: { ...approved, maxFixRounds: 1, fingerprint: "old" } }));
   const s = collect(root), messages = s.attention.map(a => a.message).join(" ");
   for (const pattern of [/drift|changed/i, /integration/i, /missing report/i, /final approval/i, /blocking/i, /advisory/i, /repair.*limit/i]) assert.match(messages, pattern);
   assert.equal(s.tasks.every(t => !t.ready), true);
@@ -167,15 +181,15 @@ test("reader resolves linked worktree and preserves runtime bytes and git refs",
   assert.equal(execFileSync("git", ["show-ref"], { cwd: root, encoding: "utf8" }), refs);
   assert.deepEqual(readdirSync(repo.stateDir), ["demo.json"]);
 });
-test("reader blocks managed launch when pinned planning root drifts", t => {
+test("reader blocks managed launch when pinned planning root drifts", async t => {
   const { root, repo } = fixture(t), pinned = join(root, "pinned");
   mkdirSync(join(pinned, "openspec/changes/demo"), { recursive: true });
-  writeFileSync(join(pinned, "openspec/runner.yaml"), "version: 1\n");
+  writeFileSync(join(pinned, "openspec/runner.yaml"), "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\n");
   writeFileSync(join(pinned, "openspec/changes/demo/tasks.md"), "- [ ] 1.1 Changed description\n- [ ] 1.2 Second\n");
-  writeFileSync(join(pinned, "openspec/changes/demo/execution.yaml"), JSON.stringify({ version: 1, tasks: { "1.1": {}, "1.2": { dependsOn: ["1.1"] } } }));
-  const settings = { model: "a", reasoningEffort: "high" };
-  mkdirSync(join(repo.stateDir, "features"));
-  writeFileSync(join(repo.stateDir, "features/demo.json"), JSON.stringify({ version: 1, change: "demo", planningRoot: pinned, phase: "implementing", jobs: [], fixRounds: 0, approvalHistory: [], approval: { token: "token", fingerprint: loadPlan(root, "demo").fingerprint, base: "base", implementation: settings, tasks: { "1.1": settings, "1.2": settings }, review: settings, repair: settings, maxFixRounds: 2, verifyIntegration: [], at: "now" } }));
+  writeFileSync(join(pinned, "openspec/changes/demo/execution.yaml"), JSON.stringify({ version: 2, tasks: { "1.1": {}, "1.2": { dependsOn: ["1.1"] } } }));
+  const settings = { model: "a", effort: "high" };
+  const approved = await approval(root, t);
+  writeFileSync(join(repo.stateDir, "features/demo.json"), JSON.stringify({ version: 1, change: "demo", planningRoot: pinned, phase: "implementing", jobs: [], fixRounds: 0, approvalHistory: [], approval: approved }));
   const s = collect(root);
   assert.equal(s.tasks[0].ready, false);
   assert.match(s.tasks[0].reasons.join(" "), /approval.*current plan/i);
@@ -187,11 +201,11 @@ import { expectedContextPaths, readComponentBinding } from "../dist/component-st
 test("reader blocks valid reserved component import before feature state exists", t => {
   const { root, repo } = fixture(t), sha = "a".repeat(40);
   const files = [{ path: "AGENTS.md", content: "Pinned guidance\n" }];
-  const settings = { model: "test-model", reasoningEffort: "high", harness: "codex" };
+  const settings = { model: "test-model", effort: "high", harness: "codex" };
   const assignment = {
     version: 1, kind: "assignment", id: "assignment", featureId: "feature", operationId: "assign", createdAt: "2026-10-07T00:00:00Z",
     approvalId: "approval", componentId: "api", owner: "alice", repository: "api", change: "demo", base: sha,
-    planFingerprint: loadPlan(root, "demo").fingerprint,
+    modelPolicy: null, satisfiedTasks: [], planFingerprint: loadPlan(root, "demo").fingerprint,
     contract: { version: 1, repository: "contracts", revision: sha, change: "shared", fingerprint: contextFingerprint({ files }), files },
     settings: { implementation: settings, tasks: { "1.1": settings, "1.2": settings }, review: settings, repair: settings, maxFixRounds: 2, verifyIntegration: [], setup: [] },
     dependencies: [],
@@ -208,4 +222,14 @@ test("reader blocks valid reserved component import before feature state exists"
   assert.equal(s.tasks[0].ready, false);
   assert.match(s.tasks[0].reasons.join(" "), /import|binding|reservation/i);
   assert.equal(readFileSync(path, "utf8"), bytes);
+});
+
+test("reader rejects prior runner state without rewriting it", t => { const {root,repo}=fixture(t);const path=join(repo.stateDir,"demo.json"),bytes=JSON.stringify(state(root,[],1));writeFileSync(path,bytes);const s=collect(root);assert.match(s.errors.find(e=>e.source==='local:demo').message,/regenerate.*approval/);assert.equal(readFileSync(path,'utf8'),bytes);});
+
+test("dashboard shows a passive planning difference count and details command", async t => {
+  const { root } = fixture(t);
+  await approval(root, t);
+  writeFileSync(join(root, "openspec/changes/demo/design.md"), "Updated");
+  const snapshot = reader.collectDashboard({ cwd: root });
+  assert.match(snapshot.attention.map(a => a.message).join(" "), /1 difference.*plan diff demo --json/);
 });

@@ -24,7 +24,7 @@ test("Copilot init requires a real model, shares skills, and preserves existing 
   assert.equal(readFileSync(join(dir, "openspec/runner.yaml"), "utf8"), saved);
 });
 import { parse as awaitYaml } from "yaml";
-test("Copilot adapters preserve surface model selectors and reject session inheritance and effort", () => {
+test("Copilot adapters preserve selectors and keep VS Code effort unsupported", () => {
   assert.ok(harnessIds().includes("copilot"));
   assert.ok(harnessIds().includes("copilot-vscode"));
   for (const id of ["copilot", "copilot-vscode"]) {
@@ -33,7 +33,8 @@ test("Copilot adapters preserve surface model selectors and reject session inher
     assert.equal(settings.model, "Editor model (Provider)");
     assert.equal(settings.options.startupTimeoutMs, 1000);
     assert.throws(() => a.resolveSettings({ ...assignment, model: "session" }), /session|model/i);
-    assert.throws(() => a.resolveSettings({ ...assignment, model: "model", effort: "high" }), /effort/i);
+    if (id === "copilot-vscode") assert.throws(() => a.resolveSettings({ ...assignment, model: "model", effort: "high" }), /effort/i);
+    else assert.equal(a.resolveSettings({ ...assignment, model: "model", effort: "high" }).effort, "high");
     assert.throws(() => a.resolveSettings(assignment, undefined, { defaultModel: "model", options: { arbitrary: true } }), /option/i);
     assert.equal(configFrom({ version: 2, defaultAgent: id, agents: { [id]: { defaultModel: "model", options: { startupTimeoutMs: 1000 } } } }).agents[id].options.startupTimeoutMs, 1000);
   }
@@ -93,13 +94,16 @@ test("CLI capability checks require prompt trust but not a reserved session flag
   assert.ok(missing.reasons.some(reason => reason.includes("--trust-folder")));
 });
 
-test("Copilot preserves requested auto or stale selectors without inferring a routed model or inheriting effort", () => {
-  const adapter=getHarness("copilot");
-  for(const model of ["auto","stale-premium","Opaque Model (Provider)"]) {
-    const settings=adapter.resolveSettings({parallel:false,dependsOn:[],model},undefined,{defaultModel:"auto"});
-    assert.equal(settings.model,model);
-    assert.equal(settings.requestedModel,model);
-    assert.equal(settings.effort,undefined);
-    for(const effort of ["low","high"]) assert.throws(()=>adapter.resolveSettings({parallel:false,dependsOn:[],model},{harness:"copilot",model:"auto",effort}),/Copilot effort is unsupported/);
+test("Copilot requires concrete selectors and inherits dimensions only for the same model", () => {
+  const adapter = getHarness("copilot");
+  for (const model of ["auto", "fusion", "session"]) {
+    assert.throws(() => adapter.resolveSettings({ parallel: false, dependsOn: [], model }), /model/i);
+  }
+  for (const model of ["stale-premium", "Opaque Model (Provider)"]) {
+    const settings = adapter.resolveSettings({ parallel: false, dependsOn: [], model }, { harness: "copilot", model: "other", effort: "high", contextTier: "long_context" });
+    assert.equal(settings.model, model);
+    assert.equal(settings.requestedModel, model);
+    assert.equal(settings.effort, undefined);
+    assert.equal(settings.contextTier, undefined);
   }
 });

@@ -1,3 +1,4 @@
+import { installDiscoveryProviders } from "./helpers/provider-discovery.mjs";
 import { delegatedContextTest as test } from "./helpers/native-support.mjs";
 import { test as nativeTest } from "node:test";
 import assert from "node:assert/strict";
@@ -38,12 +39,12 @@ function fixture(t, options = {}) {
   const contract = { context, repository: "contracts" };
   const manifest = { version: 1, featureId: "feature", storeId: "team", sharedChange: "shared", coordinationBranch: "coordination", components: { api: { repository: "api", change: "demo", deliveryBranch: "main", dependencies: [], settings: { ...(options.settings ?? featureSettings), tasks: {}, verifyIntegration: [], setup: [] } } }, taskMapping: { "1.1": [{ type: "merged", componentId: "api" }] }, verification: [], completion: { requireAllMerged: true } };
   c.init({ manifest, contract, expectedHead: git(storeRoot, "rev-parse", "HEAD"), operationId: "init" });
-  const approve = (id = "approval", extra = {}) => {
+  const approve = async (id = "approval", extra = {}) => {
     const p = c.approvalPreview({ contract });
-    c.approve({ contract, token: p.token, approvedBy: "user", id, operationId: `op-${id}`, expectedHead: git(storeRoot, "rev-parse", "HEAD"), ...extra }); return p;
+    (await c.approve({ contract, token: p.token, approvedBy: "user", id, operationId: `op-${id}`, expectedHead: git(storeRoot, "rev-parse", "HEAD"), ...extra })); return p;
   };
   const assign = () => { const p = c.assignmentPreview({ componentId: "api", owner: "alice", contract }); return c.assign({ componentId: "api", owner: "alice", contract, token: p.token, id: "assignment", operationId: "op-assignment", expectedHead: git(storeRoot, "rev-parse", "HEAD") }); };
-  const imported = () => { approve(); assign(); const component = new Component({ root: f.root, repository: "api" }); const input = { storeRoot, featureId: "feature", assignmentId: "assignment", owner: "alice" }; return { component, input }; };
+  const imported = async () => { (await approve()); assign(); const component = new Component({ root: f.root, repository: "api" }); const input = { storeRoot, featureId: "feature", assignmentId: "assignment", owner: "alice" }; return { component, input }; };
   return { ...f, c, storeRoot, contract, manifest, approve, assign, imported };
 }
 
@@ -56,7 +57,7 @@ nativeTest("Windows delegated import, protected worker, Claude review and repair
   }
   const claude = { harness: "claude", model: "test-model", effort: "low" };
   const f = fixture(t, { windowsProtection: true, settings: { ...featureSettings, review: claude, repair: claude } });
-  const { component, input } = f.imported();
+  const { component, input } = (await f.imported());
   const preview = await component.inspect(input);
   assert.equal(existsSync(component.repo.stateDir), false);
   const obstruction = join(f.root, ".openspec-runner", "worktrees", "demo-delegated-assignment-integration");
@@ -88,13 +89,13 @@ if (process.argv.includes('--help')) { console.log('--add-dir --model --cd'); pr
     outcome: 'completed', commit, summary: 'Implemented', verification: ['NTFS denied context writes'] });
 })().catch(error => { console.error(error); process.exitCode = 1; });
 `);
-  const [task] = f.r.launch("demo", ["1.1"]);
+  const [task] = (await f.r.launch("demo", ["1.1"]));
   const result = await f.r.worker("demo", "1.1", task.id);
   assert.equal(result.exitCode, 0, readFileSync(result.log, "utf8"));
   f.r.integrate("demo", ["1.1"]);
   f.control({ findings: [blocker] });
   await f.review();
-  const repair = f.f.launch("demo", "repair");
+  const repair = (await f.f.launch("demo", "repair"));
   assert.equal((await f.f.worker("demo", repair.id)).exitCode, 0);
   f.f.integrate("demo", repair.id);
   f.control({ findings: [] });
@@ -113,9 +114,9 @@ test("assignment editor rejects a valid imported binding without dashboard Store
   const path = join(directory, "execution.yaml");
   const bytes = readFileSync(path);
   const entries = readdirSync(directory).sort();
-  const patch = { tasks: [{ id: "1.1", model: "new" }] };
+  const patch = { changes: [{ path: ["tasks", "1.1", "model"], value: "new" }] };
   const reviewed = editExecutionSettings("demo", patch, undefined, f.root);
-  const { component, input } = f.imported();
+  const { component, input } = (await f.imported());
   const preview = await component.inspect(input);
   const binding = await component.import({ ...input, token: preview.token });
   assert.equal(binding.phase, "ready");
@@ -128,11 +129,12 @@ test("assignment editor rejects a valid imported binding without dashboard Store
 });
 
 test("retirement preserves evidence and lets a different assignment reuse the clone", async t => {
-  const f = fixture(t), { component, input } = f.imported(), preview = await component.inspect(input);
+  const f = fixture(t), { component, input } = (await f.imported()), preview = await component.inspect(input);
   const binding = await component.import({ ...input, token: preview.token });
   const integration = f.f.runner.read("demo").integration;
   const execution = f.f.runner.read("demo");
-  execution.attempts.push({ id: "old-attempt", task: "1.1", phase: "failed", agent: "codex", batch: "old-batch", terminal: {}, error: "Preparation failed before launch" });
+  execution.attempts.push({ id: "old-attempt", task: "1.1", phase: "failed", agent: "codex", batch: "old-batch", terminal: {}, error: "Preparation failed before launch",
+    settings: structuredClone(f.f.read("demo").approval.tasks["1.1"]), modelPolicy: structuredClone(f.f.read("demo").approval.modelPolicy) });
   execution.batches.push({ id: "old-batch", harness: "codex", attempts: ["old-attempt"] }); f.f.runner.save(execution);
   const args = { change: "demo", assignmentId: "assignment", owner: "alice", reason: "Replace assignment" };
   const before = readFileSync(join(f.f.repo.stateDir, "features/demo.json"), "utf8");
@@ -161,14 +163,15 @@ test("retirement preserves evidence and lets a different assignment reuse the cl
 });
 
 test("retirement rejects active workers, uncertain termination, and pending integration", async t => {
-  const f = fixture(t), { component, input } = f.imported(), p = await component.inspect(input);
+  const f = fixture(t), { component, input } = (await f.imported()), p = await component.inspect(input);
   await component.import({ ...input, token: p.token });
   const args = { change: "demo", assignmentId: "assignment", owner: "alice", reason: "Stop" };
   const r = f.f.runner.read("demo"), original = structuredClone(r);
   r.transaction = { phase: "merging" }; f.f.runner.save(r);
   assert.throws(() => component.retirementPreview(args), /integration|transaction/i);
   delete r.transaction;
-  r.attempts = [{ id: "old", task: "1.1", agent: "codex", batch: "old", phase: "running", terminal: {} }];
+  r.attempts = [{ id: "old", task: "1.1", agent: "codex", batch: "old", phase: "running", terminal: {},
+    settings: structuredClone(f.f.read("demo").approval.tasks["1.1"]), modelPolicy: structuredClone(f.f.read("demo").approval.modelPolicy) }];
   r.batches = [{ id: "old", harness: "codex", attempts: ["old"] }]; f.f.runner.save(r);
   assert.throws(() => component.retirementPreview(args), /active/i);
   r.attempts[0].phase = "failed"; r.attempts[0].worker = { exitedAt: new Date().toISOString(), terminationUncertain: true }; f.f.runner.save(r);
@@ -184,7 +187,7 @@ test("retirement rejects active workers, uncertain termination, and pending inte
 });
 
 test("retirement resumes after partial state removal and rejects changed evidence", async t => {
-  const f = fixture(t), { component, input } = f.imported(), p = await component.inspect(input);
+  const f = fixture(t), { component, input } = (await f.imported()), p = await component.inspect(input);
   await component.import({ ...input, token: p.token });
   const args = { change: "demo", assignmentId: "assignment", owner: "alice", reason: "Replace" }, rp = component.retirementPreview(args);
   // Simulate a crash after durable intent and one exact active-file removal.
@@ -203,7 +206,7 @@ test("retirement resumes after partial state removal and rejects changed evidenc
 });
 
 test("component retirement CLI previews without writing and confirms exact local identity", async t => {
-  const f = fixture(t), { component, input } = f.imported(), p = await component.inspect(input);
+  const f = fixture(t), { component, input } = (await f.imported()), p = await component.inspect(input);
   await component.import({ ...input, token: p.token });
   const cli = new URL("../bin/openspec-runner.js", import.meta.url);
   const args = [cli.pathname, "component", "retire", "feature", "--store", f.storeRoot, "--root", f.root,
@@ -218,7 +221,7 @@ test("component retirement CLI previews without writing and confirms exact local
 });
 
 test("retirement blocks incomplete import and late import cannot reactivate a retired binding", async t => {
-  const f = fixture(t), { component, input } = f.imported(), p = await component.inspect(input);
+  const f = fixture(t), { component, input } = (await f.imported()), p = await component.inspect(input);
   await component.import({ ...input, token: p.token });
   const args = { change: "demo", assignmentId: "assignment", owner: "alice", reason: "Replace" };
   const path = join(f.f.repo.stateDir, "components/demo.json"), binding = component.readBinding({ change: "demo" });
@@ -237,7 +240,7 @@ test("retirement blocks incomplete import and late import cannot reactivate a re
 });
 
 test("import rechecks retirement after asynchronous inspection before reserving execution", async t => {
-  const f = fixture(t), { component, input } = f.imported(), p = await component.inspect(input);
+  const f = fixture(t), { component, input } = (await f.imported()), p = await component.inspect(input);
   await component.import({ ...input, token: p.token });
   const inspect = component.inspect.bind(component);
   component.inspect = async options => {
@@ -251,7 +254,7 @@ test("import rechecks retirement after asynchronous inspection before reserving 
 });
 
 test("in-flight reimport cannot recreate state after retirement between import locks", async t => {
-  const f = fixture(t), { component, input } = f.imported(), p = await component.inspect(input);
+  const f = fixture(t), { component, input } = (await f.imported()), p = await component.inspect(input);
   await component.import({ ...input, token: p.token });
   const args = { change: "demo", assignmentId: "assignment", owner: "alice", reason: "Retire between import stages" };
   const lock = Runner.prototype.lock; let count = 0, armed = true;
@@ -267,10 +270,11 @@ test("in-flight reimport cannot recreate state after retirement between import l
 });
 
 test("late task reports cannot change active state during interrupted retirement", async t => {
-  const f = fixture(t), { component, input } = f.imported(), p = await component.inspect(input);
+  const f = fixture(t), { component, input } = (await f.imported()), p = await component.inspect(input);
   await component.import({ ...input, token: p.token });
   const state = f.f.runner.read("demo");
   state.attempts = [{ id: "late-report", task: "1.1", phase: "failed", agent: "codex", batch: "old", path: state.integration.path,
+    settings: structuredClone(f.f.read("demo").approval.tasks["1.1"]), modelPolicy: structuredClone(f.f.read("demo").approval.modelPolicy),
     terminal: {}, session: "old-session", worker: { exitedAt: new Date().toISOString(), exitCode: 1 } }];
   state.batches = [{ id: "old", harness: "codex", attempts: ["late-report"] }]; f.f.runner.save(state);
   const args = { change: "demo", assignmentId: "assignment", owner: "alice", reason: "Retire stopped worker" }, rp = component.retirementPreview(args);
@@ -283,22 +287,22 @@ test("late task reports cannot change active state during interrupted retirement
   assert.equal(component.retire({ ...args, token: rp.token }).phase, "retired");
 });
 
-test("approval previews bind committed context, base, full resolved settings and explicit consent", t => {
+test("approval previews bind committed context, base, full resolved settings and explicit consent", async t => {
   const f = fixture(t), p = f.c.approvalPreview({ contract: f.contract });
   assert.equal(p.components.api.base, git(f.root, "rev-parse", "HEAD"));
   assert.equal(p.components.api.settings.tasks["1.1"].model, "test-model");
-  assert.equal(p.components.api.settings.tasks["1.1"].reasoningEffort, "high");
+  assert.equal(p.components.api.settings.tasks["1.1"].effort, "high");
   assert.equal(p.components.api.settings.maxFixRounds, 2);
   assert.deepEqual(p.components.api.settings.setup, []);
-  assert.throws(() => f.c.approve({ contract: f.contract, token: p.token, approvedBy: "", id: "approval", operationId: "op-approval", expectedHead: git(f.storeRoot, "rev-parse", "HEAD") }), /consent|approvedBy/i);
-  assert.throws(() => f.c.approve({ contract: f.contract, token: "bad", approvedBy: "user", id: "approval", operationId: "op-approval", expectedHead: git(f.storeRoot, "rev-parse", "HEAD") }), /token/i);
-  f.approve();
+  await assert.rejects(async () => (await f.c.approve({ contract: f.contract, token: p.token, approvedBy: "", id: "approval", operationId: "op-approval", expectedHead: git(f.storeRoot, "rev-parse", "HEAD") })), /consent|approvedBy/i);
+  await assert.rejects(async () => (await f.c.approve({ contract: f.contract, token: "bad", approvedBy: "user", id: "approval", operationId: "op-approval", expectedHead: git(f.storeRoot, "rev-parse", "HEAD") })), /token/i);
+  (await f.approve());
   writeFileSync(join(f.storeRoot, "AGENTS.md"), "Changed guidance\n"); git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Change guidance");
   assert.throws(() => f.c.assignmentPreview({ componentId: "api", owner: "alice", contract: f.contract }), /approval|drift/i);
 });
 
-test("assignments guard branch/head and retain one full-component owner", t => {
-  const f = fixture(t); f.approve(); const p = f.c.assignmentPreview({ componentId: "api", owner: "alice", contract: f.contract });
+test("assignments guard branch/head and retain one full-component owner", async t => {
+  const f = fixture(t); (await f.approve()); const p = f.c.assignmentPreview({ componentId: "api", owner: "alice", contract: f.contract });
   const args = { componentId: "api", owner: "alice", contract: f.contract, token: p.token, id: "assignment", operationId: "op-assignment", expectedHead: git(f.storeRoot, "rev-parse", "HEAD") };
   git(f.storeRoot, "switch", "-c", "other"); assert.throws(() => f.c.assign(args), /branch/i); git(f.storeRoot, "switch", "coordination");
   assert.throws(() => f.c.assign({ ...args, expectedHead: "a".repeat(40) }), /head/i);
@@ -308,7 +312,7 @@ test("assignments guard branch/head and retain one full-component owner", t => {
 });
 
 test("import into independent clone freezes execution and read-only pinned prompts", async t => {
-  const f = fixture(t); f.approve(); f.assign();
+  const f = fixture(t); (await f.approve()); f.assign();
   const clone = join(f.dir, "independent api"), storeClone = join(f.dir, "independent store");
   execFileSync("git", ["clone", "--quiet", f.root, clone]); execFileSync("git", ["clone", "--quiet", f.storeRoot, storeClone]); git(clone, "config", "openspec-runner.repository", "api"); git(storeClone, "config", "openspec-runner.repository", "contracts");
   const component = new Component({ root: clone, repository: "api" }), input = { storeRoot: storeClone, featureId: "feature", assignmentId: "assignment", owner: "alice" };
@@ -319,7 +323,7 @@ test("import into independent clone freezes execution and read-only pinned promp
   assert.equal(s.approval.tasks["1.1"].model, "test-model"); assert.equal(s.approval.maxFixRounds, 2);
   assert.equal(statSync(join(bound.contextPaths[0], "AGENTS.md")).mode & 0o222, 0);
   writeFileSync(join(f.storeRoot, "AGENTS.md"), "Replacement Store contents\n");
-  const task = feature.runner.launch("demo", ["1.1"])[0];
+  const task = (await feature.runner.launch("demo", ["1.1"]))[0];
   const prompt = feature.runner.prompt("demo", task); assert.ok(prompt.includes(bound.contextPaths[0])); assert.match(prompt, /pinned|Pinned/);
   assert.equal(readFileSync(join(bound.contextPaths[0], "AGENTS.md"), "utf8"), "Shared guidance\n");
   assert.throws(() => feature.planPreview("demo", featureSettings), /delegated|assignment/i);
@@ -332,7 +336,7 @@ test("import into independent clone freezes execution and read-only pinned promp
 });
 
 test("imports reject identity, owner, base, plan, history and scope overlays", async t => {
-  const f = fixture(t), { component, input } = f.imported();
+  const f = fixture(t), { component, input } = (await f.imported());
   await assert.rejects(component.inspect({ ...input, owner: "bob" }), /owner/i);
   await assert.rejects(new Component({ root: f.root, repository: "wrong" }).inspect(input), /identity|repository/i);
   await assert.rejects(component.inspect({ ...input, historyRevision: "a".repeat(40) }), /history|git/i);
@@ -344,14 +348,14 @@ test("imports reject identity, owner, base, plan, history and scope overlays", a
 });
 
 test("revocation is reported against freshly inspected committed coordination history", async t => {
-  const f = fixture(t), { component, input } = f.imported(), p = await component.inspect(input); await component.import({ ...input, token: p.token });
+  const f = fixture(t), { component, input } = (await f.imported()), p = await component.inspect(input); await component.import({ ...input, token: p.token });
   f.c.revoke({ assignmentId: "assignment", reason: "Owner changed", id: "revoke", operationId: "op-revoke", expectedHead: git(f.storeRoot, "rev-parse", "HEAD") });
   assert.equal(component.status({ change: "demo", storeRoot: f.storeRoot }).revoked, true);
   await assert.rejects(component.inspect(input), /revoked|active/i);
 });
 
-test("current approval authority follows committed introduction rather than timestamps", t => {
-  const f = fixture(t); f.approve("first", { createdAt: "2099-01-01T00:00:00Z" }); f.approve("second", { createdAt: "2000-01-01T00:00:00Z" });
+test("current approval authority follows committed introduction rather than timestamps", async t => {
+  const f = fixture(t); (await f.approve("first", { createdAt: "2099-01-01T00:00:00Z" })); (await f.approve("second", { createdAt: "2000-01-01T00:00:00Z" }));
   assert.equal(f.c.status({}).approvalId, "second");
   f.assign(); assert.equal(f.c.store.readRecord({ kind: "assignment", id: "assignment" }).approvalId, "second");
 });
@@ -365,7 +369,7 @@ test("every supplied referenced Store is pinned and relevant reference drift nee
   const reference = { repository: "reference", context: { ...f.contract.context, planningRoot: referenceRoot, changeRoot: join(referenceRoot, "openspec/changes/ref"), change: "ref", storeId: "ref-store", references: [] } };
   assert.throws(() => f.c.approvalPreview({ contract: f.contract }), /reference/i);
   const preview = f.c.approvalPreview({ contract: f.contract, references: [reference] }); assert.equal(preview.contract.references[0].files[0].content, "Linked specification\n");
-  f.c.approve({ contract: f.contract, references: [reference], token: preview.token, approvedBy: "user", id: "approval", operationId: "op-approval", expectedHead: git(f.storeRoot, "rev-parse", "HEAD") });
+  (await f.c.approve({ contract: f.contract, references: [reference], token: preview.token, approvedBy: "user", id: "approval", operationId: "op-approval", expectedHead: git(f.storeRoot, "rev-parse", "HEAD") }));
   const p = f.c.assignmentPreview({ componentId: "api", owner: "alice", contract: f.contract, references: [reference] });
   f.c.assign({ componentId: "api", owner: "alice", contract: f.contract, references: [reference], token: p.token, id: "assignment", operationId: "op-assignment", expectedHead: git(f.storeRoot, "rev-parse", "HEAD") });
   const component = new Component({ root: f.root, repository: "api" }), input = { storeRoot: f.storeRoot, featureId: "feature", assignmentId: "assignment", owner: "alice" }, ip = await component.inspect(input), binding = await component.import({ ...input, token: ip.token });
@@ -374,9 +378,9 @@ test("every supplied referenced Store is pinned and relevant reference drift nee
   assert.throws(() => f.c.assignmentPreview({ componentId: "api", owner: "bob", contract: f.contract, references: [reference] }), /approval|drift/i);
 });
 
-test("assignment and approval mutations retry exact identities without timestamp drift", t => {
-  const f = fixture(t), p = f.approve(), head = git(f.storeRoot, "rev-parse", "HEAD");
-  const repeated = f.c.approve({ contract: f.contract, token: p.token, approvedBy: "user", id: "approval", operationId: "op-approval", expectedHead: head }); assert.equal(repeated.created, false);
+test("assignment and approval mutations retry exact identities without timestamp drift", async t => {
+  const f = fixture(t), p = (await f.approve()), head = git(f.storeRoot, "rev-parse", "HEAD");
+  const repeated = (await f.c.approve({ contract: f.contract, token: p.token, approvedBy: "user", id: "approval", operationId: "op-approval", expectedHead: head })); assert.equal(repeated.created, false);
   const ap = f.c.assignmentPreview({ contract: f.contract, componentId: "api", owner: "alice" }), expectedHead = git(f.storeRoot, "rev-parse", "HEAD");
   const args = { contract: f.contract, componentId: "api", owner: "alice", token: ap.token, id: "assignment", operationId: "op-assignment", expectedHead };
   const first = f.c.assign(args); assert.equal(f.c.assign(args).head, first.head);
@@ -396,21 +400,21 @@ test("shared approval reuses exact FeatureApproval adapter-owned role and task s
 });
 
 test("import validates installed harness capabilities before reserving local execution", async t => {
-  const f = fixture(t), { component, input } = f.imported();
+  const f = fixture(t), { component, input } = (await f.imported());
   writeFileSync(join(f.bin, "codex"), "#!/usr/bin/env node\nconsole.log('unsupported CLI')\n");
   await assert.rejects(component.inspect(input), /Harness.*cannot execute|capabilit/i);
   assert.equal(component.status({ change: "demo" }).imported, false);
 });
 
 test("import rejects a forged approval token despite syntactically valid portable records", async t => {
-  const f = fixture(t), { component, input } = f.imported();
+  const f = fixture(t), { component, input } = (await f.imported());
   const path = join(f.storeRoot, "runner/features/feature/approvals/approval.json"), record = JSON.parse(readFileSync(path, "utf8"));
   record.consent.token = "a".repeat(64); writeFileSync(path, JSON.stringify(record)); git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Forge approval consent");
   await assert.rejects(component.inspect(input), /token|consent|immutable/i);
 });
 
 test("execution rejects local approval setting edits and writable pinned context", async t => {
-  const f = fixture(t), { component, input } = f.imported(), p = await component.inspect(input), binding = await component.import({ ...input, token: p.token });
+  const f = fixture(t), { component, input } = (await f.imported()), p = await component.inspect(input), binding = await component.import({ ...input, token: p.token });
   const feature = f.f, s = feature.read("demo"), file = join(feature.repo.stateDir, "features/demo.json");
   s.approval.tasks["1.1"].model = "edited-model"; writeFileSync(file, JSON.stringify(s));
   assert.throws(() => feature.runner.preview("demo", ["1.1"]), /approval|settings|binding/i);
@@ -420,7 +424,7 @@ test("execution rejects local approval setting edits and writable pinned context
 });
 
 test("import reservation recovers interrupted worktree creation without replacing approval", async t => {
-  const f = fixture(t), { component, input } = f.imported(), p = await component.inspect(input);
+  const f = fixture(t), { component, input } = (await f.imported()), p = await component.inspect(input);
   const integration = join(f.root, ".openspec-runner/worktrees/demo-delegated-assignment-integration"); mkdirSync(integration, { recursive: true }); writeFileSync(join(integration, "obstruction"), "Not a Git worktree\n");
   await assert.rejects(component.import({ ...input, token: p.token }), /git|worktree|reservation/i);
   assert.equal(component.status({ change: "demo" }).phase, "reserved");
@@ -431,7 +435,7 @@ test("import reservation recovers interrupted worktree creation without replacin
 });
 
 test("committed record identities reject rewritten bytes even with recomputed consent", async t => {
-  const f = fixture(t), { component, input } = f.imported();
+  const f = fixture(t), { component, input } = (await f.imported());
   const approvalPath = join(f.storeRoot, "runner/features/feature/approvals/approval.json"), assignmentPath = join(f.storeRoot, "runner/features/feature/assignments/assignment.json");
   const approval = JSON.parse(readFileSync(approvalPath, "utf8")), assignment = JSON.parse(readFileSync(assignmentPath, "utf8"));
   approval.components.api.settings.maxFixRounds = 99; assignment.settings.maxFixRounds = 99;
@@ -442,8 +446,8 @@ test("committed record identities reject rewritten bytes even with recomputed co
 });
 
 test("authoritative first-parent record bytes cover receipts/events/deletions and retain merge imports", async t => {
-  for (const kind of ["submission", "event", "deletion"]) await t.test(kind, inner => {
-    const f = fixture(inner); f.approve(); f.assign();
+  for (const kind of ["submission", "event", "deletion"]) await t.test(kind, async inner => {
+    const f = fixture(inner); (await f.approve()); f.assign();
     const receipt = { version: 1, kind: "submission", id: "receipt", featureId: "feature", operationId: "op-receipt", createdAt: "2026-10-04T12:00:00Z", assignmentId: "assignment", owner: "alice", repository: "api", change: "demo", outcome: "blocked", reason: "Need credentials", base: git(f.root, "rev-parse", "HEAD"), planFingerprint: f.c.store.readRecord({ kind: "assignment", id: "assignment" }).planFingerprint, contractFingerprint: f.c.store.readRecord({ kind: "assignment", id: "assignment" }).contract.fingerprint, tasks: [{ id: "1.1", completed: false }], verification: [] };
     let path;
     if (kind === "event") {
@@ -460,7 +464,7 @@ test("authoritative first-parent record bytes cover receipts/events/deletions an
 });
 
 test("separate component binding remains authoritative when feature delegation is removed", async t => {
-  const f = fixture(t), { component, input } = f.imported(), p = await component.inspect(input); await component.import({ ...input, token: p.token });
+  const f = fixture(t), { component, input } = (await f.imported()), p = await component.inspect(input); await component.import({ ...input, token: p.token });
   const featurePath = join(f.f.repo.stateDir, "features/demo.json"), state = JSON.parse(readFileSync(featurePath, "utf8")); delete state.delegated; state.approval.tasks["1.1"].model = "edited-model"; writeFileSync(featurePath, JSON.stringify(state));
   assert.throws(() => f.f.runner.preview("demo", ["1.1"]), /binding|delegat/i);
   assert.throws(() => f.f.runner.prompt("demo", { id: "task", task: "1.1", path: join(f.root, "fake"), agent: "codex" }), /binding|delegat/i);
@@ -468,7 +472,7 @@ test("separate component binding remains authoritative when feature delegation i
 });
 
 test("component runtime binding rejects corrupt identity/token/path fields before execution", async t => {
-  const f = fixture(t), { component, input } = f.imported(), p = await component.inspect(input); await component.import({ ...input, token: p.token });
+  const f = fixture(t), { component, input } = (await f.imported()), p = await component.inspect(input); await component.import({ ...input, token: p.token });
   const path = join(f.f.repo.stateDir, "components/demo.json"), original = JSON.parse(readFileSync(path, "utf8"));
   for (const patch of [{ token: "a".repeat(64) }, { assignmentId: "wrong" }, { contextPaths: [join(f.dir, "elsewhere")] }, { phase: "unknown" }]) {
     writeFileSync(path, JSON.stringify({ ...original, ...patch }));
@@ -479,7 +483,7 @@ test("component runtime binding rejects corrupt identity/token/path fields befor
 });
 
 test("local resource previews/imports bind adapters and locations without approved plan edits", async t => {
-  const f = fixture(t), { component, input } = f.imported(), resources = { terminal: "auto", worktrees: "auto", worktreeRoot: join(f.dir, "local agent workspaces") };
+  const f = fixture(t), { component, input } = (await f.imported()), resources = { terminal: "auto", worktrees: "auto", worktreeRoot: join(f.dir, "local agent workspaces") };
   executable(join(f.bin, "wt"), `console.log('Worktrunk unavailable in this fixture');`);
   const ordinary = await component.inspect(input), preview = await component.inspect({ ...input, resources });
   assert.notEqual(preview.token, ordinary.token); assert.deepEqual(preview.resources, resources);
@@ -487,14 +491,14 @@ test("local resource previews/imports bind adapters and locations without approv
   const binding = await component.import({ ...input, resources, token: preview.token }); assert.deepEqual(binding.resources, resources);
   const state = f.f.runner.read("demo"); assert.ok(state.integration.path.startsWith(resources.worktreeRoot + "/"));
   const taskPreview = f.f.runner.preview("demo", ["1.1"]); assert.equal(taskPreview.worktrees, "auto"); assert.equal(taskPreview.terminal, "manual");
-  const task = f.f.runner.launch("demo", ["1.1"])[0]; assert.ok(task.path.startsWith(resources.worktreeRoot + "/"));
+  const task = (await f.f.runner.launch("demo", ["1.1"]))[0]; assert.ok(task.path.startsWith(resources.worktreeRoot + "/"));
   assert.deepEqual(readFileSync(join(f.root, "openspec/runner.yaml")), planBytes);
   assert.equal((await component.import({ ...input, resources, token: preview.token })).assignmentId, binding.assignmentId);
   await assert.rejects(component.import({ ...input, resources: { ...resources, terminal: "manual" }, token: preview.token }), /token|resources|reservation/i);
 });
 
 test("local resources reject behavior overlays and preserve import recovery locations", async t => {
-  const f = fixture(t), { component, input } = f.imported();
+  const f = fixture(t), { component, input } = (await f.imported());
   for (const patch of [{ settings: {} }, { setup: [] }, { verifyIntegration: [] }, { tasks: [] }, { model: "other" }, { scope: [] }, { terminal: "invalid" }]) await assert.rejects(component.inspect({ ...input, resources: patch }), /overlay|resource|unknown|adapter/i);
   const resources = { terminal: "manual", worktrees: "git", worktreeRoot: join(f.dir, "recover workspaces") }, p = await component.inspect({ ...input, resources });
   const integration = join(resources.worktreeRoot, "demo-delegated-assignment-integration"); mkdirSync(integration, { recursive: true }); writeFileSync(join(integration, "obstruction"), "Not a Git worktree\n");
@@ -504,7 +508,7 @@ test("local resources reject behavior overlays and preserve import recovery loca
 });
 
 test("ready component reservation rejects missing feature state and writable context directories", async t => {
-  const f = fixture(t), { component, input } = f.imported(), p = await component.inspect(input), binding = await component.import({ ...input, token: p.token });
+  const f = fixture(t), { component, input } = (await f.imported()), p = await component.inspect(input), binding = await component.import({ ...input, token: p.token });
   const path = join(f.f.repo.stateDir, "features/demo.json"), original = readFileSync(path);
   const { unlinkSync } = await import("node:fs"); unlinkSync(path);
   assert.throws(() => f.f.runner.preview("demo", ["1.1"]), /binding|delegat|feature/i); assert.throws(() => f.f.runner.prompt("demo", { id: "task", task: "1.1", path: join(f.root, "fake"), agent: "codex" }), /binding|delegat|feature/i);
@@ -518,7 +522,7 @@ test("canonical-only referenced Stores pin specs/config without inventing an act
   f.c.repositories.upstream = upstream; f.contract.context.references = [{ storeId: "upstream-store", root: upstream, status: [] }];
   const references = [{ repository: "upstream", root: upstream, storeId: "upstream-store" }], args = { contract: f.contract, references }, p = f.c.approvalPreview(args);
   assert.equal(p.contract.references[0].change, undefined); assert.ok(p.contract.references[0].files.some(file => file.path === "openspec/specs/contracts/spec.md"));
-  f.c.approve({ ...args, token: p.token, approvedBy: "user", id: "approval", operationId: "op-approval", expectedHead: git(f.storeRoot, "rev-parse", "HEAD") });
+  (await f.c.approve({ ...args, token: p.token, approvedBy: "user", id: "approval", operationId: "op-approval", expectedHead: git(f.storeRoot, "rev-parse", "HEAD") }));
   const ap = f.c.assignmentPreview({ ...args, owner: "alice", componentId: "api" }); f.c.assign({ ...args, owner: "alice", componentId: "api", token: ap.token, id: "assignment", operationId: "op-assignment", expectedHead: git(f.storeRoot, "rev-parse", "HEAD") });
   const component = new Component({ root: f.root, repository: "api" }), input = { storeRoot: f.storeRoot, featureId: "feature", assignmentId: "assignment", owner: "alice" }, ip = await component.inspect(input), binding = await component.import({ ...input, token: ip.token });
   assert.equal(readFileSync(join(binding.contextPaths[1], "openspec/specs/contracts/spec.md"), "utf8"), "Canonical linked specification\n");
@@ -527,20 +531,21 @@ test("canonical-only referenced Stores pin specs/config without inventing an act
 });
 
 test("resource overrides apply to delegated review and bounded repair without model changes", async t => {
-  const f = fixture(t, { unchecked: false }), { component, input } = f.imported();
+  const f = fixture(t, { unchecked: false }), { component, input } = (await f.imported());
   executable(join(f.bin, "wt"), `console.log('Worktrunk unavailable in this fixture');`);
   const resources = { terminal: "auto", worktrees: "auto", worktreeRoot: join(f.dir, "feature job workspaces") }, p = await component.inspect({ ...input, resources });
   await component.import({ ...input, resources, token: p.token });
   process.env.HERDR_ENV = "1"; assert.equal(f.f.jobPreview("demo", "review").terminal, "herdr"); delete process.env.HERDR_ENV;
   f.control({ findings: [blocker] }); const review = await f.review(); assert.ok(review.path.startsWith(resources.worktreeRoot + "/"));
   const repairPreview = f.f.jobPreview("demo", "repair"); assert.equal(repairPreview.worktrees, "auto"); assert.equal(repairPreview.settings.model, "test-model");
-  const repair = f.f.launch("demo", "repair"); assert.ok(repair.path.startsWith(resources.worktreeRoot + "/")); await f.f.worker("demo", repair.id);
+  const repair = (await f.f.launch("demo", "repair")); assert.ok(repair.path.startsWith(resources.worktreeRoot + "/")); await f.f.worker("demo", repair.id);
   assert.equal(f.f.read("demo").fixRounds, 1); assert.equal(f.f.read("demo").approval.maxFixRounds, 2);
 });
 
 async function approvedStoreAssignment(t, withWeb = false, verifyIntegration = []) {
   const { storePlanningFixture } = await import("./helpers/store-planning-fixture.mjs");
   const { dir, code, storeRoot, write, input } = storePlanningFixture(t);
+  installDiscoveryProviders(t, dir);
   git(code, "config", "openspec-runner.repository", "api");
   write("openspec/changes/shared/tasks.md", "- [ ] 1.1 Deliver API\n");
   if (verifyIntegration.length) {
@@ -569,7 +574,7 @@ async function approvedStoreAssignment(t, withWeb = false, verifyIntegration = [
   coord.init({ manifest, contract, expectedHead: head(), operationId: "init" });
   const approved = coord.approvalPreview({ contract });
   const approval = { contract, token: approved.token, approvedBy: "user", id: "approval", operationId: "op-approval", expectedHead: head() };
-  coord.approve(approval);
+  (await coord.approve(approval));
   const request = { componentId: "api", owner: "alice", contract };
   return { code, storeRoot, write, execute, coord, contract, featureId, request, head, approval, approved };
 }
@@ -636,7 +641,7 @@ nativeTest("Store-backed assignments inherit approved bytes across coordination 
   coord.revoke({ id: "revoked", operationId: "op-revoked", expectedHead: head(), assignmentId: assigned.id, reason: "Stopped" });
   assert.throws(() => worker.assignmentContext(selection), /revoked|active/i);
   const renewed = coord.approvalPreview({ contract });
-  coord.approve({ contract, id: "reapproval", operationId: "op-reapprove", token: renewed.token, approvedBy: "lead", expectedHead: head() });
+  (await coord.approve({ contract, id: "reapproval", operationId: "op-reapprove", token: renewed.token, approvedBy: "lead", expectedHead: head() }));
   assert.throws(() => worker.assignmentContext(selection), /stale/i);
 });
 
@@ -665,9 +670,65 @@ nativeTest("Store assignment remains current after a peer's accepted task update
   assert.match(git(f.storeRoot, "show", "HEAD:components/api/openspec/changes/demo/tasks.md"), /\[x\]/);
   write({ id: "deliver", operationId: "op-deliver", kind: "event", type: "merged", componentId: "api", sequence: 2,
     submissionId: "receipt", commit, deliveryCommit: commit, deliveryBranch: "main", mergeStyle: "merge", prUrl: "https://example.test/pr/1", attestedBy: "lead" });
-  const next = f.coord.assignmentPreview(web);
+  // Capture the observations from the real native assignment preview itself.
+  // Negatives below then isolate its comparison without extra planning reads.
+  const original = { snapshot: f.coord.snapshot, approvalPreview: f.coord.approvalPreview, status: f.coord.status };
+  const authoritativeApproval = f.coord.store.authoritativeApproval;
+  const observed = {};
+  f.coord.store.authoritativeApproval = function (options) {
+    const value = authoritativeApproval.call(this, options);
+    observed.approval = structuredClone(value);
+    return value;
+  };
+  for (const [method, key] of [["snapshot", "snapshot"], ["approvalPreview", "preview"], ["status", "status"]]) {
+    f.coord[method] = function (...args) {
+      const value = original[method].apply(this, args);
+      observed[key] = structuredClone(value);
+      return value;
+    };
+  }
+  let next;
+  try { next = f.coord.assignmentPreview(web); }
+  finally { Object.assign(f.coord, original); f.coord.store.authoritativeApproval = authoritativeApproval; }
+  assert.deepEqual(next.satisfiedTasks, f.approved.components.web.satisfiedTasks);
+  assert.deepEqual(next.settings, f.approved.components.web.settings);
   assert.equal(next.planningSource.revision, f.approved.components.web.planningSource.revision);
   assert.deepEqual(next.dependencies, [{ componentId: "api", milestone: "merged", commit }]);
+
+  const reset = () => {
+    f.coord.store.authoritativeApproval = () => structuredClone(observed.approval);
+    f.coord.snapshot = () => structuredClone(observed.snapshot);
+    f.coord.approvalPreview = () => structuredClone(observed.preview);
+    f.coord.status = () => structuredClone(observed.status);
+  };
+  try {
+    for (const mutate of [
+      preview => { preview.components.web.base = commit; },
+      preview => { preview.components.api.base = "f".repeat(40); },
+      preview => { preview.components.api.planFingerprint = "changed"; },
+      preview => { preview.components.api.modelPolicy = { changed: true }; },
+      preview => { preview.components.api.planningSource.fingerprint = "changed"; },
+      preview => { preview.components.api.planningSource.repository = "other"; },
+      preview => { preview.components.api.planningSource.openspecRoot = "other/openspec"; },
+      preview => { preview.components.api.settings.implementation.model = "changed"; },
+    ]) {
+      reset();
+      f.coord.approvalPreview = () => { const preview = structuredClone(observed.preview); mutate(preview); return preview; };
+      assert.throws(() => f.coord.assignmentPreview(web), /Approved inputs drifted/);
+    }
+    for (const flag of ["requiresReapproval", "dependencyStale"]) {
+      reset();
+      f.coord.status = () => { const status = structuredClone(observed.status); status.components.api[flag] = true; return status; };
+      assert.throws(() => f.coord.assignmentPreview(web), /Approved inputs drifted/);
+    }
+    reset();
+    f.coord.snapshot = () => {
+      const snapshot = structuredClone(observed.snapshot);
+      snapshot.records.find(record => record.id === "api-assignment").approvalId = "other-approval";
+      return snapshot;
+    };
+    assert.throws(() => f.coord.assignmentPreview(web), /Approved inputs drifted/);
+  } finally { Object.assign(f.coord, original); f.coord.store.authoritativeApproval = authoritativeApproval; }
 });
 
 nativeTest("Store import reserves the protected project in its clone scope and resumes an interrupted snapshot", async t => {

@@ -1,8 +1,9 @@
+import { verifiedOpenSpecVersion, supportsOpenSpecCommand, assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { parse } from "yaml";
 import { resolveCommand } from "./platform-command.js";
 import { samePath } from "./platform-paths.js";
@@ -111,7 +112,8 @@ function localReferences(stores: StoreConnections["stores"]) {
         if (!bytes) continue;
         const value = parse(Buffer.from(bytes, "base64").toString("utf8"), { uniqueKeys: true });
         for (const reference of value?.references ?? []) { const id = typeof reference === "string" ? reference : reference?.id; if (typeof id === "string") references.push({ id, path }); }
-        if (typeof value?.store === "string") references.push({ id: value.store, path });
+        const pointer = typeof value?.store === "string" ? value.store : value?.store?.id;
+        if (typeof pointer === "string") references.push({ id: pointer, path });
       } catch (error) { observations.push({ path, error: String(error) }); }
     }
   }
@@ -119,14 +121,20 @@ function localReferences(stores: StoreConnections["stores"]) {
 }
 function capabilities(cwd: string, op?: StoreConnectionOperation) {
   const version = plain(["--version"], cwd);
-  if (!/^2\.1\.1(?:\s|$)/.test(version)) throw new Error("Store connections require supported OpenSpec 2.1.1; inspect installed version/help");
+  if (op && !verifiedOpenSpecVersion(version)) throw new Error("Store mutations require verified OpenSpec 2.1.1, 2.3.0 or 2.4.0; inspect installed version/help");
   const commands = [["store", "list"], ["store", "doctor"], ["config", "list"], ["config", "path"], ...(op ? op.kind === "default-store" ? [["config", op.id === null ? "unset" : "set"]] : [["store", op.kind]] : [])];
   const help = commands.map(command => plain([...command, "--help"], cwd));
   commands.forEach((command, index) => {
-    const required = command[1] === "register" ? ["--json", "--id", "--yes"] : command[1] === "setup" ? ["--json", "--path", "--init-git", "--no-init-git", "--remote"] : command[1] === "set" ? ["--string"] : ["list", "doctor", "unregister"].includes(command[1]) ? ["--json"] : [];
-    if (required.some(flag => !help[index].includes(flag))) throw new Error(`OpenSpec ${command.join(" ")} capability unavailable; inspect installed help`);
+    if (!supportsOpenSpecCommand(help[index], command)) throw new Error(`OpenSpec ${command.join(" ")} capability unavailable; inspect installed help`);
   });
-  return { version, help };
+  const resolved = resolveCommand({ executable: "openspec", args: [], cwd });
+  if (!isAbsolute(resolved.executable)) {
+    const entry = (process.env.PATH ?? "").split(delimiter).map(directory => resolve(directory, resolved.executable)).find(path => existsSync(path) && statSync(path).isFile());
+    if (entry) resolved.executable = entry;
+  }
+  const executable = { executable: resolved.executable, args: resolved.args, searchPath: process.env.PATH ?? process.env.Path,
+    contents: [resolved.executable, ...resolved.args].filter(path => isAbsolute(path) && existsSync(path)).map(path => ({ path, size: statSync(path).size, modified: statSync(path).mtimeMs, ...(statSync(path).size <= 4 * 1024 * 1024 ? { digest: digest(readFileSync(path)) } : {}) })) };
+  return { version, help, executable, cwd: resolve(cwd) };
 }
 export function readStoreConnections(cwd = process.cwd()): StoreConnections {
   const { version } = capabilities(cwd);
@@ -188,6 +196,7 @@ function successfulOutcome(op: StoreConnectionOperation, payload: unknown, befor
   return undefined;
 }
 export function editStoreConnections(input: unknown, confirm?: string, cwd = process.cwd()) {
+  assertSupportedOpenSpecDeclarations(cwd);
   const operation = validateOperation(input), before = observe(cwd, operation);
   eligible(operation, before.state);
   const token = digest({ operation, before });

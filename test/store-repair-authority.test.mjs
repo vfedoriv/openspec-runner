@@ -21,14 +21,14 @@ if (process.platform === "win32" && !process.env.OPENSPEC_TEST_STANDARD_CHILD) {
     const f = await storeFeatureFixture(t);
     await f.component.import({ ...f.selection, token: f.preview.token });
     const feature = new Feature(f.code, undefined, f.execution);
-    feature.runner.launch("demo", ["1.1"]);
+    (await feature.runner.launch("demo", ["1.1"]));
     const task = feature.runner.read("demo").attempts.at(-1);
     assert.equal((await feature.runner.worker("demo", "1.1", task.id)).exitCode, 0);
     feature.runner.integrate("demo", ["1.1"]);
     f.control({ findings: [{ id: "F1", category: "correctness", location: "result.txt:1", impact: "Repair required", correction: "Repair output" }] });
-    const review = feature.launch("demo", "review");
+    const review = (await feature.launch("demo", "review"));
     assert.equal((await feature.worker("demo", review.id)).exitCode, 0);
-    const repair = feature.launch("demo", "repair");
+    const repair = (await feature.launch("demo", "repair"));
     assert.equal((await feature.worker("demo", repair.id)).exitCode, 0);
     const before = feature.runner.read("demo").head;
     feature.integrate("demo", repair.id);

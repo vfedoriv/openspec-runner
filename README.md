@@ -9,7 +9,7 @@ approval through isolated implementation, whole-feature review, bounded repairs,
 final approval, OpenSpec archival, and completion on a retained integration
 branch.
 
-Use repository-local `openspec/` for the single-repository workflow. Features spanning code repositories use the [Store-only workflow](docs/store-only-workflow.md): shared and component planning, configuration, progress, runtime and archives stay in the Store; code repositories contain implementation and tests. Existing version-1 linked histories remain compatible.
+Use repository-local `openspec/` for the single-repository workflow. Features spanning code repositories use the [Store-only workflow](docs/store-only-workflow.md): shared and component planning, configuration, progress, runtime and archives stay in the Store; code repositories contain implementation and tests. Unsupported prior linked contracts require regeneration and renewed approval; retain old histories without automatic deletion.
 
 Local `init` installs eight project-local agent skills. Store-backed workers use bundled skill paths and need no installation in code repositories:
 
@@ -590,8 +590,8 @@ the feature marked completed. Completion does not merge into main or publish
 a pull request. Branches, reports, and the integration worktree remain available.
 
 Lifecycle state is versioned separately beneath
-`<git-common-dir>/openspec-runner/features/`; existing version-1/version-2 task
-state remains compatible. Approvals and reports live outside fingerprinted
+`<git-common-dir>/openspec-runner/features/`; unsupported prior task/approval
+contracts require regeneration and renewed approval. Approvals and reports live outside fingerprinted
 planning files. `status` includes the lifecycle, task readiness, findings,
 blocking errors, and next action, even before artifacts exist or after archival.
 
@@ -815,8 +815,11 @@ the user.
 `init` creates:
 
 ```yaml
-version: 1
-defaultModel: session
+version: 2
+defaultAgent: codex
+agents:
+  codex:
+    defaultModel: session
 maxParallel: 4
 worktrees: auto
 terminal: auto
@@ -827,8 +830,8 @@ verifyIntegration: []
 
 | Field | Meaning |
 |---|---|
-| `version` | Configuration schema version: `1` for Codex-compatible settings or `2` for registered harness configuration |
-| `defaultModel` | `session` to inherit the coordinating Codex session, or an explicit model identifier |
+| `version` | Current configuration schema version: `2`; unsupported prior executable contracts require regeneration and reapproval |
+| `agents.codex.defaultModel` | `session` for explicit Codex calling-session resolution, or a catalog-checked identifier; managed approval requires a concrete model |
 | `maxParallel` | Repository-wide maximum active/reserved task attempts |
 | `worktrees` | `auto` uses compatible Worktrunk when available, otherwise Git; explicit `git`, `worktrunk`, and `orca` are supported |
 | `terminal` | `auto` uses Orca when `ORCA_TERMINAL_HANDLE` is present, then Herdr inside Herdr, otherwise returns manual commands; explicit `orca`, `herdr`, and `manual` are supported |
@@ -839,8 +842,11 @@ verifyIntegration: []
 For example:
 
 ```yaml
-version: 1
-defaultModel: session
+version: 2
+defaultAgent: codex
+agents:
+  codex:
+    defaultModel: session
 maxParallel: 3
 worktrees: auto
 terminal: auto
@@ -856,7 +862,8 @@ Commands are argument arrays, not shell strings. Keep `setup` idempotent because
 recovery can explicitly rerun unfinished setup. Integration checks must not leave
 unexplained unstaged or untracked files.
 
-New projects can select a harness with version 2:
+Select a harness with version 2. Model names below are illustrative only; verify
+the exact selector and supported tuple in this project before approval:
 
 ```yaml
 version: 2
@@ -901,13 +908,14 @@ still requires explicit role settings.
 Place `execution.yaml` beside the change's `tasks.md`:
 
 ```yaml
-version: 1
+version: 2
+agent: codex
 tasks:
   "1.1":
     parallel: true
   "1.2":
     model: session
-    reasoningEffort: high
+    effort: high
     parallel: true
   "2.1":
     dependsOn: ["1.1", "1.2"]
@@ -916,10 +924,18 @@ tasks:
 
 | Field | Meaning |
 |---|---|
-| `model` | Model identifier, or `session`; omission also inherits the launch session |
-| `reasoningEffort` | Optional effort supported by the selected model |
+| `model` | Harness-specific model identifier. Codex supports `session` and calling-session inheritance; Claude resolves task or inherited/config models (`session` requires an inherited model); Copilot requires a concrete task or role/config model. Copilot rejects exact `auto`, `fusion`, and `session` |
+| `effort` | Supported effort for the selected Codex, Claude, or Copilot model. Task omission inherits a compatible same-model/harness setting; task null selects the harness default; a settings patch with `remove: true` restores inheritance |
+| `taskType` | Explicit declared classification required by typed implementation rules |
+| `contextWindowTokens` | Optional supported numeric runtime context override for Codex; unsupported for Claude and forbidden for Copilot. Task omission inherits for the same model/harness; null selects the harness default and a settings patch with `remove: true` restores inheritance. Separate from declared capacity |
+| `contextTier` | Copilot only: `default` or `long_context`. Task omission inherits a compatible same-model/harness tier; task null selects the harness default (no flag); explicit `default` sends `--context default`; a settings patch with `remove: true` restores inheritance |
 | `dependsOn` | Task numbers that must be integrated before launch |
 | `parallel` | Whether the task may overlap other explicitly parallel tasks; omission is `false` |
+
+Profiles and role inputs are complete settings tuples: omitted effort/tier uses the
+harness default and null is invalid. Applying a Copilot profile writes task null
+for omitted dimensions; changing model/harness clears dependent dimensions unless
+a complete compatible replacement is supplied.
 
 Dependencies must reference existing tasks and the graph must be acyclic.
 Previously completed checkboxes in the initial committed baseline count as
@@ -940,9 +956,41 @@ tasks:
     parallel: true
 ```
 
-Task-level `agent` fields are rejected. Version-1 files remain Codex-compatible
-and are normalized as Codex at runtime; old and new schemas are never silently
-translated between harnesses.
+Task-level `agent` fields are rejected. Unsupported prior execution contracts
+require regeneration and renewed approval. Use `effort`, never `reasoningEffort`.
+Current approval/import/attempt contracts explicitly retain `modelPolicy` and
+`satisfiedTasks` pins; no automatic migration or deletion occurs.
+
+### Preset instruction approvals
+
+OpenSpec 2.4.0 presets use the selected change's `.openspec.yaml`, including a
+change that selects an explicit schema instead of the project's default preset.
+Inspect that selection explicitly:
+
+```sh
+openspec-runner presets inspect demo --json
+openspec-runner presets inspect demo --store /path/to/contracts --component api --json
+openspec-runner presets inspect demo --preset-map /path/to/preset-map.json --json
+```
+
+A folder inspection returns `schema`, `preset`, `taskPath`, `instructionDigest`
+and `provenance` with a logical collection ID and content digest. A legacy project
+without preset declarations retains its existing identities and has no instruction
+snapshot. Inspection and approval may populate OpenSpec caches or require its
+credentials; dashboard collection, history and worker replay stay offline.
+
+For Git links, the preset map is an explicit JSON object from the exact repository
+identity to a local clone containing the pinned commit. The runner checks that
+identity and reads Git blobs at the approved SHA; it never guesses a cache path.
+Use `feature approve demo --file SETTINGS --dry-run --preset-map FILE --json`,
+then confirm the reviewed token with the same map. Only the machine-local map
+selection is retained for later explicit checks. A missing map needs repair on that
+machine, not a replacement of published snapshot data.
+
+An external folder edit invalidates the confirmation token even if the Git plan
+fingerprint stays unchanged. Reconcile, review and renew approval; accepted task
+IDs and historical settings remain intact. Numbered checkboxes in `tasks.md` are
+required. Lifecycle actions remain blocked pending the lifecycle workflow rollout.
 
 ### Managed feature approval settings
 
@@ -1395,6 +1443,7 @@ and passing current final review/consent; archive pending/prepared/archived is i
 
 | Command | Purpose |
 |---|---|
+| `presets inspect CHANGE [--store PATH --component ID] [--preset-map FILE] --json` | Explicitly inspect the change’s preset, task source, provenance and effective instruction digest. May populate upstream caches. |
 | `init [--agent codex\|claude\|all]` | Create `runner.yaml` when absent and install selected project skills |
 | `models [--agent HARNESS] [--catalog] [--json]` | Query model capabilities. Use `--catalog` for the normalized dashboard format and live Copilot CLI discovery. |
 | `execution-settings CHANGE --file PATCH --dry-run --json` | Preview task model and effort changes. Apply the reviewed patch with `--confirm TOKEN`. |
@@ -1681,9 +1730,18 @@ for native test coverage and the separate authenticated acceptance matrix.
 Tests use temporary repositories and fake Codex, Claude Code, Worktrunk, and
 Herdr executables.
 `pnpm test` reports when each test file starts and lists running files every
-15 seconds. A parent-process watchdog aborts the run if any file exceeds five
-minutes, including synchronous subprocess work. Set `OPENSPEC_TEST_TIMEOUT_MS`
-to adjust that limit on slower machines. To focus on a test while investigating a failure, build once
+15 seconds. On Windows the full suite starts longer integration files first
+and runs up to seven files at once. Other platforms also default to seven.
+Set `OPENSPEC_TEST_CONCURRENCY` to a positive
+integer to tune this limit, for example `1` to run one file at a time.
+For standard 64-bit Git for Windows installations, the test runner puts the
+installation's native Git directory first on its own PATH to avoid launching
+an extra process per command.
+
+A parent-process watchdog allows five minutes per file by default and longer
+for named integration suites, including synchronous subprocess work.
+Set `OPENSPEC_TEST_TIMEOUT_MS` to override all file limits.
+To focus on a test while investigating a failure, build once
 and run `node --test --test-name-pattern='test name' test/coordination-delivery.test.mjs`.
 The compatibility test uses installed OpenSpec when available and otherwise
 skips. Coverage includes model inheritance, validation, concurrency, duplicate
@@ -1834,3 +1892,83 @@ planning saves. Machine default selection does not switch an open dashboard.
 
 The [verification record](docs/verification/2026-11-28-store-dashboard-settings.md)
 separates automated disposable-fixture evidence from physical terminal checks.
+
+## Model policy and planning
+
+Use the dedicated Planning & Models page for access, catalogs, profiles, task
+mappings, guidance and task/role tuples before separate approval. The
+[model policy guide](docs/model-policy-guide.md) documents CLI scopes, capability
+limits, checked examples and current-v2 regeneration/reapproval requirements.
+Existing attempts/imports retain approved pins after policy edits.
+
+Copilot CLI policy controls apply to `copilot`; `copilot-vscode` remains outside
+these controls. Inspect the selected scope before materializing reviewed choices:
+
+```sh
+openspec-runner model-policy --json
+openspec-runner planning-rules --agent copilot --json
+openspec-runner models --agent copilot --catalog --json
+openspec-runner recommend-models CHANGE --json
+openspec-runner model-policy --change CHANGE --check --json
+```
+
+For example, this policy document uses a placeholder selector; replace
+`MODEL_EXPLICIT` with an exact model available to your authenticated CLI before
+saving it through the existing policy preview/save flow:
+
+```json
+{
+  "version": 1,
+  "harnesses": {
+    "copilot": {
+      "access": { "mode": "allowlist", "allow": ["MODEL_EXPLICIT"], "deny": [] },
+      "models": [{ "selector": "MODEL_EXPLICIT", "declaredContextWindowTokens": 200000, "allowedEfforts": ["high"] }],
+      "profiles": [
+        { "id": "careful", "model": "MODEL_EXPLICIT", "effort": "high", "contextTier": "long_context" },
+        { "id": "plain", "model": "MODEL_EXPLICIT" },
+        { "id": "explicit-default", "model": "MODEL_EXPLICIT", "contextTier": "default" }
+      ],
+      "defaults": { "implementation": "careful", "review": "careful", "repair": "careful" }
+    }
+  }
+}
+```
+
+A concrete explicit model is required: exact `auto`, `fusion`, and `session`
+choices are rejected. Selectors remain case-sensitive and are never translated
+between CLI and editor. Provider availability depends on plan and account. User
+screenshots show Free offering only Fusion with "--model will be overridden"; other
+explicit models appear on non-Free plans subject to account availability. This
+feature does not configure routing profiles, Fusion tiers or provider controls,
+and never saves global provider configuration.
+
+Copilot uses `effort` and `contextTier`, passing them as `--reasoning-effort` and
+`--context`. Effort is model-dependent; the CLI vocabulary is not proof every
+model accepts every value. Tiers are `default` and `long_context`. Explicit
+`contextTier: "default"` sends `--context default`; omission sends no context flag
+and has a distinct settings identity. Numeric `contextWindowTokens` is forbidden
+for Copilot. Declared and discovered context capacities are metadata, kept
+separate from tiers, with no numeric-to-tier conversion.
+
+Profiles and role inputs are complete tuples: omitted effort/tier means harness
+default, and null is invalid. Applying a profile to a task writes null for omitted
+Copilot dimensions so role settings do not reappear. Task omission inherits only
+from the same model and harness; task null intentionally selects harness default.
+A task settings patch with `value: null` selects that default; `remove: true`
+restores inheritance. Changing model/harness clears dependent dimensions unless
+a complete compatible replacement accompanies the change. Saving never approves
+or launches work.
+
+Offline configured and saved selectors remain inspectable; missing capability
+metadata means unknown, while explicit fresh incompatibility blocks a choice.
+Initial launch and exact resume carry the approved parent tuple. Coverage is
+limited to runner-requested parent settings: effective model/effort/tier
+observations are unavailable, internal routing and subagents are outside coverage,
+and no routing-disable control has been demonstrated. Successful launch or hook
+ownership does not prove effective application. See the
+[capability evidence](docs/verification/2026-12-11-copilot-model-policy-capabilities.md)
+for prompt-free evidence and the untested authenticated live/resume boundary.
+
+For a shorter development check, run `pnpm test:fast`. It builds and runs tests outside the native integration timeout list and reports how many files it omits. Use `pnpm test` for complete coverage. You can run selected files with `node test/helpers/run-tests.mjs test/store-execution.test.mjs` after building.
+
+Set `OPENSPEC_TEST_FULL_HARNESS_MATRIX=1` to run complete Store implementation, review and repair lifecycles for both Copilot adapters. The default Store matrix runs the complete CLI lifecycle and VS Code implementation and scoped-hook checks. Native Windows harness tests cover the full lifecycle for both adapters.

@@ -1,3 +1,6 @@
+import { presetLinks, presetProject, readPresetYaml } from "./openspec-presets.js";
+import { resolve, dirname, join } from "node:path";
+import { assertSupportedOpenSpecConfiguration, assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
 import { isMap, parseDocument, visit } from "yaml";
 export { readStoreConnections, editStoreConnections, storeConnectionArguments } from "./store-connections.js";
 import { isAbsolute } from "node:path";
@@ -6,12 +9,23 @@ import { run } from "./system.js";
 import { storeId } from "./planning-source.js";
 import type { SettingsEdit, SettingsPatch } from "./settings-types.js";
 
-export type OpenSpecSettingsCapabilities = { version?: string; schemas: string[]; reasons: string[]; referenceHealth?: string[] };
+export type OpenSpecSettingsCapabilities = { version?: string; schemas: string[]; reasons: string[]; verifiedPresetSchema?: string; referenceHealth?: string[] };
 /** Public CLI only. cwd is a planning project path, never a registered Store ID. */
 export async function readOpenSpecSettingsCapabilities(cwd: string): Promise<OpenSpecSettingsCapabilities> {
   const result: OpenSpecSettingsCapabilities = { schemas: [], reasons: [] };
   try {
+    const project = presetProject(cwd);
+    assertSupportedOpenSpecConfiguration({ ...project.config, presets: undefined });
+    const links = presetLinks(project.config.presets);
+    if (links.length && !project.config.schema) {
+      const link = links[0];
+      if (!link.path) throw new Error("Inherited schema needs verified preset source; inspect with --preset-map or set an explicit schema");
+      const selected = readPresetYaml(join(resolve(dirname(project.path), link.path), "presets", `${link.use[0]}.yaml`));
+      if (typeof selected.schema !== "string" || !selected.schema.trim()) throw new Error("Inherited schema needs a verified preset");
+      result.verifiedPresetSchema = selected.schema;
+    }
     result.version = run("openspec", ["--version"], cwd, 10000);
+    if (links.length && result.version.trim() !== "2.4.0") throw new Error("Preset settings require verified OpenSpec 2.4.0; upgrade before editing");
     const help = run("openspec", ["schemas", "--help"], cwd, 10000);
     if (!help.includes("--json")) throw new Error("OpenSpec schemas --json is unavailable; upgrade OpenSpec");
     const version = /^(\d+)\.(\d+)\.(\d+)/.exec(result.version);
@@ -41,8 +55,12 @@ const own = (v: object, key: string) => Object.prototype.hasOwnProperty.call(v, 
 const list = (v: unknown) => Array.isArray(v) && v.every(item => typeof item === "string");
 export function validateOpenSpecSettings(value: unknown, capabilities?: OpenSpecSettingsCapabilities, ownerId?: string) {
   if (!object(value)) throw new Error("OpenSpec settings require a mapping");
-  if (typeof value.schema !== "string" || !value.schema.trim()) throw new Error("An explicit nonempty schema is required");
-  if (capabilities && !capabilities.schemas.includes(value.schema)) throw new Error(`Unknown OpenSpec schema: ${value.schema}; select an available project schema`);
+  presetLinks(value.presets);
+  assertSupportedOpenSpecConfiguration({ ...value, presets: undefined });
+  if (value.schema === undefined) {
+    if (!capabilities?.verifiedPresetSchema) throw new Error("An explicit nonempty schema or a verified inherited preset schema is required");
+  } else if (typeof value.schema !== "string" || !value.schema.trim()) throw new Error("An explicit nonempty schema is required");
+  if (value.schema !== undefined && capabilities && !capabilities.schemas.includes(value.schema)) throw new Error(`Unknown OpenSpec schema: ${value.schema}; select an available project schema`);
   if (value.context !== undefined && (typeof value.context !== "string" || Buffer.byteLength(value.context) > 51200)) throw new Error("Context must be text at most 51,200 UTF-8 bytes");
   if (value.rules !== undefined && (!object(value.rules) || Object.entries(value.rules).some(([key, rules]) => !key.trim() || /[\x00-\x1f\x7f]/.test(key) || ["__proto__", "constructor", "prototype"].includes(key) || !list(rules)))) throw new Error("Artifact rules must map safe IDs to string lists");
   if (value.operations !== undefined) {

@@ -51,8 +51,8 @@ export async function storeFeatureFixture(t, harness = "codex") {
     taskMapping: { "1.1": [{ type: "merged", componentId: "api" }] }, verification: [], completion: { requireAllMerged: true } };
   const head = () => git(f.storeRoot, "rev-parse", "HEAD");
   coordinator.init({ contract, manifest, expectedHead: head(), operationId: "init" });
-  coordinator.approve({ contract, id: "approval", operationId: "approve", expectedHead: head(),
-    token: coordinator.approvalPreview({ contract }).token, approvedBy: "user" });
+  (await coordinator.approve({ contract, id: "approval", operationId: "approve", expectedHead: head(),
+    token: coordinator.approvalPreview({ contract }).token, approvedBy: "user" }));
   const request = { contract, componentId: "api", owner: "owner" };
   coordinator.assign({ ...request, id: "assignment", operationId: "assign", expectedHead: head(), token: coordinator.assignmentPreview(request).token });
   const component = new Component({ root: f.code, repository: "api", execute: f.input().execute });

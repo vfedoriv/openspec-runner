@@ -2,16 +2,18 @@ import React, { useEffect, useRef, useState } from "react";
 import { Box, Text, render, useInput, useWindowSize, useFocus } from "ink";
 import { createDashboardConnectionOwner, startDashboardCollector, type DashboardConnection } from "./dashboard-client.js";
 import { actionsFor, projectTarget, taskInputLimit, type DashboardAction, type DashboardField, type PreviewInput } from "./dashboard-actions.js";
-import { catalogEntries, loadPickerCatalog, searchCatalog, type CatalogCache } from "./dashboard-catalog.js";
+import { catalogEntries, catalogSelectorAllowed, loadPickerCatalog, searchCatalog, type CatalogCache } from "./dashboard-catalog.js";
 import { harnessIds } from "./harnesses/registry.js";
 import { copyDashboardSettings, readDashboardCatalog, runDashboardAction } from "./dashboard-action-runner.js";
 import { dashboardViews, dashboardFilterChoices, defaultDashboardFilters, selectDashboardRows, preserveSelection, featureTimeline, firstRunRows, detailLines, safeText, mergeActivity, activityLineCount, activityViewport, filterActivity, preserveActivityOffset, type DashboardFilters, type DashboardFilterKey, type DashboardView } from "./dashboard-view.js";
 import type { DashboardOptions, DashboardSnapshot } from "./dashboard-types.js";
 import type { ActivityEntry } from "./activity-types.js";
 import { DashboardSettingsPanel } from "./dashboard-settings.js";
+import { DashboardPlanningPage } from "./dashboard-planning.js";
 import { dashboardFrame, dashboardLayout, type DashboardLine } from "./dashboard-layout.js";
 type Collector = ReturnType<typeof startDashboardCollector>;
-export function DashboardUi({ snapshot, collector, failure, quit, lifetime, readCatalog = readDashboardCatalog, runAction = runDashboardAction, copySettings = copyDashboardSettings, onConnectionChange, initialView = "Overview" }: {
+export function DashboardUi({ snapshot, collector, failure, quit, lifetime, readCatalog = readDashboardCatalog, runAction = runDashboardAction, copySettings = copyDashboardSettings, runPlanning, onConnectionChange, initialView = "Overview" }: {
+  runPlanning?: typeof import("./dashboard-action-runner.js").runDashboardPlanning;
   initialView?: DashboardView; snapshot?: DashboardSnapshot; collector: Collector; failure?: string; quit(): void; lifetime: AbortSignal;
   readCatalog?: typeof readDashboardCatalog;
   runAction?: typeof runDashboardAction;
@@ -20,6 +22,7 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
 }) {
   const { columns, rows: height } = useWindowSize();
   const [settingsOpen, setSettingsOpen] = useState(initialView === "Store");
+  const [planningSelection, setPlanningSelection] = useState<import("./settings-types.js").PlanningProjectSelection>();
   useFocus({ autoFocus: true });
   const [tab, setTab] = useState<number>(dashboardViews.indexOf(initialView)), [pane, setPane] = useState<"list" | "details" | "activity">("list");
   const view = dashboardViews[tab];
@@ -43,6 +46,7 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
   const role = roleIndex === undefined ? undefined : roles[roleIndex];
   const roleSettings = preview?.input.roleSettings;
   const [validated, setValidated] = useState<ReadonlySet<string>>(() => new Set());
+  const [pendingRoleReview, setPendingRoleReview] = useState<{ action: DashboardAction; settings: import("./feature.js").FeatureSettings }>();
   const filtering = !!(filters.search || filters.status || filters.harness || filters.owner);
   const guidance = snapshot && !failure && view === "Overview" && !filtering ? firstRunRows(snapshot, validated) : [];
   const list = snapshot ? [...guidance, ...selectDashboardRows(snapshot, view, filters)] : [];
@@ -79,10 +83,10 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
   const modelEntries = catalogEntries(activeCatalog, snapshot, catalogHarness);
   const effortEntry = activeCatalog?.entries.find(entry => entry.selector === (roleValue?.model ?? preview?.input.model));
   const effortUnavailable = catalogHarness === "copilot" || catalogHarness === "copilot-vscode" || effortEntry?.effortSupport === "unsupported";
-  const choicesForField = modelField ? modelEntries.map(entry => entry.selector)
+  const choicesForField = modelField ? modelEntries.filter(entry => catalogSelectorAllowed(activeCatalog, entry.selector)).map(entry => entry.selector)
     : effortField ? effortUnavailable ? [] : effortEntry?.efforts : edit === "launchAgent" ? harnessIds() : undefined;
   const [fieldError, setFieldError] = useState("");
-  const matches = modelField ? searchCatalog(modelEntries, text).map(entry => entry.selector)
+  const matches = modelField ? searchCatalog(modelEntries, text).filter(entry => catalogSelectorAllowed(activeCatalog, entry.selector)).map(entry => entry.selector)
     : choicesForField?.filter(value => value.toLowerCase().includes(text.toLowerCase())) ?? [];
   const actionController = useRef<AbortController | undefined>(undefined), activityController = useRef<AbortController | undefined>(undefined), generation = useRef(0);
   const followingRef = useRef(true), expandedRef = useRef(false), entriesRef = useRef<ActivityEntry[]>([]), activitySearchRef = useRef("");
@@ -171,6 +175,7 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
   const beginEdit = (kind: typeof edit, initial = "") => { setEdit(kind); setText(initial); setCatalogIndex(undefined); setFieldError(""); };
   const overviewSelection = useRef<string | undefined>(undefined);
   const openAction = (action: DashboardAction, tasks?: string, rowId?: string, explicitFeatureId?: string) => {
+    if (action.id === "project:planning") { setPlanningSelection(undefined); setTab(dashboardViews.indexOf("Planning")); setSettingsOpen(false); setMenu(undefined); return; }
     if (action.id === "project:store-settings") {
       if (action.available) { setTab(dashboardViews.indexOf("Store")); setSettingsOpen(true); setMenu(undefined); }
       return;
@@ -196,8 +201,8 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
       const managedFeature = snapshot.features.find(feature => feature.id === (explicitFeatureId ?? target));
       const approval = managedFeature?.state?.approval;
       const harness = snapshot.tasks.find(task => task.featureId === managedFeature?.id)?.harness ?? (explicitFeatureId ? snapshot.repository.defaultHarness : taskHarness) ?? "codex";
-      const seed = (saved?: { harness?: string; model: string; effort?: string; reasoningEffort?: string }) => ({
-        harness: saved?.harness ?? harness, model: saved?.model ?? "", effort: saved?.effort ?? saved?.reasoningEffort,
+      const seed = (saved?: { harness?: string; model: string; effort?: string }) => ({
+        harness: saved?.harness ?? harness, model: saved?.model ?? "", effort: saved?.effort,
       });
       const roleSettings = {
         implementation: { ...seed(approval?.implementation), harness },
@@ -217,6 +222,11 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
     const next = (tab + delta + dashboardViews.length) % dashboardViews.length;
     setTab(next); setSettingsOpen(dashboardViews[next] === "Store"); setPane("list");
   };
+  useEffect(() => {
+    if (!pendingRoleReview) return;
+    setPendingRoleReview(undefined);
+    void execute(pendingRoleReview.action, { roleSettings: pendingRoleReview.settings });
+  }, [pendingRoleReview]);
   const choices = picker && snapshot ? dashboardFilterChoices(snapshot, view, filters, picker.field)
     .filter(choice => choice.label.toLowerCase().includes(picker.query.toLowerCase()) || choice.value !== undefined && choice.value === filters[picker.field]) : [];
   const selectedChoice = choices.findIndex(choice => choice.value === picker?.choice);
@@ -320,6 +330,7 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
       }
       if (key.return) {
         const value = (catalogIndex === undefined ? text : matches[catalogIndex] ?? text).trim();
+        if (modelField && !catalogSelectorAllowed(activeCatalog, value)) { setFieldError("Model is blocked by access policy"); return; }
         if (effortField && roleValue?.harness === "codex" && !value) {
           setFieldError("Choose an explicit Codex effort"); return;
         }
@@ -452,7 +463,7 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
       else if (pane === "activity") { changeFollowing(false); setActivityOffset(o => Math.max(0, Math.min(activityLineCount(visibleEntries, expanded) - 1, o - delta))); }
       else setOffset(o => Math.max(0, o + delta));
     }
-  }, { isActive: !settingsOpen || !snapshot });
+  }, { isActive: (!settingsOpen && view !== "Planning") || !snapshot });
   const { capacity, compact } = layout;
   let lines: DashboardLine[];
   if (models) {
@@ -534,7 +545,11 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
     lines,
     footer: [models ? "←→ harness · ↑↓ scroll · type to search · Ctrl+R refresh · Esc back" : picker ? "↑↓ choose · Enter apply · Esc cancel" : timeline ? "↑↓ browse · Enter evidence · Esc back · r refresh" : confirmation ? [copyNotice, confirmation.settingsJson && "y Copy settings JSON", "Enter confirm · Esc cancel"].filter(Boolean).join(" · ") : launchFollowup && pane === "details" && output && !edit ? "l review launch/retry · Esc back" : edit ? `${fieldError ? fieldError + " · " : ""}${role ? role + " " : ""}${edit}: ${text}${selectionHint} · Enter apply/Esc cancel` : pane === "activity" ? `${mode} · ${following ? "following" : "PAUSED — f resume"} · w raw p pause b older x expand` : "↑↓ Tab Enter / r ? q · a actions · g project", "s status h harness o owner c completed v older z sort · 0 reset · ←→ views"],
   });
-  if (settingsOpen && snapshot) return <DashboardSettingsPanel snapshot={snapshot} framed onNavigate={changeView} onQuit={quit} onRefresh={() => collector.refresh()} onConnectionChange={onConnectionChange} onClose={() => { setSettingsOpen(false); setTab(0); }} onSaved={() => collector.refresh()} onRoles={featureId => {
+  if (view === "Planning" && snapshot) return <DashboardPlanningPage snapshot={snapshot} selection={planningSelection} runPlanning={runPlanning} signal={lifetime} onNavigate={changeView} onClose={() => setTab(0)} onQuit={quit} onSaved={() => collector.refresh()} onReviewApproval={(featureId, settings) => {
+    const action = actionsFor(snapshot, featureId).find(a => a.id.endsWith(":managed-plan-settings"));
+    if (action?.available) { setTab(dashboardViews.indexOf("Features")); setSelections(previous => ({ ...previous, Features: featureId })); setPane("details"); setPendingRoleReview({ action, settings }); }
+  }} />;
+  if (settingsOpen && snapshot) return <DashboardSettingsPanel snapshot={snapshot} framed onPlanning={selection => { setPlanningSelection(selection); setSettingsOpen(false); setTab(dashboardViews.indexOf("Planning")); }} onNavigate={changeView} onQuit={quit} onRefresh={() => collector.refresh()} onConnectionChange={onConnectionChange} onClose={() => { setSettingsOpen(false); setTab(0); }} onSaved={() => collector.refresh()} onRoles={featureId => {
     const action = actionsFor(snapshot, featureId).find(action => action.id.endsWith(":managed-plan-settings"));
     if (action) { setSettingsOpen(false); openAction(action, undefined, undefined, featureId); }
   }} signal={lifetime} runAction={runAction} readCatalog={readCatalog} />;

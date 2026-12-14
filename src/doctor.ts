@@ -1,3 +1,6 @@
+import { readMachineMap } from "./repository-map.js";
+import { presetProject, resolveInstructionSnapshot } from "./openspec-presets.js";
+import { assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
 import { existsSync, readFileSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { storeProjectRoot } from "./store-setup.js";
@@ -25,7 +28,7 @@ type Check = {
   capabilities?: HarnessCapabilities;
 };
 
-async function diagnose(cwd: string, selected?: string, planningProject?: string, scope?: { storeRoot: string; feature: string; component: string; assignment?: string; change?: string }) {
+async function diagnose(cwd: string, selected?: string, planningProject?: string, scope?: { storeRoot: string; feature: string; component: string; assignment?: string; change?: string }, selectedChange?: string, presetMapPath?: string) {
   const checks: Check[] = [];
   const inspect = <T>(id: string, probe: () => T, describe: (value: T) => string, backend?: (value: T) => string) => {
     try {
@@ -68,6 +71,15 @@ async function diagnose(cwd: string, selected?: string, planningProject?: string
   }, assignment => `Current Store assignment ${assignment}`);
 
   inspect("openspec", () => run("openspec", ["--version"], planningProject ?? root, 10000), version => `OpenSpec ${version || "CLI responded"}`);
+  inspect("openspec-declarations", () => {
+    const cwd = planningProject ?? root, project = presetProject(cwd);
+    if (project.config.presets !== undefined) {
+      const change = scope?.change ?? selectedChange;
+      if (!change) throw new Error("Preset declarations are unverified; use doctor --change CHANGE or presets inspect CHANGE --json (with --preset-map FILE for Git sources)");
+      const instructions = resolveInstructionSnapshot(cwd, change, undefined, presetMapPath ? readMachineMap(presetMapPath) : undefined);
+      assertSupportedOpenSpecDeclarations(cwd, change, !!instructions);
+    } else assertSupportedOpenSpecDeclarations(cwd, scope?.change ?? selectedChange);
+  }, () => "OpenSpec declarations support runner operations");
   const harness = getHarness(selected ?? config?.defaultAgent);
   const configured = config?.agents[harness.id];
   const model = configured?.defaultModel ?? config?.defaultModel;
@@ -133,6 +145,7 @@ export async function doctorCommand(args: string[]): Promise<void> {
     help: { type: "boolean", short: "h" },
     json: { type: "boolean" },
     agent: { type: "string", multiple: true },
+    "preset-map": { type: "string" },
     store: { type: "string" }, component: { type: "string" }, feature: { type: "string" }, assignment: { type: "string" }, change: { type: "string" },
   } });
   if (values.help) {
@@ -144,7 +157,7 @@ export async function doctorCommand(args: string[]): Promise<void> {
   if ((values.component || values.feature || values.assignment) && !values.store) throw new Error("Store scope identifiers require --store");
   if (values.assignment && (!values.feature || !values.component)) throw new Error("--assignment requires --feature and --component");
   const scope = values.store && values.feature && values.component ? { storeRoot: values.store, feature: values.feature, component: values.component, assignment: values.assignment, change: values.change } : undefined;
-  const result = await diagnose(process.cwd(), values.agent?.[0], values.store ? storeProjectRoot(values.store, values.component) : undefined, scope);
+  const result = await diagnose(process.cwd(), values.agent?.[0], values.store ? storeProjectRoot(values.store, values.component) : undefined, scope, values.change, values["preset-map"]);
   if (values.json) console.log(JSON.stringify(result, null, 2));
   else for (const check of result.checks) console.log(`${check.status.toUpperCase()} ${check.id} — ${check.message}`);
   if (!result.ok) process.exitCode = 1;

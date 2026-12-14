@@ -2,6 +2,15 @@ import type { readDashboardCatalog } from "./dashboard-action-runner.js";
 import type { DashboardSnapshot } from "./dashboard-types.js";
 import type { CatalogEntry } from "./model-catalog.js";
 import type { SettingsSelection } from "./settings-types.js";
+import type { ModelPolicy } from "./model-policy-types.js";
+
+export function planningCatalogKey(root: string, harness: string, selection: unknown, digest: string, source: unknown = "current"): string {
+  return JSON.stringify([root, harness, selection, digest, source]);
+}
+export function catalogSelectorAllowed(catalog: { policy?: ModelPolicy | null; harness: string } | undefined, selector: string): boolean {
+  const policy = catalog?.policy?.harnesses[catalog.harness as "codex" | "claude"]?.access;
+  return !policy?.deny.includes(selector) && (policy?.mode !== "allowlist" || policy.allow.includes(selector));
+}
 
 export function settingsCatalogKey(root: string, harness: string, selection: SettingsSelection): string {
   return JSON.stringify([root, harness, selection.storeRoot, selection.componentId ?? null]);
@@ -19,7 +28,7 @@ const pending = new WeakMap<CatalogCache, Map<string, { promise: Promise<Catalog
 export function catalogEntries(catalog: Catalog | undefined, snapshot: DashboardSnapshot | undefined, harness: string | undefined): CatalogEntry[] {
   const entries = new Map((catalog?.entries ?? []).map(entry => [entry.selector, entry]));
   const add = (selector?: string) => {
-    if (selector && selector !== "session" && !entries.has(selector)) entries.set(selector, { selector, source: "saved" });
+    if (selector && selector !== "session" && !entries.has(selector)) entries.set(selector, { selector, source: "saved", provenance: ["saved"] });
   };
   for (const task of snapshot?.tasks ?? []) if (task.harness === harness) add(task.assignment?.model);
   for (const session of snapshot?.sessions ?? []) if (session.attempt.agent === harness) add(session.attempt.settings?.model);

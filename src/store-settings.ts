@@ -1,5 +1,6 @@
+import { presetProject, presetLinks, readPresetYaml } from "./openspec-presets.js";
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { resolve, relative, dirname } from "node:path";
 import { parseDocument, visit } from "yaml";
 import { CoordinationStore, decodeManifest, type FeatureManifest } from "./coordination-state.js";
@@ -21,6 +22,9 @@ import { machineMapSource, parseMachineMap, resolveMachineMap } from "./reposito
 import { observeStoreGit, observeStoreRegistration } from "./store-connections.js";
 
 import { samePath } from "./platform-paths.js";
+import { readModelPolicySettings, editModelPolicySettings } from "./model-policy-settings.js";
+import { planningSource } from "./settings-files.js";
+import { validatePlanningSupplementPath } from "./planning-supplement-path.js";
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const aliasKey = (value: string) => value.normalize("NFC").toLowerCase();
@@ -72,6 +76,11 @@ function manifests(root: string): FeatureManifest[] {
   return result;
 }
 
+/** Canonical branch-tip manifests, with the same authority resolution as settings discovery. */
+export function readCanonicalStoreSettingsManifests(root: string): FeatureManifest[] {
+  return manifests(storeProjectRoot(root));
+}
+
 function documentAt(target: SettingsTarget): SettingsDocument {
   const result: SettingsDocument = { target, explicit: undefined, effective: undefined, sourceDigest: "", errors: [] };
   try {
@@ -89,7 +98,7 @@ function documentAt(target: SettingsTarget): SettingsDocument {
     const stat = lstatSync(target.path, { throwIfNoEntry: false });
     if (!stat) throw new Error(`Settings file is missing: ${target.path}${target.reason ? `. ${target.reason}` : ""}`);
     if (!stat.isFile() || stat.nlink > 1 || stat.size > 1024 * 1024) throw new Error("Settings require a regular file no larger than 1 MiB");
-    const bytes = readFileSync(target.path);
+    const bytes = planningSource(target.path)!;
     result.sourceDigest = createHash("sha256").update(bytes).digest("hex");
     const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     if (target.kind === "planning-rules") {
@@ -100,7 +109,11 @@ function documentAt(target: SettingsTarget): SettingsDocument {
     if (document.errors.length) throw new Error(document.errors.map(error => error.message).join("; "));
     visit(document, { Alias() { throw new Error("Settings YAML aliases are unsupported"); } });
     result.explicit = document.toJS();
-    result.effective = target.kind === "runner" ? configFrom(result.explicit) : target.kind === "openspec" ? validateOpenSpecSettings(result.explicit) : target.kind === "coordination" ? decodeManifest({ value: result.explicit }) : result.explicit;
+    result.effective = target.kind === "runner" ? configFrom(result.explicit) : target.kind === "openspec" ? validateOpenSpecSettings(result.explicit, (() => {
+      const project = presetProject(dirname(dirname(target.path))), link = presetLinks(project.config.presets)[0];
+      const schema = link?.path ? readPresetYaml(resolve(dirname(project.path), link.path, "presets", `${link.use[0]}.yaml`)).schema : undefined;
+      return schema ? { schemas: [schema, project.config.schema].filter(Boolean), reasons: [], verifiedPresetSchema: schema } : undefined;
+    })()) : target.kind === "coordination" ? decodeManifest({ value: result.explicit }) : result.explicit;
   } catch (error) { result.errors.push(message(error)); }
   return result;
 }
@@ -178,7 +191,7 @@ export function discoverStoreSettings(input: SettingsSelection): SettingsTarget[
       const document = documentAt(target);
       target.editable = !document.errors.length; target.reason = document.errors.join("; ") || undefined;
       if (kind === "metadata" && target.editable) {
-        try { metadataSettingsPatch(readFileSync(path), { changes: [{ path: ["remote"], remove: true }] }); }
+        try { metadataSettingsPatch(planningSource(path)!, { changes: [{ path: ["remote"], remove: true }] }); }
         catch (error) { target.editable = false; target.reason = message(error); }
       }
       if (kind === "machine-map") {
@@ -198,6 +211,9 @@ export function discoverStoreSettings(input: SettingsSelection): SettingsTarget[
     const scope: SettingsSelection = { ...selection, componentId: project.componentId };
     const openspec = project.componentId ? ["components", project.componentId, "openspec"] : ["openspec"];
     const runner = add("runner", unredirectedStorePath(root, ...openspec, "runner.yaml"), scope, references);
+    const policy = add("model-policy", unredirectedStorePath(root, ...openspec, "model-policy.yaml"), scope, references);
+    policy.editable = runner.editable;
+    policy.reason = runner.reason;
     const yaml = unredirectedStorePath(root, ...openspec, "config.yaml"), yml = unredirectedStorePath(root, ...openspec, "config.yml");
     add("openspec", !lstatSync(yaml, { throwIfNoEntry: false }) && lstatSync(yml, { throwIfNoEntry: false }) ? yml : yaml, scope, references);
     if (runner.editable) {
@@ -207,12 +223,9 @@ export function discoverStoreSettings(input: SettingsSelection): SettingsTarget[
         safeContextPath(configAgent.planningRules);
         const projectRoot = project.componentId ? unredirectedStorePath(root, "components", project.componentId) : root;
         let supplement = resolve(projectRoot, configAgent.planningRules), pathError: string | undefined;
-        try { supplement = unredirectedStorePath(projectRoot, configAgent.planningRules); } catch (error) { pathError = message(error); }
+        try { validatePlanningSupplementPath(configAgent.planningRules, projectRoot); supplement = unredirectedStorePath(projectRoot, configAgent.planningRules); } catch (error) { pathError = message(error); }
         const item = add("planning-rules", supplement, { ...scope, agent }, references);
         if (pathError) { item.editable = false; item.reason = pathError; }
-        if (/^(?:openspec\/(?:runner\.ya?ml|config\.ya?ml|changes(?:\/|$)|specs(?:\/|$))|\.openspec-runner(?:\/|$)|\.openspec-store(?:\/|$)|runner(?:\/|$)|harnesses(?:\/|$)|\.agents(?:\/|$)|skills(?:\/|$)|\.git(?:\/|$))/.test(configAgent.planningRules)) {
-          item.editable = false; item.reason = "Planning supplement cannot alias configuration, bundled rules, planning artifacts or runtime evidence";
-        }
       }
     }
     const changesRoot = unredirectedStorePath(root, ...openspec, "changes");
@@ -248,6 +261,10 @@ export function readStoreSettings(target: SettingsTarget): SettingsDocument {
   if (!target || typeof target.id !== "string" || typeof target.kind !== "string") throw new Error("Invalid settings target");
   const resolved = discoverStoreSettings(target.selection).find(candidate => candidate.id === target.id && candidate.kind === target.kind);
   if (!resolved) throw new Error("Settings target no longer exists in the selected Store scope");
+  if (resolved.kind === "model-policy") {
+    const document = readModelPolicySettings({ kind: "store", storeRoot: resolved.selection.storeRoot, componentId: resolved.selection.componentId });
+    return { ...document, target: resolved };
+  }
   if (resolved.kind === "coordination") {
     const result = documentAt(resolved);
     if (result.errors.length) return result;
@@ -264,7 +281,7 @@ export function readStoreSettings(target: SettingsTarget): SettingsDocument {
     const result = documentAt(resolved), project = storeProjectRoot(resolved.selection.storeRoot, resolved.selection.componentId);
     try {
       if (lstatSync(resolved.path, { throwIfNoEntry: false }) && result.errors.length) return result;
-      const source = lstatSync(resolved.path, { throwIfNoEntry: false }) ? readFileSync(resolved.path, "utf8") : initExecution(project, resolved.selection.change!, { dryRun: true }).yaml;
+      const source = lstatSync(resolved.path, { throwIfNoEntry: false }) ? planningSource(resolved.path)!.toString("utf8") : initExecution(project, resolved.selection.change!, { dryRun: true }).yaml;
       const plan = loadPlan(project, resolved.selection.change!, source);
       result.explicit = parseDocument(source).toJS(); result.effective = { ...result.explicit as object, agent: plan.agent, defaultAgent: plan.config.defaultAgent, tasks: plan.assignments }; result.errors = [];
     } catch (error) { result.errors.push(message(error)); }
@@ -273,13 +290,20 @@ export function readStoreSettings(target: SettingsTarget): SettingsDocument {
   return documentAt(resolved);
 }
 
-export function editStoreSettings(target: SettingsTarget, patch: SettingsPatch, confirm?: string): SettingsPreview {
+/** Pointer evidence is intrinsic; the optional in-process closure can only add evidence. */
+export function editStoreSettings(target: SettingsTarget, patch: SettingsPatch, confirm?: string, publicationEvidence: () => unknown = () => null): SettingsPreview {
+  if (target.kind === "model-policy") {
+    const resolved = discoverStoreSettings(target.selection).find(candidate => candidate.id === target.id && candidate.kind === "model-policy");
+    if (!resolved?.editable) throw new Error(resolved?.reason ?? "Canonical Store policy unavailable");
+    const result = editModelPolicySettings({ selection: { kind: "store", storeRoot: resolved.selection.storeRoot, componentId: resolved.selection.componentId }, patch, confirm });
+    return { ...result, target: resolved };
+  }
   if (target.kind === "metadata" || target.kind === "machine-map") return editConnectionSettings(target, patch, confirm);
   if (target.kind === "coordination") return editCoordinationSettings(target.selection, patch, confirm);
   if (target.kind === "execution") {
     const resolved = discoverStoreSettings(target.selection).find(candidate => candidate.id === target.id && candidate.kind === "execution");
     if (!resolved?.editable) throw new Error("Execution settings unavailable");
-    const input = executionSettingsPatch(patch);
+    const input = patch;
     const result = editExecutionSettings(resolved.selection.change!, input, confirm, resolved.selection.storeRoot, storeProjectRoot(resolved.selection.storeRoot, resolved.selection.componentId));
     const observed = observeStoreSettings(resolved);
     return { target: resolved, token: result.token, diff: result.diff, changes: result.changes.length ? patch.changes : [], impacts: observed.impacts, nextSteps: [...observed.warnings, ...result.nextSteps], applied: result.applied };
@@ -287,17 +311,24 @@ export function editStoreSettings(target: SettingsTarget, patch: SettingsPatch, 
   const edit = (): SettingsPreview => {
     const resolved = discoverStoreSettings(target.selection).find(candidate => candidate.id === target.id && candidate.kind === target.kind);
     if (!resolved || resolved.kind !== "runner" || !resolved.editable) throw new Error(resolved?.reason ?? "Runner settings target is unavailable");
-    const bytes = readFileSync(resolved.path), parsed = runnerSettingsPatch(bytes, patch);
-    const observed = observeStoreSettings(resolved, parsed.effective);
-    const token = createHash("sha256").update(JSON.stringify([resolved, bytes.toString("base64"), patch, parsed.next, observed])).digest("hex");
+    const bytes = planningSource(resolved.path)!, parsed = runnerSettingsPatch(bytes, patch);
+    const pointerEvidence = () => patch.changes.filter(change => change.path.length === 3 && change.path[0] === "agents" && change.path[2] === "planningRules" && !change.remove).map(change => {
+      const project = storeProjectRoot(resolved.selection.storeRoot, resolved.selection.componentId);
+      const path = validatePlanningSupplementPath(change.value as string, project);
+      const content = planningSource(unredirectedStorePath(project, path));
+      if (content === null) throw new Error("Planning supplement is missing; create it separately before saving its pointer");
+      return [change.path[1], path, content.toString("base64")];
+    });
+    const observed = observeStoreSettings(resolved, parsed.effective), evidence = publicationEvidence(), intrinsic = pointerEvidence();
+    const token = createHash("sha256").update(JSON.stringify([resolved, bytes.toString("base64"), patch, parsed.next, observed, intrinsic, evidence])).digest("hex");
     if (confirm !== undefined) {
       if (confirm !== token) throw new Error("Settings preview is stale; review again");
       if (observed.pending.length || observed.impacts.some(impact => impact.blockers.length)) throw new Error("Settings save blocked by active assignments, uncertain workers or pending operations");
       // External editors do not share this guard. Recheck exact bytes at publication.
       unredirectedStorePath(resolved.selection.storeRoot, relative(resolved.selection.storeRoot, resolved.path));
-      if (!readFileSync(resolved.path).equals(bytes)) throw new Error("Settings preview is stale; source bytes changed");
+      if (!planningSource(resolved.path)?.equals(bytes)) throw new Error("Settings preview is stale; source bytes changed");
       const freshTarget = discoverStoreSettings(target.selection).find(candidate => candidate.id === resolved.id && candidate.kind === resolved.kind);
-      if (!freshTarget || JSON.stringify(freshTarget) !== JSON.stringify(resolved) || JSON.stringify(observeStoreSettings(freshTarget, parsed.effective)) !== JSON.stringify(observed))
+      if (!freshTarget || JSON.stringify(freshTarget) !== JSON.stringify(resolved) || JSON.stringify(observeStoreSettings(freshTarget, parsed.effective)) !== JSON.stringify(observed) || JSON.stringify(pointerEvidence()) !== JSON.stringify(intrinsic) || JSON.stringify(publicationEvidence()) !== JSON.stringify(evidence))
         throw new Error("Settings preview is stale; Store authority changed before publication");
       if (parsed.changes.length) replaceBytes(resolved.path, parsed.nextBytes);
     }
@@ -336,7 +367,7 @@ export async function editUpstreamStoreSettings(target: SettingsTarget, patch: S
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (!stat) return [path, null];
     if (!stat.isFile() || stat.nlink > 1 || stat.size > 1024 * 1024) throw new Error("Settings require an ordinary file at most 1 MiB");
-    return [path, readFileSync(path).toString("base64")];
+    return [path, planningSource(path)?.toString("base64") ?? null];
   });
   const preparedIdentity = JSON.stringify(preparationIdentity());
   const capabilities = await readOpenSpecSettingsCapabilities(project);
@@ -346,7 +377,8 @@ export async function editUpstreamStoreSettings(target: SettingsTarget, patch: S
     const resolved = discoverStoreSettings(target.selection).find(candidate => candidate.id === target.id && candidate.kind === target.kind);
     if (JSON.stringify(resolved) !== JSON.stringify(preparedTarget)) throw new Error("Settings preview is stale; selected target changed during preparation");
     if (!resolved || !["openspec", "planning-rules"].includes(resolved.kind) || !resolved.editable) throw new Error(resolved?.reason ?? "Upstream settings unavailable");
-    const source = (path: string) => { const stat = lstatSync(path, { throwIfNoEntry: false }); if (!stat) return null; if (!stat.isFile() || stat.nlink > 1 || stat.isSymbolicLink() || stat.size > 1024 * 1024) throw new Error("Settings require an ordinary file at most 1 MiB"); return readFileSync(path); };
+    if (resolved.kind === "planning-rules") validatePlanningSupplementPath(relative(project, resolved.path).replaceAll("\\", "/"), project);
+    const source = planningSource;
     const identities = () => ["openspec/config.yaml", "openspec/config.yml", "openspec/runner.yaml", ".openspec-store/store.yaml"].map(path => {
       const home = path.startsWith(".openspec-store") ? resolved.selection.storeRoot : project;
       const bytes = source(unredirectedStorePath(home, path)); return [path, bytes?.toString("base64") ?? null];
@@ -371,29 +403,12 @@ export async function editUpstreamStoreSettings(target: SettingsTarget, patch: S
       const fresh = discoverStoreSettings(target.selection).find(candidate => candidate.id === resolved.id && candidate.kind === resolved.kind);
       if (!fresh || JSON.stringify(fresh) !== JSON.stringify(resolved) || JSON.stringify(identities()) !== JSON.stringify(beforeIdentities) || !((source(resolved.path) === null && bytes === null) || source(resolved.path)?.equals(bytes!)) || JSON.stringify(observeStoreSettings(fresh)) !== JSON.stringify(observed)) throw new Error("Settings preview is stale; source or authority changed");
       unredirectedStorePath(project, relative(project, resolved.path));
+      if (resolved.kind === "planning-rules") validatePlanningSupplementPath(relative(project, resolved.path).replaceAll("\\", "/"), project);
       if (parsed.changes.length) { if (bytes === null) publishExclusive(resolved.path, parsed.nextBytes); else replaceBytes(resolved.path, parsed.nextBytes); }
     }
     return { target: resolved, token, changes: parsed.changes, diff: parsed.diff, impacts: observed.impacts, nextSteps: [...observed.warnings, ...(capabilities.referenceHealth ?? []), "Review and commit the selected planning file", "Renew affected feature approvals; attempts retain pinned settings", "Saving integration preferences does not generate skills or cloud agent files", "Reference health is locally observed only; no clone or fetch is performed"], applied: confirm !== undefined && parsed.changes.length > 0 };
   };
   return confirm === undefined ? edit() : withStoreSettingsMutation(target.selection.storeRoot, edit);
-}
-
-/** Translate typed Settings paths to the existing execution-settings patch; no publication occurs here. */
-export function executionSettingsPatch(patch: SettingsPatch): { agent?: string | null; tasks: Array<Record<string, unknown> & { id: string }> } {
-  if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.getPrototypeOf(patch) !== Object.prototype || Object.keys(patch).some(key => key !== "changes") || !Array.isArray(patch.changes)) throw new Error("Invalid execution settings patch");
-  const result: { agent?: string | null; tasks: Array<Record<string, unknown> & { id: string }> } = { tasks: [] };
-  const seen = new Set<string>();
-  for (const edit of patch.changes) {
-    if (!edit || typeof edit !== "object" || Array.isArray(edit) || Object.getPrototypeOf(edit) !== Object.prototype || Object.hasOwn(edit, "remove") && edit.remove !== true || Object.keys(edit).some(key => !["path", "value", "remove"].includes(key)) || !Array.isArray(edit.path) || edit.path.some(key => typeof key !== "string" || ["__proto__", "prototype", "constructor"].includes(key)) || (edit.remove === true) === Object.hasOwn(edit, "value")) throw new Error("Invalid execution settings edit");
-    const key = JSON.stringify(edit.path); if (seen.has(key)) throw new Error("Duplicate execution settings path"); seen.add(key);
-    if (edit.path.length === 1 && edit.path[0] === "agent") result.agent = (edit.remove ? null : edit.value) as string | null;
-    else if (edit.path.length === 3 && edit.path[0] === "tasks" && ["model", "effort", "reasoningEffort", "dependsOn", "parallel"].includes(edit.path[2])) {
-      const id = edit.path[1], field = edit.path[2] === "reasoningEffort" ? "effort" : edit.path[2];
-      let row = result.tasks.find(row => row.id === id); if (!row) { row = { id }; result.tasks.push(row); }
-      row[field] = edit.remove ? field === "dependsOn" ? [] : field === "parallel" ? false : null : edit.value;
-    } else throw new Error("Unsupported execution settings path");
-  }
-  return result;
 }
 
 /** Observational machine associations do not alter planning/assignment policy. */
@@ -406,7 +421,7 @@ function editConnectionSettings(target: SettingsTarget, patch: SettingsPatch, co
       unredirectedStorePath(resolved.selection.storeRoot, relative(resolved.selection.storeRoot, resolved.path));
       const stat = lstatSync(resolved.path);
       if (!stat.isFile() || stat.nlink > 1 || stat.size > 1024 * 1024) throw new Error("Metadata requires an ordinary file at most 1 MiB");
-      return { bytes: readFileSync(resolved.path), identity: [realpathSync(resolved.path), stat.dev, stat.ino] };
+      return { bytes: planningSource(resolved.path)!, identity: [realpathSync(resolved.path), stat.dev, stat.ino] };
     })();
     const before = source();
     let parsed: { next: string; nextBytes: Buffer; changes: SettingsPatch["changes"]; diff: string }, evidence: unknown;
@@ -441,7 +456,7 @@ function editConnectionSettings(target: SettingsTarget, patch: SettingsPatch, co
     const storeIdentity = () => {
       const owner = repository(resolved.selection.storeRoot), path = unredirectedStorePath(owner.root, ".openspec-store", "store.yaml"), stat = lstatSync(path, { throwIfNoEntry: false });
       if (stat && (!stat.isFile() || stat.nlink > 1 || stat.size > 1024 * 1024)) throw new Error("Unsafe Store identity metadata");
-      return [realpathSync(owner.root), realpathSync(owner.common), observeStoreGit(owner.root), stat ? readFileSync(path).toString("base64") : null];
+      return [realpathSync(owner.root), realpathSync(owner.common), observeStoreGit(owner.root), stat ? planningSource(path)?.toString("base64") ?? null : null];
     };
     const identity = storeIdentity();
     const token = createHash("sha256").update(JSON.stringify([resolved, before.bytes?.toString("base64") ?? null, before.identity, identity, patch, parsed.next, evidence])).digest("hex");

@@ -108,7 +108,7 @@ test("a supervised Claude worker records matching stream identity and exit evide
   git("add", ".");
   git("commit", "-m", "base");
   const runner = new Runner(root);
-  const initial = runner.launch("demo", ["1.1"])[0];
+  const initial = (await runner.launch("demo", ["1.1"]))[0];
   assert.equal(initial.path, join(root, ".openspec-runner", "worktrees", initial.id));
   assert.equal(initial.path.startsWith(join(root, ".git")), false);
   assert.match(initial.prompt, /^\/openspec-runner-implement\b/);

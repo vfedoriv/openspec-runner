@@ -779,6 +779,54 @@ machine-map forms are available in their explicit scopes. Identity/membership
 changes remain inspect-only; use their separate migration workflows.
 Stale settings inventory disables editing until fresh observations arrive.
 
+### Planning & Models
+
+Open the top-level **Planning** tab, Project actions → **Planning & Models**, or
+press `p` in the Store scope picker. A Store policy row opens this same page with
+its shared/component project selected. No change, task or Store is required.
+Choose the project and Codex/Claude with Enter or `s`/`h`; `1`–`5` open Rules,
+Models, Access, Profiles & mappings, and Task & role assignments. Arrow keys
+visit every field; `g` returns to the top. Long fields and evidence wrap and scroll.
+
+Enter edits a typed value, arrows choose known values, and manual model selectors
+remain available offline. List and guidance editors use one item per line and
+Ctrl+S to stage; Ctrl+U clears the editor. Typing never triggers page shortcuts.
+Named collection rows have explicit add/delete actions and editable selector/ID
+fields. Rename/delete never repairs references automatically; repair referencing
+profile IDs, task types and rules in the draft before previewing. Declared capacity
+is metadata; runtime context overrides and observed attempt context are separate.
+Blocked catalog entries remain inspectable and cannot be selected for execution.
+
+Policy previews save one file with the exact reviewed token. Guidance Create
+saves retained content only; Activate previews/saves the runner pointer separately.
+Restore bundled guidance removes that pointer and retains the content file.
+Refresh rereads persisted values and keeps policy drafts separated by project/harness.
+Task drafts follow the selected project's change-wide implementation harness,
+independently of the policy harness being browsed; role drafts also retain their
+canonical source. Explicit task/role capability refreshes use their own harness.
+Known unsupported context overrides show their reason, while saved tuples remain
+inspectable. A stale
+save retains its draft and requires a fresh preview. Approved snapshots, satisfied
+tasks and active work are inspect-only.
+
+Select a discovered change to classify/filter unfinished tasks, select tasks and
+apply complete profile tuples. An omitted profile effort/context explicitly clears
+the task override to the harness default. Individual fields accept `:default` for
+effort/context and `:inherit` to remove an override. Implementation harness is
+change-wide; review and repair harnesses are independent. Explain selection shows
+the requested/effective tuple, sources, rules, diagnostics and alternate profiles;
+Check policy inspects affected tasks and roles with canonical Feature context.
+Planning-session recommendations are advice only.
+
+Local Feature role choices are unsaved drafts until the distinct **Review plan
+approval separately** action invokes the existing disclosed approval flow.
+An unmanaged local change explains the managed Feature setup requirement.
+Local role drafts survive refresh and remain separate from approved roles. They
+have no persistence file and require the separate approval action.
+Canonical Store role choices instead preview/save the selected Feature manifest;
+commit/reapproval remains separate. Saving policy, guidance or task settings never
+approves or launches work. Existing attempts and imported assignments retain pins.
+
 ### Manual terminal checklist
 
 Automated Ink tests use synthetic streams. Before relying on a new terminal or
@@ -910,7 +958,7 @@ override restores inheritance after the next read.
 
 OpenSpec project edits require recognized 2.1 public schema/context capabilities
 and a root matching the selected planning project. Machine connection operations
-require the supported 2.1.1 public CLI command/help contract. Missing or incompatible
+require verified OpenSpec 2.1.1, 2.3.0 or 2.4.0 and the public CLI help contract for the selected operation. Missing or incompatible
 OpenSpec leaves runner settings independently available and reports the blocked
 upstream operation. Existing unknown upstream keys are retained; unsupported
 harness options cannot be edited. Legacy runner/manifest formats are not silently
@@ -930,3 +978,27 @@ launch. Explicitly retire the old local assignment, then inspect the replacement
 for a fresh token, import it, and review `launch ... --dry-run --json`. Retirement retains
 old binding/context evidence and resource history; do not remove sealed snapshots
 or worktrees by hand to force a replacement through.
+
+See the [model policy guide](model-policy-guide.md) for CLI scoping, access and
+mapping precedence, catalog provenance and current-v2 regeneration.
+
+
+OpenSpec Store discovery runs help only and does not execute configured actions or
+change global settings.
+
+| OpenSpec release | Store operations |
+| --- | --- |
+| 2.1.1 | List, doctor, register, unregister, setup, select/clear default |
+| 2.3.0 | Same verified contracts as 2.1.1 |
+| 2.4.0 | Same verified contracts as 2.1.1 |
+| Other releases | Inspection with proven read contracts; mutations blocked |
+
+Each mutation checks its own flags, binds version, help, executable and project
+identity to its preview, then validates response JSON and observed postconditions.
+Missing setup flags block setup without disabling unrelated default selection.
+Native platform verification is reported separately; this table describes runner
+contract checks. Configured presets, lifecycle actions and new map-form Store
+pointers are unsupported for new runner operations until consumers are implemented.
+Remove unsupported declarations in a reviewed change or use upstream OpenSpec.
+Resolve conflicting config.yaml/config.yml files first. Passive dashboard views
+and recovery records remain available; doctor reports problems without running actions.

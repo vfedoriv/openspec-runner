@@ -6,7 +6,7 @@ import type { ComponentBinding } from "./component-state.js";
 import type { ComponentStatus, CoordinationStatus } from "./coordination-state.js";
 import type { SummaryHandle } from "./summary-types.js";
 import type { ExecutionContext } from "./execution-context.js";
-import type { SettingsTarget } from "./settings-types.js";
+import type { SettingsTarget, PlanningProjectSelection } from "./settings-types.js";
 export type DashboardOptions = { cwd: string; change?: string; store?: string; map?: string; execution?: ExecutionContext };
 export type SourceError = { source: string; message: string; stale: boolean };
 export type AttentionItem = { id: string; source: string; targetId?: string; priority: number; message: string };
@@ -27,6 +27,7 @@ export type TaskSummary = {
   deliverySummary?: SummaryHandle;
   id: string; featureId: string; harness?: string; task: Task; assignment?: Assignment;
   ready: boolean; reasons: string[]; attempts: TaskAttempt[];
+  satisfied?: boolean;
 };
 export type SessionSummary = {
   id: string; featureId: string; taskId?: string; role: "implementation" | "review" | "repair";
@@ -41,6 +42,7 @@ export type AssignmentSummary = {
   status?: ComponentStatus; stale: boolean;
 };
 export type DashboardSnapshot = {
+  planningProjects?: PlanningProjectSelection[];
   settings?: { targets: SettingsTarget[]; errors: string[]; stale: boolean };
   executionSelection?: NonNullable<FeatureSummary["executionScope"]> & { change: string };
   version: 1; collectedAt: string;

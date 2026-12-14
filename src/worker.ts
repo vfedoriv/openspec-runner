@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { assertSettingsPolicy, assertObservedModelPolicy, preflightSettings } from "./model-policy-enforcement.js";
 import { mkdirSync, openSync, closeSync, writeSync, fsyncSync } from "node:fs";
 import { dirname } from "node:path";
 import type { TaskAttempt } from "./runner.js";
@@ -13,7 +14,7 @@ import type { StoreInvocationScope } from "./harnesses/types.js";
 // Exec exits after its turn and preserves session rollouts by default. The parent
 // observes close only after the child and its report command have returned.
 export type SupervisedSession = Pick<TaskAttempt, "agent" | "path" | "settings" | "expectedSession" |
-    "session" | "worker" | "identityConfirmed" | "observedSession" | "terminalEvidence"> & Partial<Pick<TaskAttempt, "gitDir" | "branch">> & { id?: string };
+    "session" | "worker" | "identityConfirmed" | "observedSession" | "terminalEvidence" | "modelPolicy" | "modelPolicyViolation" | "taskType"> & Partial<Pick<TaskAttempt, "gitDir" | "branch" | "task">> & { id?: string; role?: "review" | "repair" };
 
 export async function superviseWorker(
   a: SupervisedSession,
@@ -22,9 +23,26 @@ export async function superviseWorker(
   started: (pid: number) => void,
   evidence?: (update: (current: SupervisedSession) => void) => void,
   store?: StoreInvocationScope,
+  beforeSpawn?: (checked: SupervisedSession) => void,
 ): Promise<number | null> {
+  // The caller may change its objects while discovery awaits; invocation must
+  // consume exactly the snapshot that was checked, including nested options.
+  a = structuredClone(a);
+  store = store && structuredClone(store);
   const harness = getHarness(a.agent ?? "codex");
-  const capabilities = await harness.capabilities(a.path, a.settings);
+  if (a.role !== undefined && (!["review", "repair"].includes(a.role) || a.task !== undefined))
+    throw new Error("Worker role cannot override an implementation task or select an unsupported role");
+  if (a.settings.harness !== undefined && a.settings.harness !== harness.id)
+    throw new Error("Worker harness differs from saved settings; regenerate and obtain fresh approval");
+  if (!Object.hasOwn(a, "modelPolicy") || a.modelPolicy === undefined) throw new Error("Unsupported worker snapshot; regenerate and obtain fresh approval");
+  const subject = { settings: { ...a.settings, harness: harness.id }, modelPolicy: a.modelPolicy,
+    subject: a.role ? "role" as const : "task" as const, role: a.role ?? "implementation" as const, taskType: a.taskType };
+  assertSettingsPolicy(subject);
+  assertObservedModelPolicy(a);
+  const capabilities = await preflightSettings(subject, a.path) ?? await harness.capabilities(a.path, a.settings);
+  const confirmation: unknown = beforeSpawn?.(structuredClone(a));
+  if (confirmation && typeof (confirmation as Promise<unknown>).then === "function")
+    throw new Error("Final worker reservation validation must be synchronous");
   if (!capabilities.supported)
     throw new Error(`${harness.displayName} is not ready: ${capabilities.reasons.join("; ")}`);
   if (store && a.agent === "copilot" && !capabilities.features.storeReadPermissions)
@@ -94,7 +112,13 @@ export async function superviseWorker(
                   throw new Error("Claude stream identity does not match the reserved session");
                 current.identityConfirmed = true;
                 current.observedSession = event.sessionId;
-                if (typeof event.raw.model === "string") current.settings.observedModel = event.raw.model;
+                if (typeof event.raw.model === "string") {
+                  current.settings.observedModel = event.raw.model;
+                  const access = (harness.id === "codex" || harness.id === "claude" || harness.id === "copilot") ? a.modelPolicy?.policy.harnesses[harness.id]?.access : undefined;
+                  if (!current.modelPolicyViolation && access?.deny.includes(event.raw.model)) current.modelPolicyViolation = {
+                    code: "model-denied", observedModel: event.raw.model, harness: harness.id, policyDigest: a.modelPolicy?.digest ?? null,
+                  };
+                }
                 if (event.terminal) {
                   current.terminalEvidence = {
                     type: event.type,
@@ -108,7 +132,9 @@ export async function superviseWorker(
               };
               // The callback runs synchronously from stdout's data event. The worker
               // command's lock is short-lived and serializes this durable evidence.
+              update(a);
               evidence?.(update);
+              assertObservedModelPolicy(a);
             } catch (error) {
               failure = error;
             }

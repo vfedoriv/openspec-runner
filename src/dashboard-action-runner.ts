@@ -1,8 +1,23 @@
+import type { PolicyHarness } from "./model-policy-types.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, statSync, existsSync, readdirSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { spawn } from "node:child_process";
+import { planningCommand, type PlanningScope, type PlanningRequest } from "./dashboard-planning-transport.js";
 import { fileURLToPath } from "node:url";
+
+export async function runDashboardPlanning(root: string, scope: PlanningScope, harness: PolicyHarness, request: PlanningRequest, signal: AbortSignal): Promise<any> {
+  if (request.resource === "assignments") {
+    if (request.operation && request.operation !== "read" || scope.pinned) throw new Error("Assignments require current read-only planning inspection");
+    const source = `import { readPlanningAssignments } from ${JSON.stringify(new URL("./dashboard-planning-reader.js", import.meta.url).href)}; const input=JSON.parse(process.argv[1]); console.log(JSON.stringify(readPlanningAssignments(input.selection,input.change)));`;
+    const result = await dashboardChild(process.execPath, ["--input-type=module", "-e", source, JSON.stringify({ selection: scope.selection, change: request.change })], root, signal, false, undefined, true);
+    return JSON.parse(result.stdout);
+  }
+  const command = planningCommand(scope, harness, request);
+  const entry = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
+  const result = await dashboardChild(process.execPath, [entry, ...command.argv], scope.pinned ? root : command.cwd, signal, command.mutation, command.stdin, true);
+  return JSON.parse(result.stdout);
+}
 import { actionsFor, focusReason, previewCommand, projectTarget, type DashboardAction, type PreviewInput } from "./dashboard-actions.js";
 import type { DashboardSnapshot, FeatureSummary } from "./dashboard-types.js";
 import { shellCommand } from "./system.js";
@@ -35,7 +50,8 @@ function runnerPrelude(scope: FeatureSummary["executionScope"], change: string) 
 export async function readDashboardCatalog(root: string, harness: string, signal: AbortSignal, selection?: SettingsSelection) {
   const entry = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
   const output = await dashboardChild(process.execPath, [entry, "models", "--agent", harness, "--catalog", "--json", ...(selection ? ["--store", selection.storeRoot, ...(selection.componentId ? ["--component", selection.componentId] : [])] : [])], root, signal);
-  return JSON.parse(output.stdout) as Awaited<ReturnType<typeof import("./model-catalog.js").modelCatalog>>;
+  const envelope = JSON.parse(output.stdout);
+  return { ...envelope.catalog, policy: envelope.policy } as Awaited<ReturnType<typeof import("./model-catalog.js").modelCatalog>> & { policy?: import("./model-policy-types.js").ModelPolicy | null };
 }
 
 export async function copyDashboardSettings(json: string, root: string, signal: AbortSignal) {
@@ -44,9 +60,12 @@ export async function copyDashboardSettings(json: string, root: string, signal: 
   await dashboardChild(helper.command, helper.args, root, signal, false, helper.stdin);
 }
 
+export const dashboardChildTimeoutMs = 30_000;
+
 /** Async child boundary: no shell, independent streams, bounded bytes and complete cleanup. */
-export function dashboardChild(command: string, argv: string[], cwd: string, signal: AbortSignal, mutation = false, stdin?: Buffer, rawStdout = false): Promise<{ stdout: string; stderr: string }> {
+export function dashboardChild(command: string, argv: string[], cwd: string, signal: AbortSignal, mutation = false, stdin?: Buffer, rawStdout = false, timeoutMs = dashboardChildTimeoutMs): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) { reject(new Error("Invalid action timeout")); return; }
     if (signal.aborted) { reject(new Error("Action cancelled")); return; }
     const grouped = process.platform !== "win32";
     const invocation = resolveCommand({ executable: command, args: argv, cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
@@ -83,7 +102,7 @@ export function dashboardChild(command: string, argv: string[], cwd: string, sig
       }, 1000);
     };
     const abort = () => stop("Action cancelled");
-    const timer = mutation ? undefined : setTimeout(() => stop("Action timed out after 30 seconds"), 30_000);
+    const timer = mutation ? undefined : setTimeout(() => stop(`Action timed out after ${timeoutMs === dashboardChildTimeoutMs ? "30 seconds" : `${timeoutMs} milliseconds`}`), timeoutMs);
     if (!mutation) signal.addEventListener("abort", abort, { once: true });
     const cleanup = () => { clearTimeout(forceTimer); clearTimeout(timer); signal.removeEventListener("abort", abort); };
     const collect = (chunks: Buffer[]) => (chunk: Buffer) => {
@@ -179,8 +198,10 @@ export async function runDashboardAction(options: {
     const task = snapshot.tasks.find(row => row.id === target.id);
     if (task && (ids.length !== 1 || ids[0] !== task.task.id))
       throw new Error("Task selection differs from selected target");
-    const field = (value?: string) => value === ":inherit" ? null : value;
-    const patch = { tasks: ids.map(id => ({ id, model: field(input?.model), effort: field(input?.effort) })) };
+    const patch = { changes: ids.flatMap(id => (["model", "effort"] as const).flatMap(field => {
+      const value = input?.[field];
+      return value === undefined ? [] : [{ path: ["tasks", id, field], ...(value === ":inherit" ? { remove: true } : { value: value === ":default" && field === "effort" ? null : value }) }];
+    })) };
     const command = [...trusted.argv, "--json", ...(options.confirmation ? ["--confirm", options.confirmation] : ["--dry-run"])];
     const entry = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
     const output = await dashboardChild(process.execPath, [entry, ...command], snapshot.repository.root,
@@ -407,14 +428,14 @@ export async function runDashboardAction(options: {
           .map(([task, settings]) => ({
             task,
             previous: before?.[task] && {
-              model: before[task].model, effort: before[task].effort ?? before[task].reasoningEffort,
+              model: before[task].model, effort: before[task].effort,
             },
             model: settings.model,
-            effort: settings.effort ?? settings.reasoningEffort ?? "Harness default",
+            effort: settings.effort ?? "Harness default",
             modelSource: assigned.get(task)?.model && assigned.get(task)?.model !== "session"
               ? "Explicit task model" : "Implementation default model",
-            effortSource: assigned.get(task)?.effort ?? assigned.get(task)?.reasoningEffort
-              ? "Explicit task effort" : settings.effort ?? settings.reasoningEffort
+            effortSource: assigned.get(task)?.effort
+              ? "Explicit task effort" : settings.effort
                 ? "Implementation default effort" : "Harness default",
           }));
         details = { taskSettings, ...result };
@@ -539,7 +560,7 @@ export async function runDashboardAction(options: {
     }
     const output = await dashboardChild(process.execPath, [entry, ...command], snapshot.repository.root, signal, trusted.kind === "change");
     if (trusted.id === "project:models" || trusted.id.startsWith("project:catalog:")) {
-      const catalog = JSON.parse(output.stdout) as Awaited<ReturnType<typeof import("./model-catalog.js").modelCatalog>>;
+      const catalog = JSON.parse(output.stdout).catalog as Awaited<ReturnType<typeof import("./model-catalog.js").modelCatalog>>;
       const entries = catalog.entries.map(entry => [
         entry.selector,
         entry.label && entry.label !== entry.selector ? entry.label : undefined,

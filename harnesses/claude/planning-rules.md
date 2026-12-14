@@ -1,37 +1,36 @@
 harness: claude
-revision: 2026-09-14
-last_reviewed: 2026-09-14
-evidence: Claude Code CLI documentation for haiku/sonnet/opus aliases and stream-json print mode; rankings are guidance, not a benchmark.
+revision: 2026-12-07
+last_reviewed: 2026-12-07
+evidence: Current project policy, scoped installed CLI catalog/capabilities and verification evidence; no universal model ranking.
 
-# Claude Code planning rules
+# Claude planning rules
 
-Rule H1 — Mechanical or narrow documentation changes: prefer `haiku` and omit
-effort unless the installed CLI explicitly supports a compatible effort setting.
-Use `sonnet` when the edit affects generated output, a public contract, or tests
-are weak.
+Rule H1 — Read project policy and bundled/project guidance with source,
+revision and hash. Access and allowed-profile rules constrain choices; prose
+recommendations never override policy or provider capabilities. Respect explicit
+user cost/latency preferences within those constraints.
 
-Rule H2 — Routine implementation with clear boundaries and useful tests: use
-`sonnet` and omit effort so the CLI/model default remains authoritative. Prefer
-`haiku` for genuinely mechanical work with strong tests and `opus` when the
-routine task has unusually broad context.
+Rule H2 — Classify unfinished tasks explicitly using declared task types.
+For mechanical work choose an economical admissible tuple with strong checks;
+for routine implementation weigh scope and tests; for uncertain debugging first
+reproduce; for migrations, concurrency, security and durable recovery require
+failure-path evidence and independent review. No selector or effort is universally
+best or guaranteed available. Explain the chosen rule/profile and tradeoff.
 
-Rule H3 — Uncertain debugging or changes spanning modules: use `sonnet` first,
-with a reproduced failure and focused verification. Escalate to `opus` when the
-cause crosses repository boundaries, remains unclear after reproduction, or a
-previous attempt failed for reasoning rather than access.
+Rule H3 — Intersect all matching allowed-profile rules. Recommendation
+precedence is typed rule, role-wide rule, then role default. A blocked recommendation
+requires an explicit reviewed choice, never silent substitution. Materialize the
+complete profile tuple into execution-v2 task and role settings; omitted effort
+or context means intentional harness default, not inheritance from another profile.
 
-Rule H4 — Migrations, concurrency, security, and durable state/recovery: prefer
-`opus`, omit effort unless capability discovery documents a supported value, and
-require explicit crash-window, permission, and persistence tests. Do not use an
-effort flag as a substitute for clear requirements or evidence.
+Rule H4 — Check current scoped catalog provenance and adapter capabilities.
+Discovery is not entitlement; configured/manual/example selectors are not live
+proof. Missing discovery leaves an explicit manual choice unverified. Declared
+context capacity is metadata; a runtime override requires supported capability.
+Claude may intentionally omit effort for its CLI default. Explicit effort must be advertised and compatible. Numeric context overrides currently reject; aliases and example names are not entitlement or effective-model proof.
 
-Rule H5 — After an unsuccessful attempt, diagnose missing permissions, context,
-or verification before changing aliases. Preserve the selected Claude harness;
-never substitute Codex. If an alias changed or availability cannot be verified,
-mark the recommendation unverified and ask for an explicit supported model.
-
-Explicit user model/cost/latency preferences and project constraints win over
-these recommendations when the CLI accepts the choice. Claude model discovery
-is intentionally non-exhaustive; `haiku`, `sonnet`, and `opus` are examples, not
-an entitlement list.
-
+Rule H5 — Diagnose failed verification, access and environment before any
+new tuple. No automatic model, effort, context or harness fallback. Present
+requested/effective tuple, task type, field sources, rule/profile IDs, diagnostics
+and capability unknowns. Planning-role recommendations are advice only and never
+switch the current session. Saved attempts/imports retain their approved pins.

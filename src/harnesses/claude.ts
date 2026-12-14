@@ -20,6 +20,23 @@ const rulesFile = fileURLToPath(
   new URL("../../harnesses/claude/planning-rules.md", import.meta.url),
 );
 
+const contextWindow = {
+  status: "unsupported" as const,
+  reason: "Claude numeric context override is not verified for this deployment; choose an advertised extended-context model selector instead",
+};
+
+export function validateClaudeModelSettings(settings: HarnessSettings, capabilities?: HarnessCapabilities): void {
+  if (settings.effort !== undefined &&
+      (!settings.effort.trim() || /[\x00-\x1f\x7f]/.test(settings.effort) || capabilities &&
+       (!capabilities.features.effort || capabilities.supportedEfforts && !capabilities.supportedEfforts.includes(settings.effort))))
+    throw new Error(`Unsupported Claude effort: ${settings.effort}`);
+  if (settings.contextWindowTokens !== undefined) {
+    if (!Number.isSafeInteger(settings.contextWindowTokens) || settings.contextWindowTokens <= 0)
+      throw new Error("Claude contextWindowTokens must be a positive safe integer");
+    throw new Error(contextWindow.reason);
+  }
+}
+
 function identifier(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && !/[\0\r\n]/.test(value);
 }
@@ -36,14 +53,9 @@ export function resolveClaudeSettings(
   inherited?: HarnessSettings,
   config?: AgentConfig,
 ): HarnessSettings {
+  if (assignment.contextTier !== undefined || inherited?.contextTier !== undefined) throw new Error("Context tiers are supported only by Copilot CLI");
   if (inherited?.harness && inherited.harness !== "claude")
     throw new Error("Claude cannot use settings resolved for another harness");
-  if (inherited?.reasoningEffort !== undefined)
-    throw new Error("Claude uses effort; reasoningEffort is a Codex-only compatibility field");
-  if (assignment.reasoningEffort !== undefined)
-    throw new Error(
-      "Claude assignments use effort in version 2; reasoningEffort belongs to the Codex compatibility schema",
-    );
   const explicit = !!assignment.model && assignment.model !== "session";
   const callingSession = assignment.model === "session";
   const model = explicit
@@ -55,7 +67,9 @@ export function resolveClaudeSettings(
     throw new Error(
       "Claude cannot inherit a calling-session model; pass --default-model or assign an explicit Claude model",
     );
-  const effort = assignment.effort ?? inherited?.effort;
+  const sameModel = !assignment.model || assignment.model === "session" || assignment.model === inherited?.model;
+  const effort = assignment.effort === null ? undefined : assignment.effort ?? (sameModel ? inherited?.effort : undefined);
+  const contextWindowTokens = assignment.contextWindowTokens === null ? undefined : assignment.contextWindowTokens ?? (sameModel ? inherited?.contextWindowTokens : undefined);
   if (effort !== undefined && !identifier(effort))
     throw new Error(`Invalid Claude effort: ${effort}`);
   const options = optionConfig(config);
@@ -64,6 +78,7 @@ export function resolveClaudeSettings(
     model,
     requestedModel: assignment.model ?? model,
     ...(effort ? { effort } : {}),
+    ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
     options,
     sources: [
       explicit ? "task.model" : callingSession ? "calling-session" : inherited?.model ? "cli.default-model" : "agent.defaultModel",
@@ -80,6 +95,7 @@ function commonArgs(
   resume: boolean,
   store?: StoreInvocationScope,
 ): string[] {
+  validateClaudeModelSettings(settings);
   const options = settings.options ?? {};
   const args = [
     "-p",
@@ -136,7 +152,7 @@ export function claudeInvocation(
     args: claudeArgs(settings, cwd, commonGitDir, session, false, store),
     cwd,
     stdin: prompt,
-    env: { OPENSPEC_RUNNER_SESSION: session },
+    env: { OPENSPEC_RUNNER_SESSION: session, ...(settings.effort ? { CLAUDE_CODE_EFFORT_LEVEL: settings.effort } : {}) },
   };
 }
 
@@ -153,7 +169,7 @@ export function claudeResumeInvocation(
     executable: "claude",
     args: claudeArgs(settings, cwd, commonGitDir, session, true, store),
     cwd,
-    env: { OPENSPEC_RUNNER_SESSION: session },
+    env: { OPENSPEC_RUNNER_SESSION: session, ...(settings.effort ? { CLAUDE_CODE_EFFORT_LEVEL: settings.effort } : {}) },
   };
 }
 
@@ -172,6 +188,7 @@ export async function claudeCapabilities(cwd = process.cwd()): Promise<HarnessCa
       : [...effortLine.matchAll(/"([a-z]+)"/g)].map((match) => match[1]);
     return {
       harness: "claude",
+      contextWindow,
       installed: true,
       version,
       supported: missing.length === 0,
@@ -191,6 +208,7 @@ export async function claudeCapabilities(cwd = process.cwd()): Promise<HarnessCa
   } catch (error: any) {
     return {
       harness: "claude",
+      contextWindow,
       installed: false,
       supported: false,
       reasons: [error.message],
@@ -271,6 +289,7 @@ export const claudeHarness: HarnessAdapter = {
   displayName: "Claude Code",
   planningRulesPath: rulesFile,
   resolveSettings: resolveClaudeSettings,
+  validateModelSettings: validateClaudeModelSettings,
   capabilities: claudeCapabilities,
   models: claudeModels,
   initialInvocation: claudeInvocation,

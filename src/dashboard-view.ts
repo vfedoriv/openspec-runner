@@ -3,7 +3,7 @@ import { actionsFor, projectTarget } from "./dashboard-actions.js";
 import type { DashboardSnapshot } from "./dashboard-types.js";
 import type { NextAction, RecoveryEntry } from "./runner.js";
 import { renderArgument } from "./platform-command.js";
-export const dashboardViews = ["Overview", "Attention", "Features", "Sessions", "Assignments", "Store"] as const;
+export const dashboardViews = ["Overview", "Attention", "Features", "Sessions", "Assignments", "Planning", "Store"] as const;
 export type DashboardView = typeof dashboardViews[number];
 export type DashboardFilters = { search: string; status?: string; harness?: string; owner?: string; includeCompleted: boolean; includeOlderAttempts: boolean; sort: "name" | "attention" };
 export type DashboardFilterKey = "status" | "harness" | "owner";
@@ -188,11 +188,11 @@ export function detailLines(s: DashboardSnapshot, targetId: string): string[] {
   const task = s.tasks.find(row => row.id === targetId);
   if (task?.assignment) {
     lines.push(`Configured model: ${safeText(task.assignment.model ?? "Inherit")}`);
-    lines.push(`Configured effort: ${safeText(task.assignment.effort ?? task.assignment.reasoningEffort ?? "Inherit")}`);
+    lines.push(`Configured effort: ${safeText(task.assignment.effort ?? "Inherit")}`);
     const approval = s.features.find(feature => feature.id === task.featureId)?.state?.approval;
     const approved = approval?.tasks[task.task.id];
     if (approved) {
-      lines.push(`Approved model: ${safeText(approved.model)} · effort ${safeText(approved.effort ?? approved.reasoningEffort ?? "Harness default")}`);
+      lines.push(`Approved model: ${safeText(approved.model)} · effort ${safeText(approved.effort ?? "Harness default")}`);
       if (approved.sources?.length) lines.push(`Approved settings sources: ${safeText(approved.sources.join(", "))}`);
     }
   }
@@ -205,11 +205,13 @@ export function detailLines(s: DashboardSnapshot, targetId: string): string[] {
   };
   if (target && "origin" in target) {
     const { nextAction, recovery, ...evidence } = target;
+    const diff = s.attention.find(item => item.id === target.id + ":plan-diff");
+    if (diff) lines.push(safeText(diff.message));
     lines.push(...nextActionLines(nextAction), ...recoveryLines(recovery));
     if ("state" in target && target.state?.approval) {
       const { implementation, review, repair } = target.state.approval;
       for (const [role, settings] of Object.entries({ implementation, review, repair })) {
-        if (settings?.model) lines.push(`Approved ${role} model: ${safeText(settings.model)} · effort ${safeText(settings.effort ?? settings.reasoningEffort ?? "Harness default")}`);
+        if (settings?.model) lines.push(`Approved ${role} model: ${safeText(settings.model)} · effort ${safeText(settings.effort ?? "Harness default")}`);
       }
     }
     walk(evidence, "");

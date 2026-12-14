@@ -1,3 +1,4 @@
+import { initializeTestRepository } from "./git-seed.mjs";
 import { codexDiagnostics } from "./codex-diagnostics.mjs";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -26,12 +27,12 @@ export function featureFixture(t, options = {}) {
     for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     rmSync(dir, { recursive: true, force: true });
   });
-  git(root, "init", "-b", "main"); git(root, "config", "user.name", "Feature Test"); git(root, "config", "user.email", "feature@example.invalid");
+  initializeTestRepository(root, { name: "Feature Test", email: "feature@example.invalid" });
   mkdirSync(join(root, "openspec/changes/demo"), { recursive: true });
-  writeFileSync(join(root, "openspec/runner.yaml"), JSON.stringify({ version: 1, worktrees: "git", terminal: "manual", cleanup: "manual",
+  writeFileSync(join(root, "openspec/runner.yaml"), JSON.stringify({ version: 2, defaultAgent: "codex", agents: { codex: { defaultModel: "session" } }, worktrees: "git", terminal: "manual", cleanup: "manual",
     verifyIntegration: options.checks ?? [] }));
   writeFileSync(join(root, "openspec/changes/demo/tasks.md"), `- [${options.unchecked ? " " : "x"}] 1.1 Produce output\n`);
-  writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), 'version: 1\ntasks:\n  "1.1": {}\n');
+  writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), 'version: 2\ntasks:\n  "1.1": {}\n');
   writeFileSync(join(root, "output.txt"), "base\n");
   git(root, "add", "."); git(root, "commit", "-m", "Plan feature");
   executable(join(bin, "openspec"), `
@@ -56,7 +57,14 @@ if (args[0] === 'archive') {
   const worker = `
 const fs = require('node:fs'), cp = require('node:child_process');
 if (process.argv.includes('--help')) { console.log('-p --output-format stream-json --verbose --model --session-id --resume --permission-mode --add-dir --allowedTools --effort (low, medium, high) --cd'); process.exit(0); }
+if (process.argv.includes('--input-format')) { process.stdin.resume(); process.stdin.on('end', () => process.exit(0)); return; }
 if (process.argv.includes('--version')) { console.log('test-cli'); process.exit(0); }
+if (process.argv[2] === 'app-server') {
+  require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+    const message = JSON.parse(line);
+    if (message.id) console.log(JSON.stringify({ id: message.id, error: { message: 'Fixture catalog unavailable' } }));
+  });
+} else
 (async () => {
   const { Feature } = await import(${JSON.stringify(new URL("../../dist/feature.js", import.meta.url).href)});
   const f = new Feature();
@@ -93,9 +101,9 @@ if (process.argv.includes('--version')) { console.log('test-cli'); process.exit(
   const f = new Feature(root), r = new Runner(root);
   const getControl = () => JSON.parse(readFileSync(controlPath, "utf8"));
   const control = patch => writeFileSync(controlPath, JSON.stringify({ ...getControl(), ...patch }));
-  const approve = (settings = featureSettings) => {
-    f.start("demo"); const preview = f.planPreview("demo", settings); f.approve("demo", settings, preview.token); return preview;
+  const approve = async (settings = featureSettings) => {
+    f.start("demo"); const preview = f.planPreview("demo", settings); await f.approve("demo", settings, preview.token); return preview;
   };
-  const review = async () => { const job = f.launch("demo", "review"); await f.worker("demo", job.id); return job; };
+  const review = async () => { const job = await f.launch("demo", "review"); await f.worker("demo", job.id); return job; };
   return { dir, root, bin, controlPath, f, r, control, getControl, approve, review };
 }

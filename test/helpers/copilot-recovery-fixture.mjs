@@ -5,11 +5,17 @@ import { join } from "node:path";
 import { featureFixture, executable, featureSettings, git } from "./feature-fixture.mjs";
 import { observeProcess } from "../../dist/platform-process.js";
 
-export const copilotSettings = { harness: "copilot", model: "auto" };
+export const copilotSettings = { harness: "copilot", model: "fixture-model" };
 const moduleUrl = name => new URL(`../../dist/${name}.js`, import.meta.url).href;
 export async function recoveryFixture(t, managed = false, options = {}) {
   const fixture = featureFixture(t, { unchecked: !managed });
   const { root, bin, dir, r, f } = fixture;
+  if (!managed) {
+    const config = JSON.parse(readFileSync(join(root, "openspec/runner.yaml"), "utf8"));
+    config.defaultAgent = "copilot";
+    config.agents = { copilot: { defaultModel: copilotSettings.model } };
+    writeFileSync(join(root, "openspec/runner.yaml"), JSON.stringify(config));
+  }
   mkdirSync(join(root, ".github/hooks"), { recursive: true });
   writeFileSync(join(root, ".github/hooks/openspec-runner.json"), JSON.stringify({ hooks: { UserPromptSubmit: [], Stop: [] } }));
   git(root, "add", "."); git(root, "commit", "-m", "Install fixture hooks");
@@ -59,9 +65,9 @@ if(process.argv.includes('--version')) { console.log('fixture'); process.exit(0)
 `);
   let a;
   if (managed) {
-    fixture.approve({ ...featureSettings, review: copilotSettings });
-    a = f.launch("demo", "review");
-  } else a = r.launch("demo", ["1.1"], copilotSettings, undefined, false, undefined, "copilot")[0];
+    (await fixture.approve({ ...featureSettings, review: copilotSettings }));
+    a = (await f.launch("demo", "review"));
+  } else a = (await r.launch("demo", ["1.1"], copilotSettings, undefined, false, undefined, "copilot"))[0];
   const saveLog = join(dir, "supervisor-saves.jsonl");
   const supervisor = spawn(process.execPath, ["--input-type=module", "-e", `
 import {Runner} from ${JSON.stringify(moduleUrl("runner"))};

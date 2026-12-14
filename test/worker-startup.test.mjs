@@ -1,3 +1,4 @@
+import { installDiscoveryProviders } from "./helpers/provider-discovery.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
@@ -12,6 +13,7 @@ import { processIsGone } from "../dist/platform-process.js";
 
 function fixture(t, agent, mode = "normal") {
   const root = mkdtempSync(join(tmpdir(), "worker-startup-"));
+  installDiscoveryProviders(t, root);
   const boot = join(root, "boot"), consumed = join(root, "consumed"), registered = join(root, "registered");
   const script = join(root, "backend.cjs"), harness = getHarness(agent);
   const initial = harness.initialInvocation, capabilities = harness.capabilities;
@@ -31,7 +33,7 @@ function fixture(t, agent, mode = "normal") {
     const deadline = Date.now() + 10000;
     while (!existsSync(boot)) assert.ok(Date.now() < deadline, "backend did not reach startup barrier");
   };
-  const session = { agent, path: root, settings: { model: "model" }, expectedSession: "00000000-0000-4000-8000-000000000001", worker: { log: join(root, "worker.log") } };
+  const session = { modelPolicy: null, agent, path: root, settings: { model: "model" }, expectedSession: "00000000-0000-4000-8000-000000000001", worker: { log: join(root, "worker.log") } };
   return { root, boot, consumed, registered, waitBoot, session };
 }
 

@@ -36,13 +36,13 @@ function fixture(t) {
   };
   const invoke = (...args) => spawnSync(process.execPath, [cli, "doctor", ...args], { cwd: root, encoding: "utf8", env });
   tool("openspec", "if (process.argv[2] !== '--version') process.exit(9); console.log('1.2.3');");
-  tool("codex", "if (process.argv.slice(2).join(' ') !== 'exec --help') process.exit(9); console.log('--add-dir --model --cd');");
+  tool("codex", "if (process.argv.includes('--version')) {console.log('fixture-codex');process.exit(0)} if (!['exec --help', 'resume --help'].includes(process.argv.slice(2).join(' '))) process.exit(9); console.log('--add-dir --model --cd');");
   return { dir, root, bin, git, config, tool, invoke, env };
 }
 
 test("doctor reports project readiness without creating runner resources", t => {
   const f = fixture(t);
-  f.config({ version: 1, defaultModel: "model-a", worktrees: "git", terminal: "manual", setup: [["must-not-run"]], verifyIntegration: [["must-not-run"]] });
+  f.config({ version: 2, defaultAgent: "codex", agents: { codex: { defaultModel: "model-a" } }, worktrees: "git", terminal: "manual", setup: [["must-not-run"]], verifyIntegration: [["must-not-run"]] });
   const before = f.git("status", "--porcelain");
   const response = f.invoke("--json");
   assert.equal(response.status, 0, response.stderr || response.stdout);
@@ -65,7 +65,7 @@ test("doctor reports project readiness without creating runner resources", t => 
 
 test("doctor accumulates independent tool and backend blockers", t => {
   const f = fixture(t);
-  f.config({ version: 1, worktrees: "worktrunk", terminal: "herdr" });
+  f.config({ version: 2, defaultAgent: "codex", agents: { codex: { defaultModel: "session" } }, worktrees: "worktrunk", terminal: "herdr" });
   f.tool("openspec", "process.exit(3);");
   f.tool("codex", "console.log('--model');");
   f.tool("git-wt", "console.log('old CLI');");
@@ -95,7 +95,7 @@ test("doctor explains a missing config and honors an explicit harness override",
 
 test("doctor inspects Orca registration and the runtime without creating resources", t => {
   const f = fixture(t), orca = installFakeOrca(f.dir, f.root, f.bin);
-  f.config({ version: 1, worktrees: "orca", terminal: "orca" });
+  f.config({ version: 2, defaultAgent: "codex", agents: { codex: { defaultModel: "model-a" } }, worktrees: "orca", terminal: "orca" });
   const response = f.invoke("--json");
   assert.equal(response.status, 0, response.stderr || response.stdout);
   const { checks } = JSON.parse(response.stdout);
@@ -134,10 +134,25 @@ test("doctor checks that required Copilot hooks are committed at the base", t =>
 
 test("doctor reports an uncommitted runner config and still probes its backends", t => {
   const f = fixture(t);
-  f.config({ version: 1, worktrees: "git", terminal: "manual" }, false);
+  f.config({ version: 2, defaultAgent: "codex", agents: { codex: { defaultModel: "session" } }, worktrees: "git", terminal: "manual" }, false);
   const response = f.invoke("--json");
   assert.equal(response.status, 1, response.stderr || response.stdout);
   const { checks } = JSON.parse(response.stdout);
   assert.equal(checks.find(item => item.id === "config-commit").status, "blocked");
   assert.equal(checks.find(item => item.id === "worktrees").status, "ready");
+});
+
+test("doctor reports unsupported OpenSpec declarations without dropping existing checks", t => {
+  const f = fixture(t);
+  f.config({ version: 2, defaultAgent: "codex", agents: { codex: { defaultModel: "session" } }, worktrees: "git", terminal: "manual" });
+  writeFileSync(join(f.root, "openspec", "config.yml"), "preset: team\n");
+  const response = f.invoke("--json");
+  const report = JSON.parse(response.stdout);
+  const checks = Object.fromEntries(report.checks.map(check => [check.id, check]));
+  assert.equal(response.status, 1);
+  assert.equal(checks["openspec-declarations"].status, "blocked");
+  assert.match(checks["openspec-declarations"].message, /preset.*unsupported/i);
+  assert.equal(checks.openspec.status, "ready");
+  assert.ok(checks.harness);
+  assert.ok(checks.live);
 });

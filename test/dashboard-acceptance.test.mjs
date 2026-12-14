@@ -1,3 +1,4 @@
+import { installDiscoveryProviders } from "./helpers/provider-discovery.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
@@ -93,16 +94,17 @@ for (const [harness, version] of [[codexHarness, 1], [codexHarness, 2], [claudeH
     t.after(() => rmSync(root, { recursive: true, force: true }));
     git(root, "init", "-b", "main"); git(root, "config", "user.name", "Acceptance"); git(root, "config", "user.email", "test@example.invalid");
     mkdirSync(join(root, "openspec/changes/demo"), { recursive: true });
-    writeFileSync(join(root, "openspec/runner.yaml"), "version: 1\n");
+    writeFileSync(join(root, "openspec/runner.yaml"), "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\n");
     writeFileSync(join(root, "openspec/changes/demo/tasks.md"), "- [ ] 1.1 Implement\n");
-    writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), "version: 1\ntasks:\n  '1.1': {}\n");
+    writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), "version: 2\ntasks:\n  '1.1': {}\n");
     git(root, "add", "."); git(root, "commit", "-m", "Fixture plan");
     const repo = repository(root); mkdirSync(repo.stateDir, { recursive: true });
     const log = join(repo.stateDir, "worker.log"), head = git(root, "rev-parse", "HEAD");
-    const attempt = { id: "captured", agent: harness.id, task: "1.1", description: "Implement", fingerprint: loadPlan(root, "demo").fingerprint, settings: { model: "fixture", reasoningEffort: "high" }, phase: "running", terminal: {}, path: root, branch: "main", base: head, worker: { token: "token", log }, ...(harness.id === "claude" ? { expectedSession: "reserved" } : {}) };
+    installDiscoveryProviders(t, root);
+    const attempt = { modelPolicy: null, id: "captured", agent: harness.id, task: "1.1", description: "Implement", fingerprint: loadPlan(root, "demo").fingerprint, settings: { model: "fixture", effort: "high" }, phase: "running", terminal: {}, path: root, branch: "main", base: head, worker: { token: "token", log }, ...(harness.id === "claude" ? { expectedSession: "reserved" } : {}) };
     const raw = harness.id === "codex" ? '{"type":"item.completed","item":{"type":"agent_message","text":"captured activity"}}\n{"type":"turn.completed"}\n' : '{"type":"system","session_id":"reserved"}\n{"type":"assistant","message":{"content":[{"type":"text","text":"captured activity"}]}}\n{"type":"result","session_id":"reserved","subtype":"success"}\n';
     const capabilities = harness.capabilities, invocation = harness.initialInvocation;
-    harness.capabilities = async () => ({ supported: true, reasons: [], features: { structuredActivity: true } });
+    harness.capabilities = async () => ({ supported: true, reasons: [], features: { structuredActivity: true, effort: true }, supportedEfforts: ["high"] });
     harness.initialInvocation = () => ({ executable: process.execPath, cwd: root, args: ["-e", `process.stdout.write(${JSON.stringify(raw)})`] });
     try { assert.equal(await superviseWorker(attempt, root, "fixture", () => {}, update => update(attempt)), 0); }
     finally { harness.capabilities = capabilities; harness.initialInvocation = invocation; }
@@ -112,6 +114,13 @@ for (const [harness, version] of [[codexHarness, 1], [codexHarness, 2], [claudeH
     writeFileSync(join(repo.stateDir, "demo.json"), JSON.stringify(state));
     const before = bytes(repo.stateDir), refs = git(root, "show-ref"), status = git(root, "status", "--porcelain");
     const snapshot = collectDashboard({ cwd: root, change: "demo" });
+    if (version === 1) {
+      assert.match(snapshot.errors.find(error => error.source === "local:demo").message, /regenerate.*approval/);
+      const output = execFileSync(process.execPath, [resolve("bin/openspec-runner.js"), "dashboard", "--json"], { cwd: root, encoding: "utf8" });
+      assert.match(JSON.parse(output).errors.find(error => error.source === "local:demo").message, /regenerate.*approval/);
+      assert.deepEqual(bytes(repo.stateDir), before); assert.equal(git(root, "show-ref"), refs); assert.equal(git(root, "status", "--porcelain"), status);
+      return;
+    }
     assert.equal(snapshot.sessions[0].phase, "running"); assert.equal(snapshot.sessions[0].reportOutcome, undefined);
     assert.equal(snapshot.features[0].completed, 0); assert.equal(snapshot.tasks[0].ready, false);
     const page = readActivityPage({ log, sidecar: log + ".activity.jsonl", identity: { attemptId: attempt.id, harness: harness.id }, direction: "older" });

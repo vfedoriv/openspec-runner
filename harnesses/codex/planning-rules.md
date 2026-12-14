@@ -1,35 +1,36 @@
 harness: codex
-revision: 2026-09-14
-last_reviewed: 2026-09-14
-evidence: Codex CLI model/list metadata and the openspec-runner verification contract; rankings are guidance, not a benchmark.
+revision: 2026-12-07
+last_reviewed: 2026-12-07
+evidence: Current project policy, scoped installed CLI catalog/capabilities and verification evidence; no universal model ranking.
 
 # Codex planning rules
 
-Rule C1 — Mechanical or narrow documentation changes: use the project's economical
-model with `low` or `medium` effort. Escalate when the edit changes generated
-content, a public contract, or has weak verification.
+Rule C1 — Read project policy and bundled/project guidance with source,
+revision and hash. Access and allowed-profile rules constrain choices; prose
+recommendations never override policy or provider capabilities. Respect explicit
+user cost/latency preferences within those constraints.
 
-Rule C2 — Routine implementation with clear boundaries and tests: use the
-configured/session model with its advertised default effort, or `medium` when a
-supported explicit effort is required. Increase to `high` for cross-module work.
+Rule C2 — Classify unfinished tasks explicitly using declared task types.
+For mechanical work choose an economical admissible tuple with strong checks;
+for routine implementation weigh scope and tests; for uncertain debugging first
+reproduce; for migrations, concurrency, security and durable recovery require
+failure-path evidence and independent review. No selector or effort is universally
+best or guaranteed available. Explain the chosen rule/profile and tradeoff.
 
-Rule C3 — Uncertain debugging or changes spanning modules: use a capable model at
-`high` effort after reproducing the issue and identifying affected seams. Split
-the task first when requirements or ownership are unclear.
+Rule C3 — Intersect all matching allowed-profile rules. Recommendation
+precedence is typed rule, role-wide rule, then role default. A blocked recommendation
+requires an explicit reviewed choice, never silent substitution. Materialize the
+complete profile tuple into execution-v2 task and role settings; omitted effort
+or context means intentional harness default, not inheritance from another profile.
 
-Rule C4 — Migrations, concurrency, security, and durable state/recovery: use the
-most capable available Codex model at `high` or `xhigh`, require focused tests,
-failure-path checks, and review of persisted-state compatibility. Effort is not a
-substitute for missing requirements or tests.
+Rule C4 — Check current scoped catalog provenance and adapter capabilities.
+Discovery is not entitlement; configured/manual/example selectors are not live
+proof. Missing discovery leaves an explicit manual choice unverified. Declared
+context capacity is metadata; a runtime override requires supported capability.
+Resolve explicit advertised Codex effort for each task and role; numeric context is a per-process request, not observed provider capacity.
 
-Rule C5 — After an unsuccessful attempt, diagnose access, environment, and
-verification evidence before changing model or effort. Escalate reasoning only
-when the failure is a reasoning/diagnosis problem; missing permissions or context
-requires fixing access.
-
-If a model or effort is unavailable or the catalog is stale, keep the assignment
-explicitly unverified and ask for a supported choice. Never silently switch
-harnesses or invent effort values. Explicit user preferences and project latency
-or cost constraints override these recommendations when the selected combination
-is supported.
-
+Rule C5 — Diagnose failed verification, access and environment before any
+new tuple. No automatic model, effort, context or harness fallback. Present
+requested/effective tuple, task type, field sources, rule/profile IDs, diagnostics
+and capability unknowns. Planning-role recommendations are advice only and never
+switch the current session. Saved attempts/imports retain their approved pins.

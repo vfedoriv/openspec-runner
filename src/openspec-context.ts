@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
+import { readOpenSpecJson } from "./openspec-instructions.js";
 import { createHash } from "node:crypto";
-import { isAbsolute, relative, resolve, sep, dirname } from "node:path";
+import { isAbsolute, relative, resolve, sep, dirname, basename } from "node:path";
 import { git, gitRaw, repository, run } from "./system.js";
 import { resolveCommand } from "./platform-command.js";
 import { gitHooksPath } from "./platform-paths.js";
@@ -59,14 +60,15 @@ export function resolveContext(options: {
   const execute = options.execute ?? ((r) => run(r.command, r.args, r.cwd));
   const selector = options.store ? ["--store", options.store] : [];
   const call = (args: string[]) => {
-    try { return object(JSON.parse(execute({ command: "openspec", args: [...args, ...selector], cwd: options.cwd }))); }
-    catch (error) { capability(`command ${args[0]} failed or returned invalid JSON (${(error as Error).message})`); }
+    return readOpenSpecJson(options.cwd, [...args, ...selector], execute);
   };
   const status = call(["status", "--change", options.change, "--json"]);
+  if (status.changeName !== undefined && status.changeName !== options.change) throw new Error("OpenSpec change does not match selected change");
   const root = object(status?.root);
   if (!root || typeof root.path !== "string" || !isAbsolute(root.path) || typeof root.source !== "string") capability("status root.path/source");
   if (options.store && root.store_id !== options.store) capability("status root.store_id does not match selected Store");
   const planningHome = object(status?.planningHome);
+  if (planningHome && (typeof planningHome.root !== "string" || !isAbsolute(planningHome.root))) capability("planningHome.root");
   const planningRoot = resolve(planningHome?.root ?? root.path);
   if (options.expectedProjectRoot && (relative(options.expectedProjectRoot, root.path) ||
       relative(options.expectedProjectRoot, planningRoot)))
@@ -79,6 +81,7 @@ export function resolveContext(options: {
   };
   if (typeof status?.changeRoot !== "string" || !status.changeRoot.trim()) capability("status changeRoot");
   const changeRoot = inside(status!.changeRoot);
+  if (basename(changeRoot) !== options.change) throw new Error("OpenSpec change root does not match selected change");
   const artifactObject = object(status?.artifactPaths);
   if (!artifactObject) capability("status artifactPaths");
   const paths: string[] = Object.values(artifactObject).flatMap(value => {
@@ -92,7 +95,11 @@ export function resolveContext(options: {
   });
   let references: ResolvedContext["references"];
   let doctor: Record<string, any> | undefined;
-  try { doctor = object(JSON.parse(execute({ command: "openspec", args: ["doctor", "--json", ...selector], cwd: options.cwd }))); } catch { /* context is the documented alternative */ }
+  try { doctor = call(["doctor", "--json"]); } catch (error) {
+    if ((error as { code?: string }).code || /OpenSpec structured|lifecycle/i.test((error as Error).message)) throw error;
+    /* context is the documented alternative for unavailable doctor only */
+  }
+  if (doctor?.references !== undefined && !Array.isArray(doctor.references)) capability("doctor references must be an array");
   if (Array.isArray(doctor?.references)) {
     references = doctor.references.map((r: any) => {
       if (!object(r) || typeof r.store_id !== "string" || typeof r.root !== "string" || !isAbsolute(r.root) || !Array.isArray(r.status)) capability("doctor references store_id/root/status");
@@ -196,6 +203,7 @@ export function pinContext(options: {
   repository: string;
   revision: string;
   relevantPaths?: string[];
+  extraPaths?: string[];
   /** Explicit Git root when the selection describes a historical project absent from the worktree. */
   planningRepositoryRoot?: string;
 }): PinnedContext {
@@ -211,8 +219,8 @@ export function pinContext(options: {
     `${planningDir}/specs`, `${planningDir}/config.yaml`, `${planningDir}/runner.yaml`,
     rootRelative ? `${rootRelative}/AGENTS.md` : "AGENTS.md",
   ];
-  const required = [active, ...options.context.artifactPaths.map(fromRoot), ...(options.relevantPaths ? requested : [])];
-  const selections = normalizeSelections([active, ...requested, ...options.context.artifactPaths.map(fromRoot)]);
+  const required = [active, ...options.context.artifactPaths.map(fromRoot), ...(options.relevantPaths ? requested : []), ...(options.extraPaths ?? [])];
+  const selections = normalizeSelections([active, ...requested, ...(options.extraPaths ?? []), ...options.context.artifactPaths.map(fromRoot)]);
   for (const path of selections) if (path === "runner/features" || path.startsWith("runner/features/")) throw new Error("Coordination records cannot be pinned contract inputs");
   const files = pinnedFiles({ root, revision: options.revision, selections, required });
   return { version: 1, repository: options.repository, revision: options.revision, change: options.context.change,

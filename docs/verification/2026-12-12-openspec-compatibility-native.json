@@ -1,0 +1,453 @@
+{
+  "recordedAt": "2026-12-12",
+  "host": {
+    "os": "Microsoft Windows 10.0.26300 (Windows 11 Pro)",
+    "powershell": "7.7.0",
+    "node": "v24.21.0",
+    "pnpm": "11.7.0",
+    "architecture": "x64"
+  },
+  "scope": "Native isolated OpenSpec compatibility; no real provider actions",
+  "versions": [
+    "2.1.1",
+    "2.3.0",
+    "2.4.0"
+  ],
+  "totals": {
+    "confirmedOperations": 18,
+    "staleTokenRejections": 18,
+    "smokePassed": 24,
+    "smokeFailed": 0,
+    "launchGuardsPassed": 3,
+    "nativeReadyWithLifecycleErrorAndDecoderRejection": 2
+  },
+  "stores": [
+    {
+      "version": "2.1.1",
+      "result": "PASS",
+      "isolated": true,
+      "mode": "execute-disposable-acceptance",
+      "originalEvidence": "runs/2.1.1-20261212-100457-493/result.json",
+      "initial": {
+        "kind": "store-connections-json",
+        "version": "2.1.1",
+        "configPath": "C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\2.1.1-20261212-100457-493\\config\\openspec\\config.json",
+        "registryPath": "C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\2.1.1-20261212-100457-493\\data\\openspec\\stores\\registry.yaml",
+        "stores": 0,
+        "exitCode": 0
+      },
+      "operations": [
+        {
+          "operation": "setup",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        },
+        {
+          "operation": "default-set",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        },
+        {
+          "operation": "default-unset",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        },
+        {
+          "operation": "unregister-setup",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        },
+        {
+          "operation": "register",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        },
+        {
+          "operation": "unregister-final",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        }
+      ],
+      "final": {
+        "kind": "final-state",
+        "stores": 0,
+        "defaultStore": null,
+        "storeFilesRetained": true,
+        "exitCode": 0
+      }
+    },
+    {
+      "version": "2.3.0",
+      "result": "PASS",
+      "isolated": true,
+      "mode": "execute-disposable-acceptance",
+      "originalEvidence": "runs/2.3.0-20261212-100706-127/result.json",
+      "initial": {
+        "kind": "store-connections-json",
+        "version": "2.3.0",
+        "configPath": "C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\2.3.0-20261212-100706-127\\config\\openspec\\config.json",
+        "registryPath": "C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\2.3.0-20261212-100706-127\\data\\openspec\\stores\\registry.yaml",
+        "stores": 0,
+        "exitCode": 0
+      },
+      "operations": [
+        {
+          "operation": "setup",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        },
+        {
+          "operation": "default-set",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        },
+        {
+          "operation": "default-unset",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        },
+        {
+          "operation": "unregister-setup",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        },
+        {
+          "operation": "register",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        },
+        {
+          "operation": "unregister-final",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        }
+      ],
+      "final": {
+        "kind": "final-state",
+        "stores": 0,
+        "defaultStore": null,
+        "storeFilesRetained": true,
+        "exitCode": 0
+      }
+    },
+    {
+      "version": "2.4.0",
+      "result": "PASS",
+      "isolated": true,
+      "mode": "execute-disposable-acceptance",
+      "originalEvidence": "runs/2.4.0-20261212-100905-427/result.json",
+      "initial": {
+        "kind": "store-connections-json",
+        "version": "2.4.0",
+        "configPath": "C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\2.4.0-20261212-100905-427\\config\\openspec\\config.json",
+        "registryPath": "C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\2.4.0-20261212-100905-427\\data\\openspec\\stores\\registry.yaml",
+        "stores": 0,
+        "exitCode": 0
+      },
+      "operations": [
+        {
+          "operation": "setup",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        },
+        {
+          "operation": "default-set",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        },
+        {
+          "operation": "default-unset",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        },
+        {
+          "operation": "unregister-setup",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        },
+        {
+          "operation": "register",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        },
+        {
+          "operation": "unregister-final",
+          "applied": true,
+          "exitCode": 0,
+          "staleTokenRejected": true,
+          "staleError": "Connection preview is stale; read and preview again"
+        }
+      ],
+      "final": {
+        "kind": "final-state",
+        "stores": 0,
+        "defaultStore": null,
+        "storeFilesRetained": true,
+        "exitCode": 0
+      }
+    }
+  ],
+  "lifecycle": [
+    {
+      "version": "2.1.1",
+      "result": "PASS",
+      "command": "node bin/openspec-runner.js launch demo --tasks 1.1 --dry-run --json",
+      "exitCode": 1,
+      "launchError": "C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\lifecycle-2026-12-12T12-56-20-519Z\\2.1.1\\project\\openspec\\config.yaml: configured presets are unsupported for new runner operations; remove the declaration in a reviewed change",
+      "worktreesUnchanged": true,
+      "stateCreated": false,
+      "providerCalls": "",
+      "upstream": null,
+      "decoderError": null
+    },
+    {
+      "version": "2.3.0",
+      "result": "PASS",
+      "command": "node bin/openspec-runner.js launch demo --tasks 1.1 --dry-run --json",
+      "exitCode": 1,
+      "launchError": "C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\lifecycle-2026-12-12T12-56-20-519Z\\2.3.0\\project\\openspec\\config.yaml: lifecycle actions are unsupported for new runner operations; resolve through upstream OpenSpec and renew approval",
+      "worktreesUnchanged": true,
+      "stateCreated": false,
+      "providerCalls": "",
+      "upstream": {
+        "exitCode": 0,
+        "state": "ready",
+        "lifecycleError": {
+          "message": "Invalid lifecycle config in C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\lifecycle-2026-12-12T12-56-20-519Z\\2.3.0\\project\\openspec\\config.yaml (1 problem). Lifecycle actions were not loaded.",
+          "issues": [
+            "lifecycle.triggers[1] duplicates an earlier trigger for action 'check' on 'change.apply.before'."
+          ],
+          "fix": "Fix lifecycle: in C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\lifecycle-2026-12-12T12-56-20-519Z\\2.3.0\\project\\openspec\\config.yaml, then check it with openspec lifecycle actions."
+        }
+      },
+      "decoderError": "Invalid lifecycle config in C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\lifecycle-2026-12-12T12-56-20-519Z\\2.3.0\\project\\openspec\\config.yaml (1 problem). Lifecycle actions were not loaded.\nlifecycle.triggers[1] duplicates an earlier trigger for action 'check' on 'change.apply.before'.\nFix lifecycle: in C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\lifecycle-2026-12-12T12-56-20-519Z\\2.3.0\\project\\openspec\\config.yaml, then check it with openspec lifecycle actions."
+    },
+    {
+      "version": "2.4.0",
+      "result": "PASS",
+      "command": "node bin/openspec-runner.js launch demo --tasks 1.1 --dry-run --json",
+      "exitCode": 1,
+      "launchError": "C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\lifecycle-2026-12-12T12-56-20-519Z\\2.4.0\\project\\openspec\\config.yaml: lifecycle actions are unsupported for new runner operations; resolve through upstream OpenSpec and renew approval",
+      "worktreesUnchanged": true,
+      "stateCreated": false,
+      "providerCalls": "",
+      "upstream": {
+        "exitCode": 0,
+        "state": "ready",
+        "lifecycleError": {
+          "message": "Invalid lifecycle config in C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\lifecycle-2026-12-12T12-56-20-519Z\\2.4.0\\project\\openspec\\config.yaml (1 problem). Lifecycle actions were not loaded.",
+          "issues": [
+            "lifecycle.triggers[1] duplicates an earlier trigger for action 'check' on 'change.apply.before'."
+          ],
+          "fix": "Fix lifecycle: in C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\lifecycle-2026-12-12T12-56-20-519Z\\2.4.0\\project\\openspec\\config.yaml, then check it with openspec lifecycle actions."
+        }
+      },
+      "decoderError": "Invalid lifecycle config in C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\lifecycle-2026-12-12T12-56-20-519Z\\2.4.0\\project\\openspec\\config.yaml (1 problem). Lifecycle actions were not loaded.\nlifecycle.triggers[1] duplicates an earlier trigger for action 'check' on 'change.apply.before'.\nFix lifecycle: in C:\\Users\\vital\\.codex\\worktrees\\openspec-compatibility\\openspec-runner\\.superpowers\\sdd\\2026-12-12-openspec-compatibility\\runs\\lifecycle-2026-12-12T12-56-20-519Z\\2.4.0\\project\\openspec\\config.yaml, then check it with openspec lifecycle actions."
+    }
+  ],
+  "smoke": [
+    {
+      "version": "2.1.1",
+      "node": "v24.21.0",
+      "platform": "win32",
+      "architecture": "x64",
+      "startedAt": "2026-12-12T12:57:27.579Z",
+      "command": "node test/live/openspec-store-smoke.mjs",
+      "exitCode": 0,
+      "isolated": true,
+      "checks": [
+        {
+          "name": "project-scope Copilot skills install",
+          "version": "2.1.1",
+          "status": "PASS"
+        },
+        {
+          "name": "explicit registered Store structured context",
+          "version": "2.1.1",
+          "status": "PASS"
+        },
+        {
+          "name": "missing planning root rejects without creating local planning",
+          "version": "2.1.1",
+          "status": "PASS"
+        },
+        {
+          "name": "project Store pointer",
+          "version": "2.1.1",
+          "status": "PASS"
+        },
+        {
+          "name": "stale Store selector rejects without local fallback",
+          "version": "2.1.1",
+          "status": "PASS"
+        },
+        {
+          "name": "strict Store validation",
+          "version": "2.1.1",
+          "status": "PASS"
+        },
+        {
+          "name": "real Store archive and strict archived validation",
+          "version": "2.1.1",
+          "status": "PASS"
+        },
+        {
+          "name": "archive collision preserves canonical specs",
+          "version": "2.1.1",
+          "status": "PASS"
+        }
+      ]
+    },
+    {
+      "version": "2.3.0",
+      "node": "v24.21.0",
+      "platform": "win32",
+      "architecture": "x64",
+      "startedAt": "2026-12-12T12:57:35.101Z",
+      "command": "node test/live/openspec-store-smoke.mjs",
+      "exitCode": 0,
+      "isolated": true,
+      "checks": [
+        {
+          "name": "project-scope Copilot skills install",
+          "version": "2.3.0",
+          "status": "PASS"
+        },
+        {
+          "name": "explicit registered Store structured context",
+          "version": "2.3.0",
+          "status": "PASS"
+        },
+        {
+          "name": "missing planning root rejects without creating local planning",
+          "version": "2.3.0",
+          "status": "PASS"
+        },
+        {
+          "name": "project Store pointer",
+          "version": "2.3.0",
+          "status": "PASS"
+        },
+        {
+          "name": "stale Store selector rejects without local fallback",
+          "version": "2.3.0",
+          "status": "PASS"
+        },
+        {
+          "name": "strict Store validation",
+          "version": "2.3.0",
+          "status": "PASS"
+        },
+        {
+          "name": "real Store archive and strict archived validation",
+          "version": "2.3.0",
+          "status": "PASS"
+        },
+        {
+          "name": "archive collision preserves canonical specs",
+          "version": "2.3.0",
+          "status": "PASS"
+        }
+      ]
+    },
+    {
+      "version": "2.4.0",
+      "node": "v24.21.0",
+      "platform": "win32",
+      "architecture": "x64",
+      "startedAt": "2026-12-12T12:57:41.534Z",
+      "command": "node test/live/openspec-store-smoke.mjs",
+      "exitCode": 0,
+      "isolated": true,
+      "checks": [
+        {
+          "name": "project-scope Copilot skills install",
+          "version": "2.4.0",
+          "status": "PASS"
+        },
+        {
+          "name": "explicit registered Store structured context",
+          "version": "2.4.0",
+          "status": "PASS"
+        },
+        {
+          "name": "missing planning root rejects without creating local planning",
+          "version": "2.4.0",
+          "status": "PASS"
+        },
+        {
+          "name": "project Store pointer",
+          "version": "2.4.0",
+          "status": "PASS"
+        },
+        {
+          "name": "stale Store selector rejects without local fallback",
+          "version": "2.4.0",
+          "status": "PASS"
+        },
+        {
+          "name": "strict Store validation",
+          "version": "2.4.0",
+          "status": "PASS"
+        },
+        {
+          "name": "real Store archive and strict archived validation",
+          "version": "2.4.0",
+          "status": "PASS"
+        },
+        {
+          "name": "archive collision preserves canonical specs",
+          "version": "2.4.0",
+          "status": "PASS"
+        }
+      ]
+    }
+  ],
+  "limitations": {
+    "linux": "unverified",
+    "macos": "unverified",
+    "finalPnpmTest": "pending controller final verification; baseline interruption/known failures pending"
+  },
+  "exploratoryFailures": {
+    "store211": "Four initial driver attempts failed; superseded by completed PASS run 2.1.1-20261212-100457-493.",
+    "lifecycle": [
+      "Initial session-model fixture failed at fake provider version discovery.",
+      "Duplicate action-map keys caused earlier YAML uniqueness rejection, distinct from lifecycle decoder evidence.",
+      "One-trigger intermediate fixture did not reproduce lifecycleError; final valid-YAML fixture uses two identical triggers."
+    ]
+  }
+}

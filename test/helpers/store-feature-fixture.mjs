@@ -1,6 +1,6 @@
+import { windowsHelper } from "../../dist/windows-helper.js";
 import { existsSync, mkdirSync, readFileSync, readdirSync, lstatSync, chmodSync, writeFileSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, join, delimiter } from "node:path";
-import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { storePlanningFixture, git } from "./store-planning-fixture.mjs";
 import { executable } from "./feature-fixture.mjs";
@@ -8,8 +8,10 @@ import { Coordination } from "../../dist/coordination.js";
 import { Component } from "../../dist/component.js";
 import { readComponentBinding } from "../../dist/component-state.js";
 import { restoreWindowsContext, verifyWindowsContext, windowsContextRequest } from "../../dist/windows-context.js";
+import { phaseTiming } from "./phase-timing.mjs";
 
-export async function storeFeatureFixture(t, harness = "codex") {
+export async function storeFeatureFixture(t, harness = "codex", options = {}) {
+  const phase = phaseTiming(`fixture ${harness}`);
   let cleanup;
   const f = storePlanningFixture({ after(fn) { cleanup = fn; } });
   const bin = join(f.dir, "bin"); mkdirSync(bin);
@@ -40,7 +42,7 @@ export async function storeFeatureFixture(t, harness = "codex") {
           const shared = readdirSync(dirname(assignmentDir)).length > 1 || readdirSync(dirname(dirname(assignmentDir))).length > 1;
           if (shared) {
             verifyWindowsContext(request);
-            execFileSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", fileURLToPath(new URL("../../bin/windows-context.ps1", import.meta.url))], { input: JSON.stringify({ operation: "restore", sid: journal.sid, targets: [...journal.targets].reverse() }), windowsHide: true });
+            windowsHelper({ operation: "restore", sid: journal.sid, targets: [...journal.targets].reverse() });
             rmSync(assignmentDir, { recursive: true, force: true });
           } else restoreWindowsContext(request);
         }
@@ -82,36 +84,47 @@ if(args[0]==='app-server') {
  if(role!=='review') { fs.writeFileSync('result.txt',role==='repair'?'repaired\\n':'implemented\\n'); cp.execFileSync('git',['add','result.txt']); cp.execFileSync('git',['commit','-m',role||'Implement']); commit=cp.execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(); }
  if(role) feature.report('demo',attempt.id,{attempt:attempt.id,session,outcome:'completed',head:attempt.base,fingerprint:attempt.fingerprint,summary:'Checked Store component',verification:['fixture verified'],...(role==='review'?{findings:control.findings||[]}:{commit})});
  else runner.report('demo',attempt.task,attempt.id,{attempt:attempt.id,task:attempt.task,session,outcome:'completed',commit,summary:'Implemented Store component',verification:['fixture verified']});
- if(${JSON.stringify(harness)}.startsWith('copilot')) hook('Stop');
+ if(${JSON.stringify(harness)}.startsWith('copilot')) {
+  const reportPath=require('node:path').join(runner.repo.stateDir,'reports',attempt.id+'.json');
+  const deadline=Date.now()+1000;
+  while(Date.now()<fs.statSync(reportPath).mtimeMs) { if(Date.now()>deadline)throw Error('Report filesystem timestamp did not settle'); await new Promise(resolve=>setTimeout(resolve,1)); }
+  hook('Stop');
+ }
 })().catch(error=>{console.error(error.stack);process.exitCode=1;});
 `);
   git(f.code, "config", "openspec-runner.repository", "api");
   const config = JSON.parse(readFileSync(join(f.storeRoot, "components/api/openspec/runner.yaml"), "utf8"));
   f.write("components/api/openspec/runner.yaml", JSON.stringify({ ...config, defaultAgent: harness, agents: { [harness]: { defaultModel: "test-model", ...(harness.startsWith("copilot") ? { options: { startupTimeoutMs: 20000, completionTimeoutMs: 60000 } } : {}) } }, worktrees: "git", terminal: "manual", cleanup: "manual" }));
   if (harness !== "codex") f.write("components/api/openspec/changes/demo/execution.yaml", JSON.stringify({ version: 2, agent: harness, tasks: { "1.1": {} } }));
+  if (options.modelPolicy) f.write("components/api/openspec/model-policy.yaml", "version: 1\nharnesses: {}\n");
+  options.prepare?.(f);
+  const execute = options.execute ?? f.input().execute;
   f.write("openspec/changes/shared/tasks.md", "- [ ] 1.1 Deliver API\n");
   git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Shared feature");
   const role = { harness, model: "test-model", ...(harness === "codex" ? { effort: "low" } : {}) };
   const contract = { repository: "contracts", context: { implementationRoot: f.code, planningRoot: f.storeRoot,
     changeRoot: join(f.storeRoot, "openspec/changes/shared"), change: "shared", source: "store", storeId: "team", artifactPaths: [], references: [] } };
-  const coordinator = new Coordination({ root: f.storeRoot, featureId: "product", repositories: { contracts: f.storeRoot, api: f.code }, execute: f.input().execute });
+  const coordinator = new Coordination({ root: f.storeRoot, featureId: "product", repositories: { contracts: f.storeRoot, api: f.code }, execute });
   const manifest = { version: 2, featureId: "product", storeId: "team", sharedChange: "shared", coordinationBranch: "main",
     components: { api: { repository: "api", change: "demo", deliveryBranch: "main", dependencies: [],
       planning: { repository: "contracts", openspecRoot: "components/api/openspec" },
       settings: { implementation: role, tasks: {}, review: role, repair: role, maxFixRounds: 2, setup: [], verifyIntegration: [] } } },
     taskMapping: { "1.1": [{ type: "merged", componentId: "api" }] }, verification: [], completion: { requireAllMerged: true } };
   const head = () => git(f.storeRoot, "rev-parse", "HEAD");
+  phase("repositories and executable fixtures");
   // Keep fixture YAML alias-free so it is also eligible for the settings editor.
   coordinator.init({ contract, manifest: JSON.parse(JSON.stringify(manifest)), expectedHead: head(), operationId: "init" });
-  coordinator.approve({ contract, id: "approval", operationId: "approve", expectedHead: head(),
+  await coordinator.approve({ contract, id: "approval", operationId: "approve", expectedHead: head(),
     token: coordinator.approvalPreview({ contract }).token, approvedBy: "user" });
   const request = { contract, componentId: "api", owner: "owner" };
+  phase("initialize and approve");
   coordinator.assign({ ...request, id: "assignment", operationId: "assign", expectedHead: head(), token: coordinator.assignmentPreview(request).token });
-  const component = new Component({ root: f.code, repository: "api", execute: f.input().execute });
+  const component = new Component({ root: f.code, repository: "api", execute });
   const selection = { storeRoot: f.storeRoot, featureId: "product", assignmentId: "assignment", owner: "owner" };
   execution = component.assignmentContext(selection).execution;
   executions.push(execution);
   const preview = await component.inspect(selection);
+  phase("assign and inspect");
   return { ...f, coordinator, contract, component, selection, preview, execution, bin, head,
     control(value) { writeFileSync(controlPath, JSON.stringify(value)); }, trackExecution(scope) { executions.push(scope); }, trackBinding(scope, binding) { savedBindings.push([scope, binding]); } };
 }

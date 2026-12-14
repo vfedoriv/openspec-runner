@@ -33,11 +33,12 @@ import {
   models,
 } from "../dist/codex.js";
 import { createWorktree } from "../dist/adapters.js";
+import { inspectCleanup, removeInspectedWorktree } from "../dist/cleanup.js";
 import { init } from "../dist/cli.js";
 import { locked } from "../dist/system.js";
 import { readCurrentSummary } from "../dist/summary-service.js";
 import { installFakeOrca } from "./helpers/fake-orca.mjs";
-const settings = { model: "model-a", reasoningEffort: "high" };
+const settings = { model: "model-a", effort: "high" };
 const basePath = process.env.PATH;
 // Model an acknowledged worker exit with an already closed, known Herdr pane.
 function exited(r, a, bin) {
@@ -88,7 +89,7 @@ function fixture(t, options = {}) {
   );
   executable(
     join(bin, "codex"),
-    `if(process.argv.includes('--version')) console.log('codex-cli 0.153.4'); else {
+    `if(process.argv.includes('--help')) console.log('--add-dir --model --cd'); else if(process.argv.includes('--version')) console.log('codex-cli 0.153.4'); else {
       const rl=require('readline').createInterface({input:process.stdin});
       rl.on('line', line => {
         const m=JSON.parse(line);
@@ -96,7 +97,7 @@ function fixture(t, options = {}) {
         let result = {};
         if (m.method === 'model/list') {
           if (m.params.cursor === 'second') result = {data: [{id:'model-b',model:'model-b',displayName:'Model B'},...(m.params.includeHidden ? [{id:'hidden',model:'hidden',hidden:true}] : [])],nextCursor:null};
-          else result = {data:[{id:'model-a',model:'model-a',defaultReasoningEffort:'medium',supportedReasoningEfforts:[{reasoningEffort:'medium'}]}],nextCursor:'second'};
+          else result = {data:[{id:'model-a',model:'model-a',defaultReasoningEffort:'medium',supportedReasoningEfforts:[{reasoningEffort:'medium'},{reasoningEffort:'high'}]}],nextCursor:'second'};
         }
         console.log(JSON.stringify({id:m.id,result}));
       });
@@ -109,7 +110,8 @@ function fixture(t, options = {}) {
   writeFileSync(
     join(root, "openspec/runner.yaml"),
     JSON.stringify({
-      version: 1,
+      version: 2,
+      defaultAgent: "codex", agents: { codex: { defaultModel: "session" } },
       worktrees: options.worktrees ?? "git",
       terminal: options.terminal ?? "manual",
       cleanup: options.cleanup ?? "automatic",
@@ -125,7 +127,7 @@ function fixture(t, options = {}) {
   writeFileSync(
     join(root, "openspec/changes/demo/execution.yaml"),
     JSON.stringify({
-      version: 1,
+      version: 2,
       tasks: {
         1.1: { parallel: true },
         1.2: { parallel: true },
@@ -156,6 +158,29 @@ function complete(r, a, filename = `${a.task}.txt`, text = "done\n") {
   worker.report("demo", a.task, a.id, report);
   return report;
 }
+
+test("cleanup protects a nested Store after unbind and after preview", async t => {
+  const { runner: r, bin } = fixture(t, { cleanup: "manual" });
+  const a = (await r.launch("demo", ["1.1"], settings))[0];
+  complete(r, a); exited(r, a, bin); r.integrate("demo", ["1.1"]);
+  const state = r.read("demo"), recorded = state.attempts.find(item => item.id === a.id);
+  const preview = inspectCleanup(r.repo, state, recorded);
+  assert.equal(preview.status, "eligible");
+  git(a.path, "config", "core.autocrlf", "false");
+  const local = join(a.path, "openspec/.local"), nested = join(local, "team");
+  mkdirSync(nested, { recursive: true });
+  writeFileSync(join(local, "binding.json"), '{"store":"team"}');
+  git(nested, "init");
+  const nestedFile = join(nested, "planning.md"); writeFileSync(nestedFile, "keep");
+  rmSync(join(local, "binding.json")); // Upstream unbind leaves the checkout behind.
+  const inspected = inspectCleanup(r.repo, state, recorded);
+  assert.equal(inspected.status, "skipped");
+  for (const approved of [false, true]) {
+    const removeAfterBind = () => removeInspectedWorktree(r.repo.root, recorded, preview, approved);
+    assert.throws(() => removeAfterBind(), /Store|checkout/);
+  }
+  assert.equal(readFileSync(nestedFile, "utf8"), "keep");
+});
 test("task parser ignores fences and rejects unnumbered/duplicate checkboxes", () => {
   assert.equal(
     tasksFrom("```\n- [ ] 1.1 fake\n```\n- [x] 2.1 Real")[0].id,
@@ -189,13 +214,13 @@ test("OpenSpec readiness identifies empty and malformed JSON output", (t) => {
 test("manifest validates coverage, dependencies, cycles and conservative parallel default", () => {
   const tasks = tasksFrom("- [ ] 1.1 A\n- [ ] 1.2 B");
   assert.throws(
-    () => assignmentsFrom({ version: 1, tasks: { 1.1: {} } }, tasks),
+    () => assignmentsFrom({ version: 2, tasks: { 1.1: {} } }, tasks),
     /Missing/,
   );
   assert.throws(
     () =>
       assignmentsFrom(
-        { version: 1, tasks: { 1.1: { dependsOn: ["9.9"] }, 1.2: {} } },
+        { version: 2, tasks: { 1.1: { dependsOn: ["9.9"] }, 1.2: {} } },
         tasks,
       ),
     /dependencies/,
@@ -204,7 +229,7 @@ test("manifest validates coverage, dependencies, cycles and conservative paralle
     () =>
       assignmentsFrom(
         {
-          version: 1,
+          version: 2,
           tasks: { 1.1: { dependsOn: ["1.2"] }, 1.2: { dependsOn: ["1.1"] } },
         },
         tasks,
@@ -212,7 +237,7 @@ test("manifest validates coverage, dependencies, cycles and conservative paralle
     /cycle/,
   );
   assert.equal(
-    assignmentsFrom({ version: 1, tasks: { 1.1: {}, 1.2: {} } }, tasks)["1.1"]
+    assignmentsFrom({ version: 2, tasks: { 1.1: {}, 1.2: {} } }, tasks)["1.1"]
       .parallel,
     false,
   );
@@ -224,8 +249,8 @@ test("model overrides and inherited effort follow the captured model", () => {
     model: "other",
   });
   assert.deepEqual(
-    resolveSettings({ ...a, model: "other", reasoningEffort: "low" }, settings),
-    { model: "other", reasoningEffort: "low" },
+    resolveSettings({ ...a, model: "other", effort: "low" }, settings),
+    { model: "other", effort: "low" },
   );
   assert.throws(() => resolveSettings(a), /default-model/);
   const args = codexArgs(settings, "/a b", "thread-1", "/git common");
@@ -252,7 +277,7 @@ test("version-tested SQLite metadata reads current calling thread after model sw
   );
   assert.deepEqual(await sessionSettings("caller", home), {
     model: "model-b",
-    reasoningEffort: "low",
+    effort: "low",
   });
   db.close();
   await assert.rejects(sessionSettings("missing", home), /default-model/);
@@ -264,12 +289,13 @@ test("model/list paginates and preserves the legacy and normalized CLI projectio
   assert.equal((await models())[0].defaultReasoningEffort, "medium");
   const cli = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
   const catalog = (...args) => JSON.parse(execFileSync(process.execPath, [cli, "models", ...args, "--json"], { cwd: root, encoding: "utf8" }));
-  assert.deepEqual(catalog().map(row => row.model), ["model-a", "model-b", "hidden"]);
+  assert.deepEqual(catalog().models.map(row => row.model), ["model-a", "model-b", "hidden"]);
   assert.deepEqual(catalog("--agent", "codex").models.map(row => row.model), ["model-a", "model-b", "hidden"]);
   const normalized = catalog("--agent", "codex", "--catalog");
-  assert.equal(normalized.scope, root);
-  assert.deepEqual(normalized.entries.filter(row => row.source === "discovered").map(row => row.selector), ["model-a", "model-b"]);
-  assert.equal(normalized.entries.find(row => row.selector === "model-b").label, "Model B");
+  assert.equal(normalized.scope, "current");
+  assert.equal(normalized.catalog.scope, root);
+  assert.deepEqual(normalized.catalog.entries.filter(row => row.source === "discovered").map(row => row.selector), ["model-a", "model-b"]);
+  assert.equal(normalized.catalog.entries.find(row => row.selector === "model-b").label, "Model B");
 });
 
 test("launch previews resolve mixed task models, validate effort, and preserve scheduling checks", (t) => {
@@ -277,7 +303,7 @@ test("launch previews resolve mixed task models, validate effort, and preserve s
   const path = join(root, "openspec/changes/demo/execution.yaml");
   const manifest = JSON.parse(readFileSync(path, "utf8"));
   manifest.tasks["1.2"].model = "model-b";
-  manifest.tasks["1.2"].reasoningEffort = "high";
+  manifest.tasks["1.2"].effort = "high";
   manifest.tasks["2.1"].dependsOn = [];
   writeFileSync(path, JSON.stringify(manifest));
   git(root, "add", ".");
@@ -287,13 +313,13 @@ test("launch previews resolve mixed task models, validate effort, and preserve s
     cli, "launch", "demo", "--tasks", ids, "--default-model", "model-a", "--dry-run", "--json", ...flags,
   ], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
   const preview = launch("1.1,1.2");
-  assert.deepEqual(preview.tasks.map(row => [row.settings.model, row.settings.reasoningEffort, row.modelSource]), [
+  assert.deepEqual(preview.tasks.map(row => [row.settings.model, row.settings.effort, row.modelSource]), [
     ["model-a", "medium", "Launch default"],
     ["model-b", "high", "Explicit task assignment takes precedence"],
   ]);
   assert.match(preview.executionIdentity, /^[a-f0-9]{64}$/);
   const failsWith = pattern => error => { assert.match(error.stdout + error.stderr, pattern); return true; };
-  assert.throws(() => launch("1.1", "--default-effort", "high"), failsWith(/does not advertise effort high/));
+  assert.throws(() => launch("1.1", "--default-effort", "xhigh"), failsWith(/does not advertise effort xhigh/));
   assert.throws(() => launch("1.1,2.1"), failsWith(/parallel|exclusive/i));
   manifest.tasks["2.1"].dependsOn = ["1.1"];
   writeFileSync(path, JSON.stringify(manifest));
@@ -301,11 +327,11 @@ test("launch previews resolve mixed task models, validate effort, and preserve s
   git(root, "commit", "-m", "Restore dependency");
   assert.throws(() => launch("2.1"), failsWith(/dependenc/i));
 });
-test("status and dashboard suggest the same batch and wait for exit before suggesting integration", (t) => {
+test("status and dashboard suggest the same batch and wait for exit before suggesting integration", async (t) => {
   const { runner: r, root } = fixture(t);
   const status = () => r.status("demo").nextAction;
   assert.deepEqual(status().launch, ["launch", "demo", "--tasks", "1.1,1.2", "--dry-run", "--json"]);
-  const [task] = r.launch("demo", ["1.1"], settings);
+  const [task] = (await r.launch("demo", ["1.1"], settings));
   complete(r, task);
   const state = r.read("demo"), saved = r.latest(state, "1.1");
   saved.worker = { token: "worker", log: join(root, "worker.log") };
@@ -331,11 +357,11 @@ test("status and dashboard suggest the same batch and wait for exit before sugge
   assert.match(status().blocker.message, /clean task worktree/);
 });
 
-test("status limits launch suggestions by shared capacity and prioritizes pending integration", (t) => {
+test("status limits launch suggestions by shared capacity and prioritizes pending integration", async (t) => {
   const { runner: r } = fixture(t, { maxParallel: 1 });
   const status = () => r.status("demo").nextAction;
   assert.equal(status().launch[3], "1.1");
-  r.launch("demo", ["1.1"], settings);
+  (await r.launch("demo", ["1.1"], settings));
   assert.equal(status().launch, undefined);
   assert.match(status().blocker.message, /concurrency limit/);
   const state = r.read("demo");
@@ -351,15 +377,15 @@ test("status limits launch suggestions by shared capacity and prioritizes pendin
   assert.deepEqual(recovery.argv, ["integrate", "demo", "--continue"]);
 });
 
-test("status respects an exclusive task running in another change", (t) => {
+test("status respects an exclusive task running in another change", async (t) => {
   const { runner: r, root } = fixture(t);
   const other = join(root, "openspec/changes/other");
   mkdirSync(other);
   writeFileSync(join(other, "tasks.md"), "- [ ] 1.1 Exclusive\n");
-  writeFileSync(join(other, "execution.yaml"), JSON.stringify({ version: 1, tasks: { "1.1": {} } }));
+  writeFileSync(join(other, "execution.yaml"), JSON.stringify({ version: 2, tasks: { "1.1": {} } }));
   git(root, "add", "openspec/changes/other");
   git(root, "commit", "-m", "Plan exclusive task");
-  r.launch("other", ["1.1"], settings);
+  (await r.launch("other", ["1.1"], settings));
   const { launch, blocker } = r.status("demo").nextAction;
   assert.equal(launch, undefined);
   assert.match(blocker.message, /exclusive task/);
@@ -373,19 +399,19 @@ test("status explains an unavailable Herdr launch context", (t) => {
   assert.match(blocker.message, /requires HERDR_ENV=1/);
 });
 
-test("parallel tasks integrate sequentially, update only integration checkboxes, unlock dependent and clean selected worktree", (t) => {
+test("parallel tasks integrate sequentially, update only integration checkboxes, unlock dependent and clean selected worktree", async (t) => {
   const { runner: r, root } = fixture(t);
   const before = git(root, "rev-parse", "HEAD");
   const preview = r.preview("demo", ["1.1", "1.2"], settings);
   assert.equal(preview.tasks.length, 2);
   assert.equal(r.read("demo"), undefined);
-  const batch = r.launch("demo", ["1.1", "1.2"], settings);
+  const batch = (await r.launch("demo", ["1.1", "1.2"], settings));
   assert.equal(batch.length, 2);
   assert.notEqual(batch[0].path, batch[1].path);
-  assert.throws(() => r.launch("demo", ["1.1"], settings), /already has/);
-  assert.throws(() => r.launch("demo", ["2.1"], settings), /Dependencies/);
+  await assert.rejects(async () => (await r.launch("demo", ["1.1"], settings)), /already has/);
+  await assert.rejects(async () => (await r.launch("demo", ["2.1"], settings)), /Dependencies/);
   batch.forEach((a) => complete(r, a));
-  assert.throws(() => r.launch("demo", ["2.1"], settings), /Dependencies/);
+  await assert.rejects(async () => (await r.launch("demo", ["2.1"], settings)), /Dependencies/);
   r.integrate("demo", ["1.1", "1.2"]);
   const state = r.read("demo");
   assert.match(
@@ -400,7 +426,7 @@ test("parallel tasks integrate sequentially, update only integration checkboxes,
     readFileSync(join(root, "openspec/changes/demo/tasks.md"), "utf8"),
     /\[x\]/,
   );
-  const dependent = r.launch("demo", ["2.1"], settings)[0];
+  const dependent = (await r.launch("demo", ["2.1"], settings))[0];
   assert.equal(dependent.base, state.head);
   const review = r.cleanup("demo", ["1.1"], { dryRun: true }).results[0];
   assert.equal(review.status, "confirmation-required");
@@ -408,16 +434,16 @@ test("parallel tasks integrate sequentially, update only integration checkboxes,
   assert.equal(existsSync(batch[0].path), false);
   assert.equal(existsSync(batch[1].path), true);
 });
-test("exclusive execution and global concurrency include other change attempts", (t) => {
+test("exclusive execution and global concurrency include other change attempts", async (t) => {
   const { runner: r, root } = fixture(t, { maxParallel: 1 });
   assert.throws(
     () => r.preview("demo", ["1.1", "1.2"], settings),
     /concurrency/,
   );
-  r.launch("demo", ["1.1"], settings);
-  assert.throws(() => r.launch("demo", ["1.2"], settings), /concurrency/);
+  (await r.launch("demo", ["1.1"], settings));
+  await assert.rejects(async () => (await r.launch("demo", ["1.2"], settings)), /concurrency/);
 });
-test("exclusive task cannot overlap an independent task", (t) => {
+test("exclusive task cannot overlap an independent task", async (t) => {
   const { runner: r, root } = fixture(t);
   const p = join(root, "openspec/changes/demo/execution.yaml");
   const m = JSON.parse(readFileSync(p));
@@ -425,23 +451,23 @@ test("exclusive task cannot overlap an independent task", (t) => {
   writeFileSync(p, JSON.stringify(m));
   git(root, "add", ".");
   git(root, "commit", "-m", "exclusive");
-  assert.throws(() => r.launch("demo", ["1.1", "1.2"], settings), /Exclusive/);
+  await assert.rejects(async () => (await r.launch("demo", ["1.1", "1.2"], settings)), /Exclusive/);
 });
-test("setup failure persists failed attempt; retry is explicit and retains old worktree", (t) => {
+test("setup failure persists failed attempt; retry is explicit and retains old worktree", async (t) => {
   const { runner: r } = fixture(t, {
     setup: [[process.execPath, "-e", "process.exit(1)"]],
   });
-  const a = r.launch("demo", ["1.1"], settings)[0];
+  const a = (await r.launch("demo", ["1.1"], settings))[0];
   assert.equal(a.phase, "failed");
   assert.ok(existsSync(a.path));
-  assert.throws(() => r.launch("demo", ["1.1"], settings), /already has/);
-  const b = r.launch("demo", ["1.1"], settings, "HEAD", true)[0];
+  await assert.rejects(async () => (await r.launch("demo", ["1.1"], settings)), /already has/);
+  const b = (await r.launch("demo", ["1.1"], settings, "HEAD", true))[0];
   assert.notEqual(a.id, b.id);
   assert.ok(existsSync(a.path));
 });
-test("report rejects wrong session, dirty/stale commits and shared planning changes", (t) => {
+test("report rejects wrong session, dirty/stale commits and shared planning changes", async (t) => {
   const { runner: r } = fixture(t);
-  const a = r.launch("demo", ["1.1"], settings)[0],
+  const a = (await r.launch("demo", ["1.1"], settings))[0],
     w = new Runner(a.path);
   w.begin("demo", a.task, a.id, "session");
   const report = {
@@ -466,9 +492,9 @@ test("report rejects wrong session, dirty/stale commits and shared planning chan
   report.commit = git(a.path, "rev-parse", "HEAD");
   assert.throws(() => w.report("demo", a.task, a.id, report), /planning/);
 });
-test("artifact content drift blocks integration; checkbox-only edits do not change fingerprint", (t) => {
+test("artifact content drift blocks integration; checkbox-only edits do not change fingerprint", async (t) => {
   const { runner: r, root } = fixture(t);
-  const a = r.launch("demo", ["1.1"], settings)[0];
+  const a = (await r.launch("demo", ["1.1"], settings))[0];
   complete(r, a);
   const p = join(root, "openspec/changes/demo/tasks.md"),
     original = readFileSync(p, "utf8"),
@@ -483,9 +509,9 @@ test("artifact content drift blocks integration; checkbox-only edits do not chan
   assert.equal(r.read("demo").attempts[0].phase, "stale");
   assert.throws(() => r.integrate("demo", ["1.1"]), /completed report/);
 });
-test("conflicted integration blocks dependent tasks, supports abort then continue after resolution", (t) => {
+test("conflicted integration blocks dependent tasks, supports abort then continue after resolution", async (t) => {
   const { runner: r } = fixture(t);
-  const [a, b] = r.launch("demo", ["1.1", "1.2"], settings);
+  const [a, b] = (await r.launch("demo", ["1.1", "1.2"], settings));
   complete(r, a, "shared.txt", "one\n");
   complete(r, b, "shared.txt", "two\n");
   assert.throws(() => r.integrate("demo", ["1.1", "1.2"]), /CONFLICT|conflict/);
@@ -497,7 +523,7 @@ test("conflicted integration blocks dependent tasks, supports abort then continu
   assert.deepEqual(collectDashboard({ cwd: r.repo.root }).features[0].recovery, [recovery]);
   assert.equal(readFileSync(r.path("demo"), "utf8"), beforeRecovery);
   assert.ok(readCurrentSummary({ cwd: r.repo.root, change: "demo", task: "1.1" }));
-  assert.throws(() => r.launch("demo", ["2.1"], settings), /integration/);
+  await assert.rejects(async () => (await r.launch("demo", ["2.1"], settings)), /integration/);
   r.integrate("demo", [], "abort");
   assert.equal(r.read("demo").transaction, undefined);
   assert.throws(() => r.integrate("demo", ["1.2"]), /CONFLICT|conflict/);
@@ -507,7 +533,7 @@ test("conflicted integration blocks dependent tasks, supports abort then continu
   r.integrate("demo", [], "continue");
   assert.equal(r.read("demo").attempts[1].phase, "integrated");
 });
-test("failed integration checks retain transaction and can continue after fixing external check", (t) => {
+test("failed integration checks retain transaction and can continue after fixing external check", async (t) => {
   const toggle = join(tmpdir(), `osr-check-${Date.now()}`);
   t.after(() => rmSync(toggle, { force: true }));
   const { runner: r } = fixture(t, {
@@ -519,7 +545,7 @@ test("failed integration checks retain transaction and can continue after fixing
       ],
     ],
   });
-  const a = r.launch("demo", ["1.1"], settings)[0];
+  const a = (await r.launch("demo", ["1.1"], settings))[0];
   complete(r, a);
   assert.throws(() => r.integrate("demo", ["1.1"]));
   assert.equal(r.read("demo").attempts[0].phase, "completed");
@@ -527,11 +553,14 @@ test("failed integration checks retain transaction and can continue after fixing
   r.integrate("demo", [], "continue");
   assert.equal(r.read("demo").attempts[0].phase, "integrated");
 });
-test("repository lock prevents another coordinator from mutating state", (t) => {
+test("repository lock prevents another coordinator from mutating state", async (t) => {
   const { runner: r } = fixture(t);
-  locked(r.repo.stateDir, () =>
-    assert.throws(() => r.launch("demo", ["1.1"], settings), /locked/),
-  );
+  mkdirSync(r.repo.stateDir, { recursive: true });
+  const path = join(r.repo.stateDir, "lock.json");
+  writeFileSync(path, JSON.stringify({ pid: process.pid }), { flag: "wx" });
+  try {
+    await assert.rejects(r.launch("demo", ["1.1"], settings), /locked/);
+  } finally { rmSync(path); }
 });
 test("repository lock distinguishes creation errors and preserves a replacement lock", (t) => {
   const { runner: r } = fixture(t),
@@ -578,7 +607,7 @@ test("Worktrunk uses explicit base and hooks disabled; partial creation reconcil
   assert.equal(existsSync(join(dir, "fallback")), false);
   assert.equal(git(w.path, "rev-parse", "HEAD"), base);
 });
-test("Herdr preserves focus, starts supervised worker and records returned identifiers", (t) => {
+test("Herdr preserves focus, starts supervised worker and records returned identifiers", async (t) => {
   const { runner: r, bin, dir } = fixture(t, { terminal: "auto" });
   process.env.HERDR_ENV = "1";
   const log = join(dir, "herdr-log");
@@ -586,7 +615,7 @@ test("Herdr preserves focus, starts supervised worker and records returned ident
     join(bin, "herdr"),
     `const fs=require('fs');const a=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(log)},JSON.stringify(a)+'\\n');console.log(JSON.stringify({result:a[0]==='workspace'?{workspace:{workspace_id:'w9'},root_pane:{pane_id:'w9:p7',terminal_id:'terminal-x'}}:{ok:true}}));`,
   );
-  const a = r.launch("demo", ["1.1"], settings)[0];
+  const a = (await r.launch("demo", ["1.1"], settings))[0];
   assert.equal(a.terminal.pane, "w9:p7");
   assert.equal(a.terminal.phase, "submitted");
   const calls = readFileSync(log, "utf8").trim().split("\n").map(JSON.parse);
@@ -600,7 +629,7 @@ test("Herdr preserves focus, starts supervised worker and records returned ident
   r.attach("demo", "1.1");
   assert.match(readFileSync(log, "utf8"), /focus/);
 });
-test("blocked Herdr startup is ambiguous and cannot automatically relaunch or resubmit", (t) => {
+test("blocked Herdr startup is ambiguous and cannot automatically relaunch or resubmit", async (t) => {
   const { runner: r, bin, dir } = fixture(t, { terminal: "auto" });
   process.env.HERDR_ENV = "1";
   const log = join(dir, "log");
@@ -608,13 +637,13 @@ test("blocked Herdr startup is ambiguous and cannot automatically relaunch or re
     join(bin, "herdr"),
     `require('fs').appendFileSync(${JSON.stringify(log)},process.argv[3]+'\\n');if(process.argv[3]==='create')console.log(JSON.stringify({result:{workspace:{workspace_id:'w1'},root_pane:{pane_id:'w1:p1'}}}));else {console.error('agent_not_ready');process.exit(1)}`,
   );
-  const a = r.launch("demo", ["1.1"], settings)[0];
+  const a = (await r.launch("demo", ["1.1"], settings))[0];
   assert.equal(a.phase, "launching");
   assert.equal(a.terminal.phase, "starting");
-  assert.throws(() => r.launch("demo", ["1.1"], settings), /already has/);
+  await assert.rejects(async () => (await r.launch("demo", ["1.1"], settings)), /already has/);
   assert.doesNotMatch(readFileSync(log, "utf8"), /prompt/);
 });
-test("Herdr worker can immediately begin without racing the coordinator lock", (t) => {
+test("Herdr worker can immediately begin without racing the coordinator lock", async (t) => {
   const { runner: r, bin, dir } = fixture(t, { terminal: "auto" });
   process.env.HERDR_ENV = "1";
   const workspaceFile = join(dir, "worker-path"),
@@ -623,21 +652,21 @@ test("Herdr worker can immediately begin without racing the coordinator lock", (
     join(bin, "herdr"),
     `const fs=require('fs'),{execFileSync}=require('child_process'),a=process.argv.slice(2);if(a[0]==='workspace'){fs.writeFileSync(${JSON.stringify(workspaceFile)},a[a.indexOf('--cwd')+1]);console.log(JSON.stringify({result:{workspace:{workspace_id:'w1'},root_pane:{pane_id:'w1:p1'}}}))}else if(a[1]==='run'){const text=a[3].includes('EncodedCommand ')?Buffer.from(a[3].split('EncodedCommand ')[1],'base64').toString('utf16le'):a[3];const m=text.match(/'worker' '([^']+)' '([^']+)' '--attempt' '([^']+)'/);execFileSync(process.execPath,[${JSON.stringify(cli)},'begin',m[1],m[2],'--attempt',m[3],'--session','immediate-session'],{cwd:fs.readFileSync(${JSON.stringify(workspaceFile)},'utf8'),stdio:'pipe'});console.log(JSON.stringify({result:{ok:true}}))}else console.log(JSON.stringify({result:{ok:true}}));`,
   );
-  const a = r.launch("demo", ["1.1"], settings)[0],
+  const a = (await r.launch("demo", ["1.1"], settings))[0],
     saved = r.read("demo").attempts[0];
   assert.equal(a.phase, "running");
   assert.equal(saved.phase, "running");
   assert.equal(saved.session, "immediate-session");
   assert.equal(saved.terminal.phase, "submitted");
 });
-test("Herdr persists partial creation and prompt-submission failures", (t) => {
+test("Herdr persists partial creation and prompt-submission failures", async (t) => {
   const partial = fixture(t, { terminal: "auto" });
   process.env.HERDR_ENV = "1";
   executable(
     join(partial.bin, "herdr"),
     `console.log(JSON.stringify({result:{workspace:{workspace_id:'partial-workspace'},root_pane:{}}}));`,
   );
-  const created = partial.runner.launch("demo", ["1.1"], settings)[0];
+  const created = (await partial.runner.launch("demo", ["1.1"], settings))[0];
   assert.equal(created.terminal.workspace, "partial-workspace");
   assert.equal(created.terminal.phase, "creating");
   assert.match(created.error, /Unsupported Herdr creation response/);
@@ -648,7 +677,7 @@ test("Herdr persists partial creation and prompt-submission failures", (t) => {
     join(submission.bin, "herdr"),
     `const a=process.argv.slice(2);if(a[0]==='workspace')console.log(JSON.stringify({result:{workspace:{workspace_id:'w2'},root_pane:{pane_id:'w2:p2',terminal_id:'t2'}}}));else if(a[1]==='run')process.exit(9);else console.log(JSON.stringify({result:{ok:true}}));`,
   );
-  const prompted = submission.runner.launch("demo", ["1.1"], settings)[0];
+  const prompted = (await submission.runner.launch("demo", ["1.1"], settings))[0];
   assert.equal(prompted.terminal.workspace, "w2");
   assert.equal(prompted.terminal.pane, "w2:p2");
   assert.equal(prompted.terminal.phase, "starting");
@@ -693,9 +722,9 @@ test("installer owns eight skills and preserves existing OpenSpec skills/config"
   assert.match(implementation, /Codex registers its actual `CODEX_THREAD_ID`/);
   assert.match(implementation, /Claude registers the reserved UUID/);
 });
-test("interruption after merge commit reconciles state without creating a duplicate commit", (t) => {
+test("interruption after merge commit reconciles state without creating a duplicate commit", async (t) => {
   const { runner: r } = fixture(t);
-  const a = r.launch("demo", ["1.1"], settings)[0];
+  const a = (await r.launch("demo", ["1.1"], settings))[0];
   complete(r, a);
   const old = r.read("demo"),
     before = old.head;
@@ -713,9 +742,9 @@ test("interruption after merge commit reconciles state without creating a duplic
   assert.equal(r.read("demo").head, committed);
   assert.equal(r.read("demo").attempts[0].phase, "integrated");
 });
-test("explicit recovery reuses prepared worktree and attempt identity", (t) => {
+test("explicit recovery reuses prepared worktree and attempt identity", async (t) => {
   const { runner: r } = fixture(t);
-  const a = r.launch("demo", ["1.1"], settings)[0],
+  const a = (await r.launch("demo", ["1.1"], settings))[0],
     s = r.read("demo");
   s.attempts[0].phase = "preparing";
   r.save(s);
@@ -725,9 +754,9 @@ test("explicit recovery reuses prepared worktree and attempt identity", (t) => {
   assert.equal(r.read("demo").attempts.length, 1);
   assert.throws(() => r.recover("demo", "1.1"), /cannot safely/);
 });
-test("manual resume keeps resolved model and effort after caller switches models", (t) => {
+test("manual resume keeps resolved model and effort after caller switches models", async (t) => {
   const { runner: r } = fixture(t);
-  const a = r.launch("demo", ["1.1"], settings)[0];
+  const a = (await r.launch("demo", ["1.1"], settings))[0];
   new Runner(a.path).begin("demo", "1.1", a.id, "saved-session");
   const attached = r.attach("demo", "1.1");
   assert.match(attached.command, /'resume'/);
@@ -742,22 +771,22 @@ test("manual resume keeps resolved model and effort after caller switches models
     assert.ok(attached.command.includes(r.repo.common));
   }
 });
-test("uncommitted planning files and invalid selected base cannot launch", (t) => {
+test("uncommitted planning files and invalid selected base cannot launch", async (t) => {
   const { runner: r, root } = fixture(t);
   writeFileSync(
     join(root, "openspec/changes/demo/proposal.md"),
     "new artifact",
   );
-  assert.throws(() => r.launch("demo", ["1.1"], settings), /git|Commit/);
+  await assert.rejects(async () => (await r.launch("demo", ["1.1"], settings)), /git|Commit/);
   assert.equal(r.read("demo"), undefined);
 });
-test("initial committed completed tasks satisfy dependencies", (t) => {
+test("initial committed completed tasks satisfy dependencies", async (t) => {
   const { runner: r, root } = fixture(t);
   const p = join(root, "openspec/changes/demo/tasks.md");
   writeFileSync(p, readFileSync(p, "utf8").replaceAll("[ ] 1.", "[x] 1."));
   git(root, "add", ".");
   git(root, "commit", "-m", "existing completed baseline");
-  assert.equal(r.launch("demo", ["2.1"], settings)[0].task, "2.1");
+  assert.equal((await r.launch("demo", ["2.1"], settings))[0].task, "2.1");
   assert.deepEqual(r.read("demo").baseline, ["1.1", "1.2"]);
 });
 
@@ -767,25 +796,25 @@ test("cleanup policy defaults to automatic and validates manual opt-out", () => 
   assert.throws(() => configFrom({ version: 1, cleanup: "force" }), /cleanup policy/);
 });
 
-test("automatic batch cleanup retains history and final sweep removes obsolete retries", (t) => {
+test("automatic batch cleanup retains history and final sweep removes obsolete retries", async (t) => {
   const { runner: r, bin, root } = fixture(t);
-  const old = r.launch("demo", ["1.1"], settings)[0];
+  const old = (await r.launch("demo", ["1.1"], settings))[0];
   new Runner(old.path).begin("demo", "1.1", old.id, "blocked-session");
   writeFileSync(join(old.path, "old.txt"), "unique work");
   git(old.path, "add", "."); git(old.path, "commit", "-m", "partial work");
   const oldHead = git(old.path, "rev-parse", "HEAD");
   new Runner(old.path).report("demo", "1.1", old.id, { attempt: old.id, task: old.task, session: "blocked-session", outcome: "blocked", summary: "blocked", verification: ["checked"] });
   exited(r, old, bin);
-  const a = r.launch("demo", ["1.1"], settings, "HEAD", true)[0];
+  const a = (await r.launch("demo", ["1.1"], settings, "HEAD", true))[0];
   complete(r, a); exited(r, a, bin);
   const first = r.integrate("demo", ["1.1"]);
   assert.equal(first.cleanup.results[0].status, "removed");
   assert.equal(existsSync(a.path), false);
   assert.equal(existsSync(old.path), true);
   assert.throws(() => r.cleanup("demo", [], { all: true }), /All planned tasks/);
-  const b = r.launch("demo", ["1.2"], settings)[0];
+  const b = (await r.launch("demo", ["1.2"], settings))[0];
   complete(r, b); exited(r, b, bin); r.integrate("demo", ["1.2"]);
-  const c = r.launch("demo", ["2.1"], settings)[0];
+  const c = (await r.launch("demo", ["2.1"], settings))[0];
   complete(r, c); exited(r, c, bin);
   const final = r.integrate("demo", ["2.1"]);
   assert.equal(final.cleanup.scope.all, true);
@@ -797,9 +826,9 @@ test("automatic batch cleanup retains history and final sweep removes obsolete r
   assert.ok(r.attach("demo", "1.1").session);
 });
 
-test("dirty and locked worktrees require approval bound to contents and retain commits", (t) => {
+test("dirty and locked worktrees require approval bound to contents and retain commits", async (t) => {
   const { runner: r, bin, root } = fixture(t, { cleanup: "manual" });
-  const a = r.launch("demo", ["1.1"], settings)[0];
+  const a = (await r.launch("demo", ["1.1"], settings))[0];
   complete(r, a); exited(r, a, bin); r.integrate("demo", ["1.1"]);
   writeFileSync(join(a.path, "untracked.txt"), "first");
   git(root, "worktree", "lock", "--reason", "review", a.path);
@@ -817,9 +846,9 @@ test("dirty and locked worktrees require approval bound to contents and retain c
   assert.ok(git(root, "rev-parse", a.branch));
 });
 
-test("cleanup handles moved HEAD, preserves its commit and refuses protected worktrees", (t) => {
+test("cleanup handles moved HEAD, preserves its commit and refuses protected worktrees", async (t) => {
   const { runner: r, bin, root } = fixture(t, { cleanup: "manual" });
-  const a = r.launch("demo", ["1.1"], settings)[0];
+  const a = (await r.launch("demo", ["1.1"], settings))[0];
   complete(r, a); exited(r, a, bin); r.integrate("demo", ["1.1"]);
   git(a.path, "checkout", "--detach");
   writeFileSync(join(a.path, "extra.txt"), "extra"); git(a.path, "add", "."); git(a.path, "commit", "-m", "extra");
@@ -832,9 +861,9 @@ test("cleanup handles moved HEAD, preserves its commit and refuses protected wor
   assert.equal(r.cleanup("demo", ["1.1"]).results[0].status, "skipped");
 });
 
-test("partial batch retains worktrees until continuation completes", (t) => {
+test("partial batch retains worktrees until continuation completes", async (t) => {
   const { runner: r, bin } = fixture(t);
-  const batch = r.launch("demo", ["1.1", "1.2"], settings);
+  const batch = (await r.launch("demo", ["1.1", "1.2"], settings));
   batch.forEach((a, i) => { complete(r, a, "shared.txt", `value ${i}\n`); exited(r, a, bin); });
   assert.throws(() => r.integrate("demo", ["1.1", "1.2"]), /CONFLICT|conflict/);
   assert.ok(batch.every(a => existsSync(a.path)));
@@ -845,12 +874,12 @@ test("partial batch retains worktrees until continuation completes", (t) => {
   assert.ok(batch.every(a => !existsSync(a.path)));
 });
 
-test("archived changes can sweep leftovers using recorded completion and retry missing worktrees", (t) => {
+test("archived changes can sweep leftovers using recorded completion and retry missing worktrees", async (t) => {
   const { runner: r, bin, root } = fixture(t, { cleanup: "manual" });
-  const batch = r.launch("demo", ["1.1", "1.2"], settings);
+  const batch = (await r.launch("demo", ["1.1", "1.2"], settings));
   batch.forEach(a => { complete(r, a); exited(r, a, bin); });
   r.integrate("demo", ["1.1", "1.2"]);
-  const a = r.launch("demo", ["2.1"], settings)[0];
+  const a = (await r.launch("demo", ["2.1"], settings))[0];
   complete(r, a); exited(r, a, bin); r.integrate("demo", ["2.1"]);
   mkdirSync(join(root, "openspec/changes/archive"));
   renameSync(join(root, "openspec/changes/demo"), join(root, "openspec/changes/archive/demo"));
@@ -860,9 +889,9 @@ test("archived changes can sweep leftovers using recorded completion and retry m
   assert.ok(r.cleanup("demo", [], { all: true }).results.every(x => x.status === "already-removed"));
 });
 
-test("cleanup failure cannot turn successful integration into failure", (t) => {
+test("cleanup failure cannot turn successful integration into failure", async (t) => {
   const { runner: r } = fixture(t);
-  const a = r.launch("demo", ["1.1"], settings)[0]; complete(r, a);
+  const a = (await r.launch("demo", ["1.1"], settings))[0]; complete(r, a);
   const cleanup = r.cleanup;
   r.cleanup = () => { throw new Error("injected cleanup error"); };
   const result = r.integrate("demo", ["1.1"]);
@@ -876,10 +905,12 @@ test("cleanup failure cannot turn successful integration into failure", (t) => {
 
 test("supervised exec records actual exit after report and prevents duplicate worker launch", async (t) => {
   const { runner: r, bin } = fixture(t);
-  const a = r.launch("demo", ["1.1"], settings)[0];
+  const a = (await r.launch("demo", ["1.1"], settings))[0];
   const module = new URL("../dist/runner.js", import.meta.url).href;
   executable(join(bin, "codex"), `
-    if(process.argv.includes('--help')) { console.log('--add-dir --model --cd'); }
+    if(process.argv.includes('--version')) { console.log('fixture-codex'); }
+    else if(process.argv.includes('--help')) { console.log('--add-dir --model --cd'); }
+    else if(process.argv[2]==='app-server'){require('readline').createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.id)console.log(JSON.stringify({id:m.id,error:{message:'Fixture catalog unavailable'}}))});}
     else (async()=>{
       let prompt='';for await(const chunk of process.stdin)prompt+=chunk;
       if(!prompt)throw new Error('Missing registered prompt');
@@ -903,7 +934,7 @@ test("supervised exec records actual exit after report and prevents duplicate wo
 
 test("worker command recovers a lost supervisor exit receipt", async (t) => {
   const { runner: r } = fixture(t);
-  const a = r.launch("demo", ["1.1"], settings)[0];
+  const a = (await r.launch("demo", ["1.1"], settings))[0];
   const s = r.read("demo"), saved = s.attempts[0];
   saved.worker = { token: "lost-parent", pid: 999999999, processStart: "old", log: join(r.repo.stateDir, "logs", `${a.id}.log`) };
   saved.session = "saved-session";
@@ -917,7 +948,7 @@ test("worker command recovers a lost supervisor exit receipt", async (t) => {
 });
 
 test("Windows recovery retains resources for surviving worker descendants", { skip: process.platform !== "win32" }, async t => {
-  const { runner: r } = fixture(t), a = r.launch("demo", ["1.1"], settings)[0];
+  const { runner: r } = fixture(t), a = (await r.launch("demo", ["1.1"], settings))[0];
   const source = `const c=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'});console.log(c.pid);process.stdin.once('data',()=>process.exit(0));`;
   const parent = spawn(process.execPath, ["-e", source], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
   const [bytes] = await once(parent.stdout, "data"), pid = Number(bytes.toString());
@@ -961,9 +992,9 @@ function liveTerminal(r, a, bin, dir, mode = "close", t) {
   return state;
 }
 
-test("owned terminal closes before worktree removal and its log survives", (t) => {
+test("owned terminal closes before worktree removal and its log survives", async (t) => {
   const { runner: r, bin, dir } = fixture(t);
-  const a = r.launch("demo", ["1.1"], settings)[0]; complete(r, a);
+  const a = (await r.launch("demo", ["1.1"], settings))[0]; complete(r, a);
   const paneState = liveTerminal(r, a, bin, dir, "close", t);
   const result = r.integrate("demo", ["1.1"]);
   assert.equal(result.cleanup.results[0].status, "removed", JSON.stringify(result));
@@ -972,10 +1003,10 @@ test("owned terminal closes before worktree removal and its log survives", (t) =
   assert.match(readFileSync(join(r.repo.stateDir, "logs", `${a.id}-terminal.json`), "utf8"), /saved terminal log/);
 });
 
-test("terminal closure failure and edits during closure preserve the worktree", (t) => {
+test("terminal closure failure and edits during closure preserve the worktree", async (t) => {
   for (const mode of ["fail", "edit"]) {
     const { runner: r, bin, dir } = fixture(t);
-    const a = r.launch("demo", ["1.1"], settings)[0]; complete(r, a);
+    const a = (await r.launch("demo", ["1.1"], settings))[0]; complete(r, a);
     liveTerminal(r, a, bin, dir, mode, t);
     const result = r.integrate("demo", ["1.1"]);
     assert.equal(result.cleanup.results[0].status, "failed");
@@ -984,9 +1015,9 @@ test("terminal closure failure and edits during closure preserve the worktree", 
   }
 });
 
-test("unacknowledged worker exit prevents integration, terminal closure and removal", (t) => {
+test("unacknowledged worker exit prevents integration, terminal closure and removal", async (t) => {
   const { runner: r, bin, dir } = fixture(t);
-  const a = r.launch("demo", ["1.1"], settings)[0]; complete(r, a);
+  const a = (await r.launch("demo", ["1.1"], settings))[0]; complete(r, a);
   const paneState = liveTerminal(r, a, bin, dir, "close", t);
   const s = r.read("demo"); delete s.attempts[0].worker.exitedAt; r.save(s);
   const [waiting] = r.status("demo").recovery;
@@ -1005,9 +1036,9 @@ test("unacknowledged worker exit prevents integration, terminal closure and remo
   assert.equal(existsSync(a.path), true);
 });
 
-test("CLI dry-run and JSON confirmation expose exact candidates without terminal prompts", (t) => {
+test("CLI dry-run and JSON confirmation expose exact candidates without terminal prompts", async (t) => {
   const { runner: r, root } = fixture(t, { cleanup: "manual" });
-  const a = r.launch("demo", ["1.1"], settings)[0]; complete(r, a); r.integrate("demo", ["1.1"]);
+  const a = (await r.launch("demo", ["1.1"], settings))[0]; complete(r, a); r.integrate("demo", ["1.1"]);
   const cli = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
   const before = readFileSync(r.path("demo"), "utf8");
   const result = JSON.parse(execFileSync(process.execPath, [cli, "cleanup", "demo", "--tasks", "1.1", "--dry-run", "--json"], { cwd: root, encoding: "utf8" }));
@@ -1031,7 +1062,7 @@ function orcaFixture(t, fail = false) {
   return { ...f, fake, calls: fake.calls };
 }
 
-test("Orca CLI preview is read-only and launch persists both adapters and focuses only its pane", t => {
+test("Orca CLI preview is read-only and launch persists both adapters and focuses only its pane", async t => {
   const { runner: r, root, calls } = orcaFixture(t);
   const cli = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
   const preview = JSON.parse(execFileSync(process.execPath,
@@ -1040,7 +1071,7 @@ test("Orca CLI preview is read-only and launch persists both adapters and focuse
   assert.equal(preview.terminal, "orca");
   assert.equal(existsSync(r.path("demo")), false);
   assert.equal(calls().some(args => args[1] === "create"), false);
-  const a = r.launch("demo", ["1.1"], settings)[0];
+  const a = (await r.launch("demo", ["1.1"], settings))[0];
   assert.equal(a.error, undefined);
   assert.equal(a.terminal.backend, "orca");
   assert.equal(a.terminal.pane, "term-1");
@@ -1056,9 +1087,9 @@ test("Orca CLI preview is read-only and launch persists both adapters and focuse
   assert.throws(() => r.recover("demo", "1.1"), /cannot safely replay/);
 });
 
-test("ambiguous Orca terminal creation retains worktree and cannot automatically replay", t => {
+test("ambiguous Orca terminal creation retains worktree and cannot automatically replay", async t => {
   const { runner: r, calls } = orcaFixture(t, true);
-  const a = r.launch("demo", ["1.1"], settings)[0];
+  const a = (await r.launch("demo", ["1.1"], settings))[0];
   assert.equal(a.terminal.phase, "creating");
   assert.equal(a.terminal.backend, "orca");
   assert.equal(existsSync(a.path), true);
@@ -1067,9 +1098,9 @@ test("ambiguous Orca terminal creation retains worktree and cannot automatically
   assert.equal(calls().filter(args => args[0] === "terminal" && args[1] === "create").length, 1);
 });
 
-test("Orca integration closes its exited terminal and removes the worktree while retaining its actual branch", t => {
+test("Orca integration closes its exited terminal and removes the worktree while retaining its actual branch", async t => {
   const { runner: r, fake } = orcaFixture(t);
-  const a = r.launch("demo", ["1.1"], settings)[0];
+  const a = (await r.launch("demo", ["1.1"], settings))[0];
   complete(r, a);
   const state = r.read("demo"), saved = state.attempts.find(item => item.id === a.id);
   saved.worker = { token: "test", exitedAt: "now", log: join(r.repo.stateDir, "worker.log") };
@@ -1079,4 +1110,14 @@ test("Orca integration closes its exited terminal and removes the worktree while
   assert.equal(fake.state().terminals.length, 0);
   assert.equal(git(r.repo.root, "rev-parse", a.branch), r.read("demo").attempts[0].report.commit);
   assert.equal(fake.calls().some(args => args[0] === "worktree" && args[1] === "rm"), false);
+});
+
+test("prior executable planning contracts require regeneration without rewriting artifacts", async t => {
+  const {root,runner:r}=fixture(t), config=join(root,"openspec/runner.yaml"), execution=join(root,"openspec/changes/demo/execution.yaml");
+  const current=readFileSync(config,"utf8");
+  for(const [path,bytes] of [[config,'version: 1\n'],[execution,'version: 1\ntasks:\n  "1.1": {}\n']]) {
+    writeFileSync(config,current);writeFileSync(path,bytes);git(root,"add",".");git(root,"commit","-m","Prior executable contract");
+    await assert.rejects(r.launch("demo",["1.1"],settings),/regenerate.*(version: 2|approval)/);
+    assert.equal(readFileSync(path,"utf8"),bytes);assert.equal(r.read("demo"),undefined);
+  }
 });

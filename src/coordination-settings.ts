@@ -9,6 +9,8 @@ import { withStoreSettingsMutation } from "./store-settings-mutation.js";
 import { loadSourcePlan, pinStorePlan, unredirectedStorePath } from "./planning-source.js";
 import { pinContext, resolveContext } from "./openspec-context.js";
 import { resolveFeatureApprovalSettings } from "./feature.js";
+import { historicalTaskSettingsForEdit } from "./satisfied-tasks.js";
+import type { StorePlanningSource } from "./planning-source.js";
 import { loadPlan, assertCommitted, tasksFrom, type Plan } from "./plan.js";
 import { assertRepositoryIdentity, git, gitRaw, shellCommand } from "./system.js";
 import { replaceBytes } from "./platform-files.js";
@@ -57,7 +59,7 @@ export function coordinationSettingsPatch(bytes: Buffer, input: SettingsPatch, r
     const allowed = p.length === 1 && p[0] === "verification" || p.length === 2 && p[0] === "taskMapping" ||
       p[0] === "components" && !!c && p.length === 3 && ["dependencies", "deliveryBranch"].includes(p[2]) ||
       setting && p.length === 4 && ["maxFixRounds", "setup", "verifyIntegration"].includes(role) ||
-      roleStart && (p.length === roleStart + 1 && ["harness", "model", "effort", "reasoningEffort"].includes(leaf!) || p.length === roleStart + 2 && leaf === "options" && options.includes(p[roleStart + 1]));
+      roleStart && (p.length === roleStart + 1 && ["harness", "model", "effort", "contextWindowTokens", "contextTier"].includes(leaf!) || p.length === roleStart + 2 && leaf === "options" && options.includes(p[roleStart + 1]));
     if (!allowed) throw new Error(`Unsupported coordination settings field: ${p.join(".")}`);
     if (seen.some(other => other.every((part, i) => p[i] === part) || p.every((part, i) => other[i] === part))) throw new Error("Duplicate or overlapping coordination settings edits");
     seen.push(p);
@@ -70,6 +72,15 @@ export function coordinationSettingsPatch(bytes: Buffer, input: SettingsPatch, r
       if (!edit.remove) {
         const v = edit.value;
         if (key.endsWith("TimeoutMs") && (!Number.isSafeInteger(v) || Number(v) < 1000 || Number(v) > (key === "startupTimeoutMs" ? 600000 : 86400000)) || key === "hookFormat" && !["copilot", "vscode"].includes(v as string) || ["executable", "profile"].includes(key) && (typeof v !== "string" || !v || /[\0\r\n]/.test(v)) || key === "allowedTools" && (!Array.isArray(v) || v.some(x => typeof x !== "string" || !x || /[\0\r\n]/.test(x)))) throw new Error("Invalid harness option");
+      }
+    }
+    if ((leaf === "model" || leaf === "harness") && !equal(document.getIn(p), edit.remove ? undefined : edit.value)) {
+      for (const dependent of ["effort", "contextWindowTokens", "contextTier"]) {
+        const dependentPath = [...p.slice(0, -1), dependent];
+        if (!input.changes.some(other => equal(other.path, dependentPath)) && document.hasIn(dependentPath)) {
+          document.deleteIn(dependentPath);
+          changes.push({ path: dependentPath, remove: true });
+        }
       }
     }
     if (edit.remove) { if (!document.hasIn(p)) continue; document.deleteIn(p); }
@@ -122,13 +133,13 @@ export function editCoordinationSettings(selection: SettingsSelection, patch: Se
   const sharedTaskFiles = contract.files.filter(file => file.path === relative(root, `${context.changeRoot}/tasks.md`).replaceAll("\\", "/") || context.artifactPaths.some(path => relative(root, path).replaceAll("\\", "/") === file.path && file.path.endsWith("/tasks.md")));
   const tasks = sharedTaskFiles.flatMap(file => tasksFrom(file.content));
   if (!sharedTaskFiles.length || new Set(tasks.map(t => t.id)).size !== tasks.length) throw new Error("Missing or ambiguous committed shared tasks");
-  const plans: Record<string, Plan> = {}, pins: unknown[] = [], mappedIdentities: Array<{ root: string; head: string; status: string; files: Array<[string, string]> }> = [];
+  const plans: Record<string, Plan> = {}, sources: Record<string, StorePlanningSource> = {}, pins: unknown[] = [], mappedIdentities: Array<{ root: string; head: string; status: string; files: Array<[string, string]> }> = [];
   if (snapshot.manifest.version === 1 && !selection.mapPath) throw new Error("Version 1 manifest requires explicit --map for committed component validation");
   const map = snapshot.manifest.version === 1 ? readMachineMap(selection.mapPath!) : undefined;
   for (const [id, definition] of Object.entries(snapshot.manifest.components)) {
     if (snapshot.manifest.version === 2) {
       const source = pinStorePlan({ ...snapshot.manifest.components[id].planning, storeRoot: root, change: definition.change, revision: head });
-      pins.push(source); plans[id] = loadSourcePlan(source);
+      pins.push(source); sources[id] = source; plans[id] = loadSourcePlan(source);
     } else {
       const code = map?.[definition.repository];
       if (!code) throw new Error(`Version 1 manifest requires explicit --map for ${definition.repository}`);
@@ -139,7 +150,10 @@ export function editCoordinationSettings(selection: SettingsSelection, patch: Se
   }
   const prepared = coordinationSettingsPatch(bytes, patch, snapshot.records, tasks);
   for (const [id, definition] of Object.entries(prepared.manifest.components)) {
-    const plan = plans[id]; resolveFeatureApprovalSettings({ plan, input: definition.settings });
+    const plan = plans[id], historical = historicalTaskSettingsForEdit({ snapshot, componentId: id, plan, source: sources[id], contract });
+    if (patch.changes.some(edit => edit.path[0] === "components" && edit.path[1] === id && edit.path[3] === "tasks" && historical[edit.path[4]]))
+      throw new Error("Completed historical task settings are inspect-only; reopen the task through a planning change");
+    resolveFeatureApprovalSettings({ plan, input: definition.settings, historical, satisfied: task => !!historical[task] });
     if (!equal(definition.settings.verifyIntegration, plan.config.verifyIntegration) || definition.settings.setup !== undefined && !equal(definition.settings.setup, plan.config.setup)) throw new Error(`Manifest checks/setup differ from committed component plan ${id}; first edit and commit runner.yaml, then align and commit manifest, then renew approval`);
   }
   replayStatus({ snapshot: { ...snapshot, manifest: prepared.manifest }, approvalId });
