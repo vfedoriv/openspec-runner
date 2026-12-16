@@ -273,3 +273,21 @@ test("explicit Store inside a second checkout cannot redirect the expected proje
   assert.throws(() => resolveContext({ cwd: root, change: "shared", store: "team",
     expectedProjectRoot: join(root, "registered"), execute: adapter(root, { store: "team" }) }), /outside/);
 });
+
+test("a declared dedicated root cannot silently fall back to the registered checkout", async t => {
+  const { fixture: bindingFixture } = await import("./helpers/store-binding.mjs");
+  const f = bindingFixture(t);
+  const execute = request => {
+    if (request.args[0] === "status") {
+      const status = JSON.parse(adapter(f.registered, { store: "team" })(request));
+      status.root.source = "declared";
+      return JSON.stringify(status);
+    }
+    if (request.args[0] === "doctor") return '{"references":[]}';
+    return f.execute(request);
+  };
+  const resolveSelected = () => resolveContext({ cwd: f.project, change: "shared", execute });
+  assert.throws(resolveSelected, error => error.code === "store_checkout_unbound");
+  f.bind();
+  assert.throws(resolveSelected, /selected checkout/);
+});

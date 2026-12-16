@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { git } from "../dist/system.js";
 import { fixture } from "./helpers/store-binding.mjs";
@@ -90,5 +90,54 @@ test("concurrent confirmation cannot invoke a second mutation under the same clo
   });
   assert.equal(blocked, true);
   assert.equal(result.applied, true);
+  assert.equal(f.mutations.length, 1);
+});
+
+test("conflicting origins cannot impersonate a registered Store with copied metadata", t => {
+  const f = scenario(t);
+  git(f.registered, "remote", "add", "origin", "https://example.invalid/contracts");
+  assert.equal(f.edit().before.target.location.path, f.path);
+  git(f.path, "remote", "set-url", "origin", "https://example.invalid/unrelated");
+  assert.throws(() => f.edit(), /repository identity/);
+  git(f.path, "remote", "set-url", "origin", "https://example.invalid/contracts");
+  assert.equal(f.edit().before.target.location.path, f.path);
+  git(f.registered, "config", "openspec-runner.repository", "contracts");
+  git(f.path, "config", "openspec-runner.repository", "other");
+  assert.throws(() => f.edit(), /repository identity/);
+});
+
+test("ambient Git redirection cannot substitute an idle planning clone", t => {
+  const f = scenario(t);
+  const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE };
+  try {
+    process.env.GIT_DIR = join(f.registered, ".git");
+    process.env.GIT_WORK_TREE = f.registered;
+    assert.throws(() => f.edit(), /Git redirection/);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test("replacement at the same path and HEAD invalidates an outstanding preview", t => {
+  const f = scenario(t);
+  const { token } = f.edit();
+  renameSync(f.path, join(f.root, "preserved"));
+  git(f.root, "clone", f.registered, f.path);
+  assert.throws(() => f.edit(token), /stale/);
+  assert.equal(f.mutations.length, 0);
+});
+
+test("a success payload without a binding is uncertain and never retried", t => {
+  const f = scenario(t);
+  const result = editStoreBinding(f.op, f.edit().token, request => {
+    const output = f.execute(request);
+    if (request.args[1] === "bind" && request.args.includes("--json")) rmSync(f.binding);
+    return output;
+  });
+  assert.equal(result.partialEffects, true);
+  assert.equal(result.applied, false);
   assert.equal(f.mutations.length, 1);
 });

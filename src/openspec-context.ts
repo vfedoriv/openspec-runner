@@ -1,3 +1,4 @@
+import { inspectBinding } from "./store-bindings.js";
 import { execFileSync } from "node:child_process";
 import { readOpenSpecJson } from "./openspec-instructions.js";
 import { createHash } from "node:crypto";
@@ -73,6 +74,12 @@ export function resolveContext(options: {
   if (options.expectedProjectRoot && (relative(options.expectedProjectRoot, root.path) ||
       relative(options.expectedProjectRoot, planningRoot)))
     throw new Error("OpenSpec reported a root outside the selected planning project");
+  if (root.binding !== undefined || root.source === "declared" && root.store_id !== undefined) {
+    const selected = inspectBinding(options.cwd, execute);
+    if (selected.code) throw Object.assign(new Error(selected.fix ?? selected.code), { code: selected.code });
+    if (selected.id !== root.store_id || selected.path !== root.path || selected.path !== planningRoot ||
+        selected.binding !== root.binding) throw new Error("OpenSpec status differs from the selected checkout");
+  }
   const inside = (path: string) => {
     const rel = relative(planningRoot, resolve(planningRoot, path));
     if (!rel || rel.startsWith(`..${sep}`) || rel === ".." || isAbsolute(rel)) throw new Error("OpenSpec artifact path must remain inside the planning root");

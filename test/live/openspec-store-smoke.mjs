@@ -110,6 +110,14 @@ if (evidence.version !== "2.4.0") {
   edit({ kind: "bind", project: second, path: external });
   assert.equal(context(first).path, nested);
   assert.equal(context(second).path, external);
+  assert.equal(resolveContext({ cwd: first, change: "verify-store" }).planningRoot, nested);
+  assert.equal(resolveContext({ cwd: second, change: "verify-store" }).planningRoot, external);
+  const reference = join(root, "reference");
+  git(root, "init", reference);
+  mkdirSync(join(reference, "openspec"));
+  writeFileSync(join(reference, "openspec/config.yaml"), "references: [runner-live]\n");
+  const members = JSON.parse(run("openspec", ["context", "--json"], reference)).members;
+  assert.equal(members.find(member => member.role === "referenced_store" && member.id === "runner-live")?.path, store);
   writeFileSync(join(nested, "draft"), "only copy");
   git(nested, "add", "draft");
   git(nested, "commit", "-m", "Unpushed planning");

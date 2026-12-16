@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import type { BindingOperation } from "./settings-types.js";
 import { assertIdleClone, withIdleClone } from "./store-ownership.js";
 import { pendingStoreSettingsOperations } from "./store-settings-guards.js";
@@ -40,6 +41,8 @@ function directory(path: string) {
 }
 
 function declaration(project: string) {
+  const redirects = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"];
+  if (redirects.some(name => process.env[name] !== undefined)) throw new Error("Clear Git redirection variables before inspecting a project binding");
   const location = directory(project);
   const files = ["config.yaml", "config.yml"].map(name => file(unredirectedStorePath(project, "openspec", name)));
   const configs = files.filter(value => value !== null);
@@ -53,10 +56,10 @@ function declaration(project: string) {
       Object.keys(pointer).some(key => !["id", "checkout", "remote"].includes(key)) ||
       pointer.remote !== undefined && typeof pointer.remote !== "string")) throw new Error("Invalid Store pointer");
   const id = storeId(scalar ? pointer : pointer.id);
-  const mode = scalar || pointer.checkout === undefined ? "shared" : pointer.checkout;
+  const mode: unknown = scalar || pointer.checkout === undefined ? "shared" : pointer.checkout;
   if (mode !== "shared" && mode !== "dedicated") throw new Error("Unsupported Store checkout mode");
   const binding = unredirectedStorePath(project, "openspec", ".local", "store-checkout.yaml");
-  return { location, config, configDigest: digest(files), id, mode, binding, bytes: file(binding) };
+  return { location, config, configDigest: digest(files), id, mode, binding, bytes: file(binding) } as const;
 }
 
 function checkout(path: string, id: string) {
@@ -67,15 +70,25 @@ function checkout(path: string, id: string) {
   const state = gitObservation(path);
   if (!state?.commit) throw new Error("Store checkout requires a Git commit");
   const repository = attempt(() => git(path, "config", "--get", "openspec-runner.repository"));
-  return { location, repository, common: state.common, admin: state.admin, branch: state.branch,
-    head: state.commit, identity: digest({ location, state, bytes, repository }) };
+  const origin = attempt(() => git(path, "remote", "get-url", "origin"));
+  // Keep credentials in remote URLs out of previews. A local clone can name
+  // the registered checkout itself as origin even when that has its own remote.
+  const originPath = origin?.startsWith("file://") ? fileURLToPath(origin) : origin;
+  const originIdentity = originPath && isAbsolute(originPath) ? digest(resolve(originPath)) : origin && digest(origin);
+  return { location, repository, originIdentity, common: state.common, admin: state.admin, branch: state.branch,
+    head: state.commit, identity: digest({ location, state, bytes, repository, originIdentity }) };
 }
 
 function verifyTarget(target: ReturnType<typeof checkout>, registered: ReturnType<typeof checkout>) {
   if (target.location.path === registered.location.path || target.admin.real === registered.admin.real)
     throw new Error("Cannot bind the registered checkout");
-  if (registered.repository && target.repository && registered.repository !== target.repository)
-    throw new Error("Store repository identity mismatch");
+  if (registered.repository && target.repository) {
+    if (registered.repository !== target.repository) throw new Error("Store repository identity mismatch");
+    return;
+  }
+  if (target.common.real === registered.common.real || target.originIdentity === digest(registered.location.path)) return;
+  if (!target.originIdentity || target.originIdentity !== registered.originIdentity)
+    throw new Error("Store repository identity mismatch; verify origin or configure matching openspec-runner.repository IDs");
 }
 
 export function inspectBinding(project: string, execute = executeOpenSpec): BindingObservation {
@@ -164,14 +177,34 @@ function observe(op: BindingOperation, execute: OpenSpecExecutor) {
     bindingDigest: digest(project.bytes), selected, registered, target, work: work(path) };
 }
 
-export function editStoreBinding(input: BindingOperation, confirm?: string, execute = executeOpenSpec) {
+export interface BindingPreview {
+  operation: BindingOperation;
+  token: string;
+  command: string[];
+  effects: string[];
+  before: ReturnType<typeof observe>;
+  applied: false;
+}
+
+export interface BindingResult extends Omit<BindingPreview, "applied"> {
+  applied: boolean;
+  attempted: true;
+  payload?: unknown;
+  after?: BindingObservation;
+  outcomeError?: string;
+  observationError?: string;
+  partialEffects: boolean;
+  nextSteps: string[];
+}
+
+export function editStoreBinding(input: BindingOperation, confirm?: string, execute = executeOpenSpec): BindingPreview | BindingResult {
   const operation = bindingOperation(input);
   if (!operation) throw new Error("Expected bind or unbind");
   const before = observe(operation, execute);
   const args = bindingArguments(operation), token = digest({ operation, before });
   const effects = ["Change only the project-local checkout binding. Keep the checkout and all commits.",
     "Preserve dirty or unpushed work separately. Remote evidence uses local tracking refs only."];
-  const preview = { operation, token, command: ["openspec", ...args], effects, before, applied: false };
+  const preview: BindingPreview = { operation, token, command: ["openspec", ...args], effects, before, applied: false };
   if (confirm === undefined) return preview;
   if (confirm !== token) throw new Error("Binding preview is stale");
   const cwd = operation.project;
