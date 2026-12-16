@@ -1,3 +1,8 @@
+import type { BindingOperation } from "./settings-types.js";
+import { assertIdleClone, withIdleClone } from "./store-ownership.js";
+import { pendingStoreSettingsOperations } from "./store-settings-guards.js";
+import { withStoreSettingsMutation } from "./store-settings-mutation.js";
+import { assertSupportedOpenSpecConfiguration, dedicatedContracts } from "./openspec-capabilities.js";
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
@@ -6,7 +11,7 @@ import type { OpenSpecExecutor } from "./openspec-context.js";
 import { readOpenSpecJson } from "./openspec-instructions.js";
 import { storeId, unredirectedStorePath } from "./planning-source.js";
 import { file, gitObservation, invoke } from "./store-observation.js";
-import { attempt, git } from "./system.js";
+import { attempt, git, gitRaw, repository } from "./system.js";
 
 export interface BindingObservation {
   mode: "shared" | "dedicated" | "none";
@@ -36,7 +41,8 @@ function directory(path: string) {
 
 function declaration(project: string) {
   const location = directory(project);
-  const configs = ["config.yaml", "config.yml"].map(name => file(unredirectedStorePath(project, "openspec", name))).filter(value => value !== null);
+  const files = ["config.yaml", "config.yml"].map(name => file(unredirectedStorePath(project, "openspec", name)));
+  const configs = files.filter(value => value !== null);
   if (configs.length > 1) throw new Error("Ambiguous Store configuration");
   const config = configs.length ? yaml(configs[0]) : {};
   if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("Expected a project configuration mapping");
@@ -50,7 +56,7 @@ function declaration(project: string) {
   const mode = scalar || pointer.checkout === undefined ? "shared" : pointer.checkout;
   if (mode !== "shared" && mode !== "dedicated") throw new Error("Unsupported Store checkout mode");
   const binding = unredirectedStorePath(project, "openspec", ".local", "store-checkout.yaml");
-  return { location, config, configDigest: digest(configs), id, mode, binding, bytes: file(binding) };
+  return { location, config, configDigest: digest(files), id, mode, binding, bytes: file(binding) };
 }
 
 function checkout(path: string, id: string) {
@@ -95,8 +101,8 @@ export function inspectBinding(project: string, execute = executeOpenSpec): Bind
     }
     return { ...base, path: root.path, identity: digest({ declared, registered, selected, root }) };
   } catch (error: any) {
-    if (!error.message.startsWith("OpenSpec structured error:") && !error.code?.startsWith("store_")) throw error;
-    return { ...base, code: error.code, fix: error.message };
+    if (!error.upstream) throw error;
+    return { ...base, code: error.code, fix: error.fix ?? error.message };
   }
 }
 
@@ -105,4 +111,92 @@ function registration(project: string, id: string, execute: OpenSpecExecutor) {
   const matches = Array.isArray(list.stores) && list.stores.filter((entry: any) => entry?.id === id);
   if (!matches || matches.length !== 1) throw new Error("Expected one Store registration");
   return checkout(matches[0].root, id);
+}
+
+export function bindingOperation(input: unknown): BindingOperation | undefined {
+  if (!input || typeof input !== "object" || !("kind" in input) || input.kind !== "bind" && input.kind !== "unbind") return;
+  const keys = input.kind === "bind" ? ["kind", "project", "path"] : ["kind", "project"];
+  if (Object.getPrototypeOf(input) !== Object.prototype || Object.keys(input).some(key => !keys.includes(key)))
+    throw new Error("Unknown binding operation field");
+  const op = input as BindingOperation;
+  for (const path of op.kind === "bind" ? [op.project, op.path] : [op.project]) {
+    if (typeof path !== "string" || !isAbsolute(path) || resolve(path) !== path || /[\x00-\x1f]/.test(path))
+      throw new Error("Binding paths must be absolute and canonical");
+  }
+  return op;
+}
+
+export function bindingArguments(op: BindingOperation) {
+  return ["store", op.kind, ...(op.kind === "bind" ? [op.path] : []), "--json"];
+}
+
+function work(path: string) {
+  const dirty = gitRaw(path, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all").split("\0").filter(Boolean);
+  const untracked = dirty.filter(entry => entry.startsWith("?? ")).map(entry => file(unredirectedStorePath(path, entry.slice(3))));
+  const upstream = attempt(() => git(path, "rev-parse", "--verify", "@{upstream}"));
+  const ahead = upstream ? Number(git(path, "rev-list", "--count", upstream + "..HEAD")) : "unknown";
+  return { dirty, upstream, ahead, fingerprint: digest([untracked, gitRaw(path, "diff", "--binary", "HEAD"), gitRaw(path, "diff", "--cached", "--binary")]) };
+}
+
+function observe(op: BindingOperation, execute: OpenSpecExecutor) {
+  const project = declaration(op.project);
+  if (project?.mode !== "dedicated") throw new Error("Project must explicitly request a dedicated Store checkout");
+  assertSupportedOpenSpecConfiguration({ ...project.config, store: project.id });
+  const implementation = repository(op.project);
+  const projectGit = gitObservation(implementation.root);
+  if (!projectGit) throw new Error("Expected a Git planning project");
+  assertIdleClone(implementation);
+  if (pendingStoreSettingsOperations(op.project).length) throw new Error("Active planning project operation; finish or retire it first");
+  const version = execute({ command: "openspec", cwd: op.project, args: ["--version"] }).trim();
+  const installed = { version, identity: digest([dedicatedContracts(op.project, execute, version), process.env.PATH]) };
+  const selected = inspectBinding(op.project, execute);
+  if (selected.id !== project.id || selected.mode !== project.mode) throw new Error("Project declaration changed during inspection");
+  if (op.kind === "bind" && (project.bytes !== null || selected.code !== "store_checkout_unbound"))
+    throw new Error(selected.code && selected.code !== "store_checkout_unbound" ? selected.code : "Already bound; unbind before reassignment");
+  const path = op.kind === "bind" ? op.path : selected.path;
+  if (!path) throw new Error(selected.code ?? "No checkout to unbind");
+  const registered = registration(op.project, project.id, execute);
+  const target = checkout(path, project.id);
+  if (pendingStoreSettingsOperations(path).length) throw new Error("Active checkout operation; finish or retire it first");
+  verifyTarget(target, registered);
+  if (target.common.real === implementation.common) throw new Error("Cannot bind the planning project to itself");
+  return { installed, implementation, projectGit: digest(projectGit), project: project.location, configDigest: project.configDigest,
+    bindingDigest: digest(project.bytes), selected, registered, target, work: work(path) };
+}
+
+export function editStoreBinding(input: BindingOperation, confirm?: string, execute = executeOpenSpec) {
+  const operation = bindingOperation(input);
+  if (!operation) throw new Error("Expected bind or unbind");
+  const before = observe(operation, execute);
+  const args = bindingArguments(operation), token = digest({ operation, before });
+  const effects = ["Change only the project-local checkout binding. Keep the checkout and all commits.",
+    "Preserve dirty or unpushed work separately. Remote evidence uses local tracking refs only."];
+  const preview = { operation, token, command: ["openspec", ...args], effects, before, applied: false };
+  if (confirm === undefined) return preview;
+  if (confirm !== token) throw new Error("Binding preview is stale");
+  const cwd = operation.project;
+  return withStoreSettingsMutation(cwd, () => withIdleClone(before.implementation, () => {
+    if (digest({ operation, before: observe(operation, execute) }) !== token) throw new Error("Binding preview is stale");
+    let payload, outcomeError, after, observationError;
+    const path = before.target.location.path;
+    try {
+      payload = readOpenSpecJson(cwd, args, execute);
+      if (payload.project !== cwd || payload.path !== path || !Array.isArray(payload.status) ||
+          payload.status.some((item: any) => !["warning", "info"].includes(item?.severity) || typeof item.code !== "string" || typeof item.message !== "string") ||
+          (operation.kind === "bind" ? payload.store !== before.selected.id || payload.binding !== before.selected.binding || payload.changed !== true : payload.removed !== true))
+        throw new Error("Unexpected binding mutation response");
+    } catch (error) { outcomeError = String(error); }
+    try {
+      after = inspectBinding(cwd, execute);
+      const project = declaration(cwd);
+      if (project?.configDigest !== before.configDigest || digest(project.location) !== digest(before.project) ||
+          (operation.kind === "bind" ? after.path !== path : after.code !== "store_checkout_unbound" || project.bytes !== null) ||
+          registration(cwd, project.id, execute).identity !== before.registered.identity ||
+          checkout(path, project.id).identity !== before.target.identity || digest(work(path)) !== digest(before.work))
+        throw new Error("Binding, registration or retained checkout could not be verified");
+    } catch (error) { observationError = String(error); }
+    const partialEffects = !!(outcomeError || observationError);
+    return { ...preview, attempted: true, applied: !partialEffects, payload, after, outcomeError, observationError, partialEffects,
+      nextSteps: partialEffects ? ["Inspect project binding and retained Git checkout. No rollback or retry was performed."] : [] };
+  }));
 }

@@ -1,3 +1,4 @@
+import { bindingArguments, bindingOperation, editStoreBinding } from "./store-bindings.js";
 import { verifiedOpenSpecVersion, supportsOpenSpecCommand, assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
 import { file, gitObservation, invoke } from "./store-observation.js";
 import { createHash } from "node:crypto";
@@ -9,7 +10,7 @@ import { resolveCommand } from "./platform-command.js";
 import { samePath } from "./platform-paths.js";
 import { locked } from "./system.js";
 import { storeId } from "./planning-source.js";
-import type { StoreConnectionOperation } from "./settings-types.js";
+import type { RegistryOperation } from "./settings-types.js";
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 function json(args: string[], cwd: string) {
@@ -25,6 +26,8 @@ function plain(args: string[], cwd: string) {
   return result.stdout.trim();
 }
 export function storeConnectionArguments(input: unknown): string[] {
+  const binding = bindingOperation(input);
+  if (binding) return bindingArguments(binding);
   const op = validateOperation(input);
   switch (op.kind) {
     case "register": return ["store", "register", op.path, ...(op.id ? ["--id", op.id] : []), ...(op.createMetadata ? ["--yes"] : []), "--json"];
@@ -33,7 +36,7 @@ export function storeConnectionArguments(input: unknown): string[] {
     case "default-store": return op.id === null ? ["config", "unset", "defaultStore"] : ["config", "set", "defaultStore", op.id, "--string"];
   }
 }
-function validateOperation(input: unknown): StoreConnectionOperation {
+function validateOperation(input: unknown): RegistryOperation {
   if (!input || typeof input !== "object" || Array.isArray(input) || Object.getPrototypeOf(input) !== Object.prototype) throw new Error("Invalid connection operation");
   const op = input as any;
   const keys: Record<string, string[]> = { register: ["kind", "path", "id", "createMetadata"], setup: ["kind", "id", "path", "remote", "initGit"], unregister: ["kind", "id"], "default-store": ["kind", "id"] };
@@ -83,7 +86,7 @@ function localReferences(stores: StoreConnections["stores"]) {
   }
   return { localReferences: references, referenceObservations: observations };
 }
-function capabilities(cwd: string, op?: StoreConnectionOperation) {
+function capabilities(cwd: string, op?: RegistryOperation) {
   const version = plain(["--version"], cwd);
   if (op && !verifiedOpenSpecVersion(version)) throw new Error("Store mutations require verified OpenSpec 2.1.1, 2.3.0 or 2.4.0; inspect installed version/help");
   const commands = [["store", "list"], ["store", "doctor"], ["config", "list"], ["config", "path"], ...(op ? op.kind === "default-store" ? [["config", op.id === null ? "unset" : "set"]] : [["store", op.kind]] : [])];
@@ -113,12 +116,12 @@ export function readStoreConnections(cwd = process.cwd()): StoreConnections {
   const registryPath = join(dataHome, "openspec", "stores", "registry.yaml");
   return { version, stores: list.stores, doctor, config, configPath, registryPath, status: [...(list.status ?? []), ...(doctor?.status ?? [])], ...localReferences(list.stores) };
 }
-function observe(cwd: string, op: StoreConnectionOperation) {
+function observe(cwd: string, op: RegistryOperation) {
   const installed = capabilities(cwd, op), state = readStoreConnections(cwd);
   const paths = [...new Set([...state.stores.map(store => store.root), ...("path" in op ? [op.path] : [])])];
   return { installed, state, registry: file(state.registryPath), config: file(state.configPath), paths: paths.map(path => ({ path, observation: pathObservation(path) })) };
 }
-function eligible(op: StoreConnectionOperation, state: StoreConnections) {
+function eligible(op: RegistryOperation, state: StoreConnections) {
   const found = state.stores.find(store => store.id === op.id);
   if (op.kind === "setup" && (found || existsSync(op.path))) throw new Error("Setup requires a new ID and absent destination");
   if (op.kind === "register") {
@@ -135,7 +138,7 @@ function eligible(op: StoreConnectionOperation, state: StoreConnections) {
   }
   if ((op.kind === "unregister" || op.kind === "default-store" && op.id !== null) && !found) throw new Error("Selected Store registration is absent");
 }
-function successfulOutcome(op: StoreConnectionOperation, payload: unknown, before: StoreConnections, after: StoreConnections | undefined): string | undefined {
+function successfulOutcome(op: RegistryOperation, payload: unknown, before: StoreConnections, after: StoreConnections | undefined): string | undefined {
   if (!after) return "Post-operation state could not be verified";
   if (op.kind === "default-store") return op.id === null ? Object.hasOwn(after.config, "defaultStore") ? "Default Store was not cleared" : undefined : after.config.defaultStore === op.id ? undefined : "Default Store does not match requested ID";
   const object = (value: unknown): value is Record<string, any> => !!value && typeof value === "object" && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
@@ -160,6 +163,8 @@ function successfulOutcome(op: StoreConnectionOperation, payload: unknown, befor
   return undefined;
 }
 export function editStoreConnections(input: unknown, confirm?: string, cwd = process.cwd()) {
+  const binding = bindingOperation(input);
+  if (binding) return editStoreBinding(binding, confirm);
   assertSupportedOpenSpecDeclarations(cwd);
   const operation = validateOperation(input), before = observe(cwd, operation);
   eligible(operation, before.state);

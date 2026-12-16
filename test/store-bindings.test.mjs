@@ -11,6 +11,7 @@ test("the selected checkout is checked independently of registration", t => {
   const unbound = inspectBinding(f.project, f.execute);
   assert.equal(unbound.code, "store_checkout_unbound");
   assert.equal(unbound.path, undefined);
+  assert.equal(unbound.fix, "Bind");
   f.bind();
   const bound = inspectBinding(f.project, f.execute);
   assert.equal(bound.path, f.path);

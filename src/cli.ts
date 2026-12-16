@@ -47,6 +47,8 @@ lifecycle list|history CHANGE --json
 lifecycle decide|claim|report|recover CHANGE --operation ID --file INPUT (--dry-run | --confirm TOKEN) --json
 plan diff CHANGE [--refresh] [--json]   Explain planning drift. Refresh may use OpenSpec caches and credentials.
 presets inspect CHANGE [--store PATH --component ID] [--preset-map FILE] --json
+store-connections [--file INPUT (--dry-run | --confirm TOKEN)] --json
+  Register, setup, unregister, default-store, or bind/unbind an explicit planning project
 store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH --dry-run | --confirm TOKEN] --json
 doctor [--agent ID] [--json]   Check project configuration and local execution tools
 planning-rules --agent ID      Show versioned model/effort/context planning guidance (codex, claude, copilot)

@@ -39,6 +39,18 @@ export function supportsOpenSpecCommand(help: string, command: string[]): boolea
 export function verifiedOpenSpecVersion(version: string): boolean {
   return verifiedOpenSpecReleases.some(release => version === release || version.startsWith(`${release} `) || version.startsWith(`${release}\n`));
 }
+export function dedicatedContracts(cwd: string, execute: OpenSpecExecutor, version: string) {
+  const call = (...args: string[]) => execute({ command: "openspec", cwd, args }).trim();
+  if (version !== "2.4.0") throw new Error("Dedicated checkouts require verified OpenSpec 2.4.0");
+  const help = ["bind", "unbind"].map(kind => {
+    const text = call("store", kind, "--help");
+    const usage = kind === "bind" ? /^Usage: openspec store bind \[options\] <path>\s*$/m : /^Usage: openspec store unbind \[options\]\s*$/m;
+    if (!usage.test(text) || !supportsOpenSpecFlags(text, ["--json"])) throw new Error("Missing store " + kind + " capability");
+    return text;
+  });
+  return { version, help };
+}
+
 /** Observations are deliberately operation-local; discovery invokes help only. */
 export function probeOpenSpec(cwd: string, requested: Capability[], execute: OpenSpecExecutor = request => run(request.command, request.args, request.cwd)): OpenSpecCapabilities {
   const version = execute({ command: "openspec", args: ["--version"], cwd }).trim();
@@ -46,6 +58,11 @@ export function probeOpenSpec(cwd: string, requested: Capability[], execute: Ope
   for (const capability of new Set(requested)) {
     try {
       if (!verifiedOpenSpecVersion(version)) throw new Error(`Unverified OpenSpec ${version}; verified releases: ${verifiedOpenSpecReleases.join(", ")}`);
+      if (capability === "dedicated") {
+        dedicatedContracts(cwd, execute, version);
+        features.dedicated = { available: true };
+        continue;
+      }
       if (capability !== "stores") throw new Error(`${capability} is unsupported for new runner operations; remove the declaration or use upstream OpenSpec and renew approval`);
       for (const { command } of storeCommandContracts) {
         const help = execute({ command: "openspec", args: [...command, "--help"], cwd });

@@ -16,7 +16,7 @@ export function assertOpenSpecResponse(raw: unknown): asserts raw is Record<stri
   if (diagnostics.length) {
     const problem = diagnostics[0];
     const error = new Error(`OpenSpec structured error: ${[problem.message, problem.fix].filter(Boolean).join("\n")}`);
-    Object.assign(error, { code: problem.code ?? "openspec_error" });
+    Object.assign(error, { code: problem.code ?? "openspec_error", fix: problem.fix, upstream: true });
     throw error;
   }
   for (const key of ["error", "lifecycleError"]) if (raw[key] !== undefined) {
@@ -25,7 +25,7 @@ export function assertOpenSpecResponse(raw: unknown): asserts raw is Record<stri
         (problem.issues !== undefined && (!Array.isArray(problem.issues) || problem.issues.some((issue: unknown) => typeof issue !== "string"))) ||
         (problem.fix !== undefined && typeof problem.fix !== "string")) invalid(key);
     const error = new Error([problem.message, ...(problem.issues ?? []), problem.fix].filter(Boolean).join("\n"));
-    Object.assign(error, { code: typeof problem.code === "string" ? problem.code : "openspec_error" });
+    Object.assign(error, { code: typeof problem.code === "string" ? problem.code : "openspec_error", fix: problem.fix, upstream: true });
     throw error;
   }
 }

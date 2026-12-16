@@ -32,7 +32,11 @@ export type SettingsDocument<S = SettingsSelection> = {
   connection?: { store: string; map: string };
   capabilities?: { version?: string; schemas: string[]; reasons: string[]; referenceHealth?: string[] };
 };
-export type StoreConnectionOperation =
+export type BindingOperation =
+  | { kind: "bind"; project: string; path: string }
+  | { kind: "unbind"; project: string };
+export type StoreConnectionOperation = RegistryOperation | BindingOperation;
+export type RegistryOperation =
   | { kind: "register"; path: string; id?: string; createMetadata: boolean }
   | { kind: "setup"; id: string; path: string; remote?: string; initGit: boolean }
   | { kind: "unregister"; id: string }
