@@ -54,7 +54,7 @@ export function pendingStoreSettingsOperations(storeRoot: string, except?: strin
     walk(path); walk(resolve(path, "features")); walk(resolve(path, "components"));
   };
   scanRuntime(root);
-  const areas = ["acceptance", "review", "archive", "merge", "completion", "archive-approval", "archive-delivery"];
+  const areas = ["lifecycle", "acceptance", "review", "archive", "merge", "completion", "archive-approval", "archive-delivery"];
   for (const area of areas) walk(resolve(root, area));
   const coordinated = resolve(root, "coordination", "features");
   if (existsSync(coordinated)) {

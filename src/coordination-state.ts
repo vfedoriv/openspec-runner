@@ -1,3 +1,4 @@
+import { replayFacts, validateFact, type Fact } from "./lifecycle-actions.js";
 import { assertPinnedInstructionDeclarations } from "./openspec-presets.js";
 import { decodeInstructionSnapshot, type InstructionSnapshot } from "./openspec-snapshot.js";
 import { commitMetadata } from "./system.js";
@@ -137,6 +138,7 @@ export interface ArchiveScope { componentIds: string[]; includeStore: boolean; s
 export type CommitTuple = Record<string, string>;
 interface EventIdentity extends RecordIdentity { kind: "event"; sequence: number }
 export type CoordinationEvent = EventIdentity & (
+  Fact |
   { type: "revoked"; componentId: string; assignmentId: string; reason: string } |
   { type: "accepted"; componentId: string; assignmentId: string; submissionId: string; commit: string; verification?: VerificationEvidence[] } |
   { type: "rejected"; componentId: string; assignmentId: string; submissionId: string; reason: string } |
@@ -468,7 +470,10 @@ export function decodeRecord(options: { value: unknown }): CoordinationRecord {
     integer(r.sequence, "event sequence", 1);
     const common = [...identityKeys, "type", "sequence"];
     const component = () => id(r.componentId, "event component");
-    if (["revoked", "rejected", "accepted"].includes(r.type)) {
+    if (r.type === "lifecycle-started" || r.type === "lifecycle-transition") {
+      keys(r, [...common, r.type === "lifecycle-started" ? "start" : "event"], "lifecycle event");
+      validateFact(r as EventIdentity & Fact);
+    } else if (["revoked", "rejected", "accepted"].includes(r.type)) {
       keys(r, [...common, "componentId", "assignmentId", ...(r.type === "revoked" ? [] : ["submissionId"]), ...(r.type === "accepted" ? ["commit", "verification"] : ["reason"])], "event");
       component(); id(r.assignmentId, "event assignment");
       if (r.type !== "revoked") id(r.submissionId, "event submission");
@@ -560,6 +565,7 @@ export function replayStatus(options: { snapshot: CoordinationSnapshot; approval
     if (identities.has(key)) fail("duplicate record identity"); identities.add(key);
     if (operations.has(record.operationId)) fail("duplicate operation identity"); operations.add(record.operationId);
   }
+  replayFacts(events.filter(event => event.type === "lifecycle-started" || event.type === "lifecycle-transition"));
   const sequences = new Set<number>(), revoked = new Set<string>();
   for (const event of events) {
     if (sequences.has(event.sequence)) fail("duplicate event sequence"); sequences.add(event.sequence);

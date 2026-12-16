@@ -62,3 +62,90 @@ export function transition(queue: Queue, event: ActionEvent): Queue {
     ? { key: entry.key, action: entry.action, state: to, ...(to === "claimed" ? { claimant: actor } : {}) }
     : entry) };
 }
+
+export type Start = {
+  scope: string; operationId: string; hook: string;
+  entries: { mode: Action["mode"]; digest: string }[];
+};
+export type Fact = { type: "lifecycle-started"; start: Start } | { type: "lifecycle-transition"; event: ActionEvent };
+
+export function portableStart(queue: Queue): Start {
+  const first = queue.actions[0];
+  if (!first) throw new Error("Cannot reserve an empty lifecycle queue");
+  return { scope: first.key.scope, operationId: queue.operationId, hook: first.key.hook,
+    entries: queue.actions.map(({ action, key }) => ({ mode: action.mode, digest: key.digest })) };
+}
+
+export function closed(value: unknown, fields: string[]) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(k => !fields.includes(k))) {
+    throw new Error("Unexpected lifecycle field");
+  }
+}
+
+export function validateEvent(event: ActionEvent) {
+  closed(event, ["key", "from", "to", "actor", "revision", "evidence", "reason"]);
+  closed(event.key, ["scope", "operationId", "hook", "index", "digest"]);
+  reference(event.key.operationId);
+  reference(event.key.hook);
+  reference(event.actor);
+  if (event.reason !== undefined) reference(event.reason);
+  if (event.evidence !== undefined) reference(event.evidence);
+  const states = ["offered", "ready", "claimed", "done", "declined", "failed", "uncertain", "skipped"];
+  if (!states.includes(event.from) || !states.includes(event.to) || !Number.isSafeInteger(event.revision) ||
+      event.revision < 0 || !Number.isSafeInteger(event.key.index) || event.key.index < 0 ||
+      typeof event.key.digest !== "string" || !/^[a-f0-9]{64}$/.test(event.key.digest)) throw new Error("Invalid lifecycle event");
+}
+
+export function portableQueue(start: Start): Queue {
+  closed(start, ["scope", "operationId", "hook", "entries"]);
+  reference(start.operationId);
+  reference(start.hook);
+  const { scope, operationId, hook, entries } = start;
+  if (!Array.isArray(entries) || !entries.length) throw new Error("Invalid lifecycle start");
+  return { operationId, revision: 0, actions: entries.map((entry, index) => {
+    closed(entry, ["mode", "digest"]);
+    const { mode, digest } = entry;
+    if (!["auto", "suggest"].includes(mode) || typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) {
+      throw new Error("Invalid lifecycle entry");
+    }
+    return { key: { scope, operationId, hook, index, digest }, state: mode === "auto" ? "ready" : "offered",
+      action: { id: digest, mode, title: "Private coordinator action", instructions: "" } };
+  }) };
+}
+
+export function publication(featureId: string, fact: Fact) {
+  const start = fact.type === "lifecycle-started";
+  const key = start ? fact.start : fact.event.key;
+  const revision = start ? 0 : fact.event.revision + 1;
+  const digest = hashParts(featureId, key.scope, key.operationId, revision);
+  return { id: "lc-" + digest, operationId: "publish-" + digest };
+}
+
+export function validateFact(record: Fact & { featureId: string; id: string; operationId: string }) {
+  if (record.type === "lifecycle-started") portableQueue(record.start);
+  else validateEvent(record.event);
+  const key = record.type === "lifecycle-started" ? record.start : record.event.key;
+  const ids = publication(record.featureId, record);
+  if (typeof key.scope !== "string" || !/^[a-f0-9]{64}$/.test(key.scope) ||
+      ids.id !== record.id || ids.operationId !== record.operationId || record.operationId === key.operationId) {
+    throw new Error("Invalid lifecycle publication identity");
+  }
+}
+
+export function replayFacts(facts: Fact[]) {
+  const workflows = new Map<string, { queue: Queue; events: ActionEvent[] }>();
+  for (const fact of facts) {
+    const key = fact.type === "lifecycle-started" ? fact.start : fact.event.key;
+    const id = hashParts(key.scope, key.operationId);
+    const prior = workflows.get(id);
+    if (fact.type === "lifecycle-started") {
+      if (prior) throw new Error("Duplicate lifecycle start");
+      workflows.set(id, { queue: portableQueue(fact.start), events: [] });
+    } else {
+      if (!prior) throw new Error("Missing lifecycle start");
+      prior.queue = transition(prior.queue, fact.event);
+      prior.events.push(fact.event);
+    }
+  }
+  return workflows;
+}
