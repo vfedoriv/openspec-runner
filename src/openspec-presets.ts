@@ -1,3 +1,4 @@
+import { resolveRunnerHooks } from "./runner-hook-source.js";
 import { tasksFrom } from "./task-source.js";
 import { parse } from "yaml";
 import { existsSync, lstatSync, readFileSync, readdirSync, openSync, fstatSync, closeSync, readSync, constants } from "node:fs";
@@ -151,7 +152,8 @@ export function resolveInstructionSnapshot(cwd: string, change: string, execute?
     if (kind === "apply" && raw.taskTrackingConfigured === false) throw Object.assign(new Error("Task tracking disabled; use tasks.md"), { code: "unsupported-task-source" });
     return result;
   };
-  return createInstructionSnapshot({ version: 1, schema: selected.schema, ...(preset ? { preset } : {}), context, rules, apply: operation("apply"), archive: operation("archive") });
+  const runnerHooks = resolveRunnerHooks(cwd, project.config, settings, preset?.name, execute);
+  return createInstructionSnapshot({ version: 1, ...(runnerHooks ? { runnerHooks } : {}), schema: selected.schema, ...(preset ? { preset } : {}), context, rules, apply: operation("apply"), archive: operation("archive") });
 }
 function parsePresetBytes(bytes: Buffer): Record<string, any> {
   const doc = parseDocument(new TextDecoder("utf-8", { fatal: true }).decode(bytes), { uniqueKeys: true });

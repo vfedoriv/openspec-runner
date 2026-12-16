@@ -15,7 +15,7 @@ function describe(queue: Queue, head?: string) {
   const options = state === "offered" ? ["accept", "decline"] : state === "ready" ? ["claim"]
     : [...(state === "claimed" ? ["done", "failed"] : []), "confirm-done", "skip", "retry"];
   const token = stableDigest({ value: [key, revision, state, head ?? null] });
-  return { operationId, revision, pending: { key, revision, state, title: action.title, mode: action.mode, options, token } };
+  return { operationId, revision, pending: { key, revision, state, title: action.title, description: action.description, mode: action.mode, options, token } };
 }
 
 function request(verb: string, path: string, queue: Queue): ActionEvent {

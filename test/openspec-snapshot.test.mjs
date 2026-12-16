@@ -99,3 +99,23 @@ test("captured lifecycle actions remain readable but cannot enter worker prompts
  assert.equal(codec.decodeInstructionSnapshot(snapshot).apply.before.length,1);
  assert.doesNotMatch(codec.scopedInstructionPrompt(snapshot,snapshot.digest),/Do a check/);
 });
+
+test("only configured runner hooks are resolved and pinned", t => {
+  const f = fixture(t), hook = "custom.runner.review.completed";
+  const calls = [];
+  function resolve(title) {
+    f.write("collection/presets/backend.yaml", "schema: spec-driven\ncontext: preset context\noperations:\n  apply:\n    guidance: [preset]\nlifecycle:\n  actions:\n    summary: {title: Summary, instructions: Review}\n  triggers:\n    - {on: " + hook + ", action: summary, mode: suggest}\n");
+    return api.resolveInstructionSnapshot(f.root, "demo", request => {
+      if (request.args[0] !== "lifecycle") return f.execute(request);
+      calls.push(request.args);
+      return JSON.stringify({ root: { path: f.root }, hook, actions: [], presets: [
+        { name: "backend", actions: [{ id: "summary", mode: "suggest", instructions: "Review", title }] },
+      ] });
+    });
+  }
+  const approved = resolve("Summary");
+  assert.deepEqual(calls, [["lifecycle","actions","--at",hook,"--json"]]);
+  assert.equal(approved.runnerHooks[hook][0].id, "summary");
+  assert.notEqual(resolve("Edited").digest, approved.digest);
+  assert.throws(() => codec.createInstructionSnapshot({ ...approved, runnerHooks: { unknown: [] } }));
+});
