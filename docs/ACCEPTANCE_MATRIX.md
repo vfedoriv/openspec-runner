@@ -224,3 +224,7 @@ explicit-schema and absent-preset fixtures; pinned Git passed with an explicit
 preset map and a temporary local SSH source. See
 [scope and evidence](verification/2026-12-13-openspec-presets.md). Windows/macOS and
 native 2.1.1/2.3.0 preset scenarios were not verified in this run.
+
+## OpenSpec health and settings (2026-12-16)
+
+Linux diagnostic and update preview passed on OpenSpec 2.1.1, 2.3.0 and 2.4.0. Dedicated checkout parity and a local lifecycle save passed on 2.4.0. See the [verification scope](verification/2026-12-16-openspec-dashboard.md).
