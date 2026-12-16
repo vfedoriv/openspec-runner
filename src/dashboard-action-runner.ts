@@ -15,7 +15,7 @@ export async function runDashboardPlanning(root: string, scope: PlanningScope, h
   }
   const command = planningCommand(scope, harness, request);
   const entry = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
-  const result = await dashboardChild(process.execPath, [entry, ...command.argv], scope.pinned ? root : command.cwd, signal, command.mutation, command.stdin, true);
+  const result = await dashboardChild(process.execPath, [entry, ...command.argv], scope.pinned ? root : command.cwd, signal, command.mutation, command.stdin, true, dashboardChildTimeoutMs, request.resource === "health");
   return JSON.parse(result.stdout);
 }
 import { actionsFor, focusReason, previewCommand, projectTarget, type DashboardAction, type PreviewInput } from "./dashboard-actions.js";
@@ -63,7 +63,7 @@ export async function copyDashboardSettings(json: string, root: string, signal: 
 export const dashboardChildTimeoutMs = 30_000;
 
 /** Async child boundary: no shell, independent streams, bounded bytes and complete cleanup. */
-export function dashboardChild(command: string, argv: string[], cwd: string, signal: AbortSignal, mutation = false, stdin?: Buffer, rawStdout = false, timeoutMs = dashboardChildTimeoutMs): Promise<{ stdout: string; stderr: string }> {
+export function dashboardChild(command: string, argv: string[], cwd: string, signal: AbortSignal, mutation = false, stdin?: Buffer, rawStdout = false, timeoutMs = dashboardChildTimeoutMs, allowDiagnosticFailure = false): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) { reject(new Error("Invalid action timeout")); return; }
     if (signal.aborted) { reject(new Error("Action cancelled")); return; }
@@ -131,7 +131,7 @@ export function dashboardChild(command: string, argv: string[], cwd: string, sig
       }
       const out = rawStdout ? text : sanitize(text), err = sanitize(Buffer.concat(stderr).toString("utf8"));
       if (failure) reject(failure);
-      else if (code !== 0) reject(new Error(`Action failed (${code}): ${err || sanitize(out)}`));
+      else if (code !== 0 && !(allowDiagnosticFailure && code === 1)) reject(new Error(`Action failed (${code}): ${err || sanitize(out)}`));
       else resolve({ stdout: out, stderr: err + (bytes > 1024 * 1024 ? "\nOutput truncated" : "") });
     });
   });

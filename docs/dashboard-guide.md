@@ -1002,3 +1002,9 @@ pointers are unsupported for new runner operations until consumers are implement
 Remove unsupported declarations in a reviewed change or use upstream OpenSpec.
 Resolve conflicting config.yaml/config.yml files first. Passive dashboard views
 and recovery records remain available; doctor reports problems without running actions.
+
+### OpenSpec health
+
+In Store settings press **o** for OpenSpec health. **Tab** cycles projects and known changes, including imported scopes. **r** explicitly inspects the selected scope. **u** includes an informational update preview. Either may warm upstream caches or need credentials. **↑↓** scroll and **Esc** closes and cancels. Newer collector observations mark the cached report stale.
+
+Use **h** to read lifecycle history for a local change or a refreshed imported assignment. This never claims actions. The summary omits action text. Review evidence before deciding through the CLI. For binding repairs use **m** in Store settings, cycle to bind or unbind, enter absolute paths, press **p** to preview, and confirm only that preview with Enter.

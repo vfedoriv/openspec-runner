@@ -549,7 +549,7 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
     const action = actionsFor(snapshot, featureId).find(a => a.id.endsWith(":managed-plan-settings"));
     if (action?.available) { setTab(dashboardViews.indexOf("Features")); setSelections(previous => ({ ...previous, Features: featureId })); setPane("details"); setPendingRoleReview({ action, settings }); }
   }} />;
-  if (settingsOpen && snapshot) return <DashboardSettingsPanel snapshot={snapshot} framed onPlanning={selection => { setPlanningSelection(selection); setSettingsOpen(false); setTab(dashboardViews.indexOf("Planning")); }} onNavigate={changeView} onQuit={quit} onRefresh={() => collector.refresh()} onConnectionChange={onConnectionChange} onClose={() => { setSettingsOpen(false); setTab(0); }} onSaved={() => collector.refresh()} onRoles={featureId => {
+  if (settingsOpen && snapshot) return <DashboardSettingsPanel key={JSON.stringify([snapshot.repository.root, snapshot.storeContext, snapshot.executionSelection, snapshot.settings?.targets.map(t => t.id)])} snapshot={snapshot} framed onPlanning={selection => { setPlanningSelection(selection); setSettingsOpen(false); setTab(dashboardViews.indexOf("Planning")); }} onNavigate={changeView} onQuit={quit} onRefresh={() => collector.refresh()} onConnectionChange={onConnectionChange} onClose={() => { setSettingsOpen(false); setTab(0); }} onSaved={() => collector.refresh()} onRoles={featureId => {
     const action = actionsFor(snapshot, featureId).find(action => action.id.endsWith(":managed-plan-settings"));
     if (action) { setSettingsOpen(false); openAction(action, undefined, undefined, featureId); }
   }} signal={lifetime} runAction={runAction} readCatalog={readCatalog} />;

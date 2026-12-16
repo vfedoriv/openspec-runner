@@ -1,3 +1,4 @@
+import { OpenSpecView } from "./dashboard-openspec.js";
 import stringWidth from "string-width";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { DashboardConnectionsPanel } from "./dashboard-connections.js";
@@ -178,6 +179,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
   const selectedStoreRoot = snapshot.storeContext?.store ?? targets[0]?.selection.storeRoot;
   const [screen, setScreen] = useState<"scope" | "fields" | "edit" | "collection" | "cell" | "preview" | "evidence" | "artifact" | "check">("scope");
   const [checkResult, setCheckResult] = useState<string[]>();
+  const [health, setHealth] = useState(false);
   const [machine, setMachine] = useState(false);
   const [scopeIndex, setScopeIndex] = useState(0), [targetId, setTargetId] = useState<string>();
   const target = targets.find(item => item.id === targetId);
@@ -258,8 +260,10 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
     return edit ? edit.remove ? undefined : edit.value : target?.kind === "planning-rules" ? document?.explicit : valueAt(document?.explicit, field.path) ?? valueAt(document?.effective, field.path);
   };
   useInput((input, key) => {
+    if (health || machine) return;
+    if (screen === "scope" && input === "o" && !busy) { setHealth(true); setPreview(undefined); return; }
     if (screen === "scope" && input === "p" && onPlanning) { const selected = targets[scopeIndex]?.selection; onPlanning(selected ? { kind: "store", storeRoot: selected.storeRoot, ...(selected.componentId ? { componentId: selected.componentId } : {}) } : undefined); return; }
-    if (machine) return;
+
     if (saving) return;
     if (busy) {
       if (key.escape) { generation.current++; readController.current?.abort(); setBusy(false); setPreview(undefined); setScreen("scope"); }
@@ -316,7 +320,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
         if (feature) onRoles(feature.id); else setError("Open the matching managed feature to edit roles and approve separately");
         return;
       }
-      if (key.escape) { setScreen("scope"); setPreview(undefined); return; }
+      if (key.escape) { setScreen("scope"); setPreview(undefined); if (target?.kind === "openspec") setDrafts(previous => ({ ...previous, [target.id]: {} })); return; }
       if (key.upArrow || key.downArrow) setFieldIndex(index => Math.max(0, Math.min(fields.length - 1, index + (key.upArrow ? -1 : 1))));
       if (!editable) return;
       if (input === "n" && (target?.kind === "openspec" || target?.kind === "coordination")) { setText(""); setScreen("artifact"); return; }
@@ -392,7 +396,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
     setModelIndex(undefined);
   });
   const help = {
-    scope: "↑↓ scopes · Enter open · m THIS MACHINE · i pinned evidence · Esc close",
+    scope: "o OpenSpec health · ↑↓ scopes · Enter open · m THIS MACHINE · i pinned evidence · Esc close",
     fields: "↑↓ field · Enter edit · d restore default · p preview · a separate approval/roles · n artifact/shared mapping · u Use connection (map) · Esc scopes",
     edit: multiline ? "Type/paste · arrows move · Enter newline · Ctrl+S stage · Esc cancel" : "Type value · ↑↓ choose · Enter stage · Esc cancel",
     artifact: "Enter artifact ID · Enter add · Esc cancel",
@@ -453,6 +457,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
     const start = Math.min(offset, Math.max(0, wrapped.length - capacity)); lines = wrapped.slice(start, start + capacity);
   }
   const refs = target?.references?.map(reference => `${reference.featureId}/${reference.componentId ?? "shared"}`).join(", ");
+  if (health) return <OpenSpecView snapshot={snapshot} signal={signal} target={targets[scopeIndex]} onClose={() => setHealth(false)} />;
   if (machine) return <DashboardConnectionsPanel framed={framed} root={snapshot.repository.root} signal={signal} onClose={() => setMachine(false)} onSaved={onSaved} />;
   if (framed) {
     const frame = dashboardFrame({ columns, rows,
@@ -461,7 +466,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
       filters: `${target?.path ?? selectedStoreRoot ?? "No Store selected · --store PATH"}${refs ? ` · ${refs}` : ""}`,
       error: error || (snapshot.settings?.stale ? "Stale settings inventory; refresh before saving" : document?.errors.join("; ") || target?.reason || ""),
       lines, footer: [
-        screen === "scope" ? "↑↓ Enter · p Planning & Models · m machine" : screen === "fields" ? "↑↓ fields · Enter edit · Esc back" : screen === "preview" ? preview && editable && settingsPreviewConfirmable(preview.result) ? "↑↓ scroll · Enter save · Esc cancel" : "↑↓ scroll · Esc cancel" : screen === "edit" || screen === "cell" ? multiline ? "Arrows move · Ctrl+S stage · Esc back" : "Type · ↑↓ choose · Enter · Esc back" : screen === "collection" ? "↑↓ ←→ · Enter edit · s stage · Esc" : "↑↓ scroll · Esc back",
+        screen === "scope" ? "o OpenSpec health · ↑↓ Enter · p Planning & Models · m machine" : screen === "fields" ? "↑↓ fields · Enter edit · Esc back" : screen === "preview" ? preview && editable && settingsPreviewConfirmable(preview.result) ? "↑↓ scroll · Enter save · Esc cancel" : "↑↓ scroll · Esc cancel" : screen === "edit" || screen === "cell" ? multiline ? "Arrows move · Ctrl+S stage · Esc back" : "Type · ↑↓ choose · Enter · Esc back" : screen === "collection" ? "↑↓ ←→ · Enter edit · s stage · Esc" : "↑↓ scroll · Esc back",
         screen === "scope" ? "←→ views · r refresh · q exit · m THIS MACHINE · i pinned evidence" : footer,
       ],
     });

@@ -3,7 +3,8 @@ import type { PlanningProjectSelection, SettingsPatch } from "./settings-types.j
 import type { DashboardSnapshot } from "./dashboard-types.js";
 export type PlanningScope = { selection: PlanningProjectSelection; label: string; pinned?: { feature: string; component: string; assignment: string; change: string } };
 export type PlanningRequest = {
-  resource: "policy" | "guidance" | "supplement" | "catalog" | "recommendations" | "execution" | "coordination" | "assignments";
+  head?: string; updatePreview?: boolean;
+  resource: "health" | "history" | "policy" | "guidance" | "supplement" | "catalog" | "recommendations" | "execution" | "coordination" | "assignments";
   operation?: "read" | "preview" | "apply"; patch?: SettingsPatch; token?: string;
   create?: string; pointer?: string | null; change?: string; featureId?: string;
 };
@@ -28,6 +29,16 @@ export function planningCommand(scope: PlanningScope, harness: PolicyHarness, re
   const pinned = scope.pinned ? ["--feature", scope.pinned.feature, "--assignment", scope.pinned.assignment, "--change", scope.pinned.change] : [];
   let argv: string[];
   switch (request.resource) {
+    case "health":
+      if (operation !== "read") throw Error("Health is read-only");
+      argv = ["doctor", "--openspec", ...scopeArgs, ...pinned, ...(!scope.pinned && request.change ? ["--change", request.change] : []),
+        ...(request.updatePreview ? ["--update-preview"] : [])];
+      break;
+    case "history":
+      if (operation !== "read" || !request.change || selection.kind === "store" && (!scope.pinned || !request.head || scope.pinned.change !== request.change))
+        throw Error("Choose a change and verified lifecycle scope");
+      argv = ["lifecycle", "history", request.change, ...scopeArgs, ...pinned.slice(0, -2), ...(scope.pinned ? ["--expected-head", request.head!] : [])];
+      break;
     case "assignments": throw new Error("Assignments use the read-only module transport");
     case "policy": argv = ["model-policy", ...scopeArgs, ...pinned]; break;
     case "guidance": argv = ["planning-rules", "--agent", harness, ...scopeArgs, ...pinned]; break;

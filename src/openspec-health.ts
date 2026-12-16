@@ -15,7 +15,7 @@ import { run, shellCommand } from "./system.js";
 
 export type HealthStatus = "ok" | "warning" | "error" | "unknown";
 export type HealthRow = { id: string; status: HealthStatus; summary: string; fix?: string };
-export type OpenSpecHealth = { selection: string; generation: number; rows: HealthRow[]; asks?: boolean };
+export type OpenSpecHealth = { selection: string; generation: number; rows: HealthRow[]; head?: string; asks?: boolean };
 type Options = {
   execute?: OpenSpecExecutor;
   repositories?: Record<string, string>;
@@ -118,6 +118,7 @@ export function inspectOpenSpecHealth(cwd: string, change?: string, updatePrevie
       const coordinator = new CoordinationStore({ root: store, featureId: feature! });
       const { head, manifest } = coordinator.readSnapshot();
       if (change !== (component ? manifest.components[component].change : manifest.sharedChange)) throw Error();
+      result.head = head;
       args = ["--store", store, "--feature", feature!, "--expected-head", head, ...(component ? ["--component", component, "--assignment", assignment!] : [])];
       return sharedOwner(coordinator, head, component, assignment);
     })();
