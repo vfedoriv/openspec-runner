@@ -9,6 +9,14 @@ unknown or incomplete observation is BLOCKED and cannot satisfy acceptance.
 Reviewed deterministic driver focus passes28/28, including exact-identity cleanup,
 late-fork forced-deadline regression and unrelated sentinel survival.
 
+## Dedicated Store checkouts — 2026-12-16
+
+Linux x86_64, Git/manual, disposable repositories. OpenSpec 2.4.0 passed the
+two-project bind and unbind scenario, including an unpushed commit, a linked
+worktree and a reference to the registered checkout. The same scenario is
+unsupported on 2.1.1 and 2.3.0. All three passed the eight common Store checks.
+Native Windows verification remains open. See the [verification record](verification/2026-12-16-dedicated-store-checkouts.md).
+
 ## Lifecycle workflows — 2026-12-16
 
 Linux x86_64, Git/manual, fake providers. PASS for creation handoff, two local

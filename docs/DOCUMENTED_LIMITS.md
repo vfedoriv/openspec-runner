@@ -25,6 +25,19 @@ Passive reads cannot establish external freshness. A mismatched historical
 fingerprint or corrupt inventory leaves a visible evidence gap. Store comparisons
 use committed inputs and exclude uncommitted edits in the Store checkout.
 
+## Dedicated Store checkouts — 2026-12-16
+
+[Binding changes](store-only-workflow.md#dedicated-planning-checkouts) require
+OpenSpec 2.4.0 with both JSON commands, an explicit Git planning project and
+canonical absolute paths. The project must already request a dedicated Store.
+Matching metadata alone cannot prove that two clones belong to the same repository.
+Check the configured repository IDs, shared Git directory or origin. Direct clones
+of the registered checkout are supported. The runner uses local tracking refs for
+ahead counts. It does not contact remotes or transfer a running assignment.
+Other tools can change the binding outside the runner lock. Inspect partial
+effects before retrying. [Linux verification](verification/2026-12-16-dedicated-store-checkouts.md)
+does not establish Windows behavior.
+
 ## Nested planning preservation — 2026-12-12
 
 Worktree cleanup inspects the filesystem independently of Git status and current
@@ -33,6 +46,8 @@ or unbound Store checkouts still contain user work. Nested `.git` directories or
 files, nonempty `openspec/.local` directories, redirected entries, special files,
 and unreadable entries block automatic and forced removal. The registered
 worktree's own root `.git` file is expected. Empty `.local` directories are allowed.
+The sole exception for nonempty `.local` is a regular `.gitignore` containing
+only the OpenSpec 2.4 generated asterisk and newline after unbind.
 The same check protects temporary committed Store validation trees after external
 OpenSpec inspection. A blocked temporary tree remains at the diagnostic path.
 
@@ -45,7 +60,7 @@ just to pass the check. The pre-removal scan reduces preview drift; it cannot
 provide an atomic filesystem snapshot against concurrent writers, so stop writers
 before manual recovery or removal.
 
-The disposable eight-scenario Store smoke driver records the CLI version on each
+The disposable Store smoke driver (eight common scenarios and one 2.4-only check) records the CLI version on each
 result and records Node, host platform and isolated configuration, data, cache,
 registry override and home paths. Run it separately with each installed CLI on
 each target platform; passing simulated tests alone does not establish upstream
