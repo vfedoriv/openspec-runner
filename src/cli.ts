@@ -399,7 +399,10 @@ export async function main(args = process.argv.slice(2)) {
           break;
         }
         case "integrate": result = feature.integrate(name, v.attempt, v.continue ? "continue" : v.abort ? "abort" : undefined); break;
-        case "archive": result = v["dry-run"] ? feature.archivePreview(name) : feature.archive(name); break;
+        case "archive":
+          result = v["dry-run"] ? feature.archivePreview(name) : feature.archive(name);
+          if ((result as any)?.lifecycle?.key?.hook === "change.archive.before") process.exitCode = 1;
+          break;
         case "worker": case "begin": case "report": case "recover":
           if (!v.attempt) throw new Error("Feature job protocol requires --attempt");
           if (action === "worker") result = await feature.worker(name, v.attempt);

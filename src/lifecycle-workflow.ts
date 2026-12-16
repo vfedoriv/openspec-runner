@@ -1,10 +1,15 @@
 import { existsSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { atomic, json, locked } from "./system.js";
-import { buildQueue, hashParts, pending, reference, type ActionKey } from "./lifecycle-actions.js";
-import { directory, histories, localOwner, safe, startQueue, type LifecycleOwner } from "./lifecycle-journal.js";
+import { atomic, git, json, locked, shellCommand } from "./system.js";
+import { buildQueue, hashParts, pending, reference, replayFacts, type Fact, type ActionKey } from "./lifecycle-actions.js";
+import { directory, histories, localOwner, readQueue, safe, sharedOwner, startQueue, type LifecycleOwner } from "./lifecycle-journal.js";
 import { decodeInstructions, readOpenSpecJson, type OperationInstructions } from "./openspec-instructions.js";
 import { samePath } from "./platform-paths.js";
+import type { Runner } from "./runner.js";
+import { readFeature, implementationGate, featureActive } from "./feature-state.js";
+import { assertCommitted, readiness } from "./plan.js";
+import type { InstructionSnapshot } from "./openspec-snapshot.js";
+import type { ApprovalRecord, CoordinationEvent, CoordinationSnapshot, CoordinationStore } from "./coordination-state.js";
 
 type Checkpoint = "before" | "completed";
 type WorkflowKind = "create" | "apply" | "archive";
@@ -59,13 +64,17 @@ export function checkpoint(owner: LifecycleOwner, operationId: string, at: Check
   const current = pending(startQueue(owner, buildQueue(owner.scope, operationId, hook, actions)));
   if (!current) return { status: "clear" };
   const change = owner.kind === "local" ? owner.change : owner.store.readManifest().sharedChange;
-  return { status: "pending", operationId, key: current.key, next: `openspec-runner lifecycle history ${change} --json` };
+  const args = ["openspec-runner", "lifecycle", "history", change!, "--json"];
+  if (owner.kind === "shared") args.push("--store", owner.store.root, "--feature", owner.store.featureId,
+    "--expected-head", owner.store.readSnapshot().head);
+  return { status: "pending", operationId, key: current.key, next: shellCommand(args) };
 }
 
 export function creation(owner: LifecycleOwner, cwd: string, operationId: string, start: boolean,
   selection: Selection, outcome?: string, confirm?: string) {
   if (owner.kind !== "local" || !owner.change || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(owner.change)) throw new Error("Expected local kebab-case change");
   const change = owner.change;
+  if (readFeature(owner.stateDir, change)?.approval) throw new Error("Creation requires a planned change, before approval");
   const prior = existsSync(path(owner, operationId)) ? load(owner, operationId) : undefined;
   if (start === !!prior || prior && prior.kind !== "create") throw new Error("Use advance for an existing creation or start with a fresh ID");
   if (selection.preset && selection.schema || !start && (selection.preset || selection.schema)) throw new Error("Choose one creation selector at start");
@@ -74,6 +83,10 @@ export function creation(owner: LifecycleOwner, cwd: string, operationId: string
   if (schema) reference(schema);
   if (outcome && (prior?.phase !== "issued" || !["created", "failed"].includes(outcome))) throw new Error("Unexpected creation outcome");
   const verify = (raw: Record<string, any>) => {
+    if (raw.changeRoot !== undefined && (typeof raw.changeRoot !== "string" ||
+        !samePath(resolve(cwd, raw.changeRoot), resolve(cwd, "openspec/changes", change)))) throw new Error("Wrong creation directory");
+    if (raw.planningHome !== undefined && (typeof raw.planningHome?.root !== "string" ||
+        !samePath(raw.planningHome.root, cwd))) throw new Error("Wrong creation planning root");
     if (raw.root !== undefined && (typeof raw.root?.path !== "string" || !samePath(raw.root.path, cwd))) throw new Error("Wrong creation project");
   };
   let workflow = prior;
@@ -81,6 +94,8 @@ export function creation(owner: LifecycleOwner, cwd: string, operationId: string
     if (existsSync(resolve(cwd, "openspec/changes", change))) throw new Error("Existing change requires inspection");
     const raw = readOpenSpecJson(cwd, ["instructions", "create", ...(preset ? ["--preset", preset] : schema ? ["--schema", schema] : []), "--json"]);
     verify(raw);
+    if (raw.preset !== undefined && preset && raw.preset !== preset ||
+        raw.schemaName !== undefined && schema && raw.schemaName !== schema) throw new Error("Creation selection differs from request");
     const input = decodeInstructions(raw);
     if (prior && hashParts(input) !== hashParts(prior.input)) throw new Error("Creation instructions changed");
     workflow = { kind: "create", operationId, input, phase: "before", selection: { preset: preset ?? raw.preset, schema: schema ?? raw.schemaName } };
@@ -93,7 +108,7 @@ export function creation(owner: LifecycleOwner, cwd: string, operationId: string
   }
   const frozen = workflow;
   const revision = () => histories(owner).find(h => h.queue.operationId === operationId)?.queue.revision;
-  const token = () => hashParts(owner.scope, cwd, frozen, outcome, revision());
+  const token = () => hashParts(owner.scope, cwd, frozen, outcome, revision(), git(cwd, "rev-parse", "HEAD"));
   const next = `openspec-runner lifecycle advance ${change} --operation ${operationId} --dry-run --json`;
   if (!confirm) return { token: token(), operationId, phase: frozen.phase, before: frozen.input.before.map(a => a.title), completed: frozen.input.completed.map(a => a.title) };
   return locked(folder(owner), () => {
@@ -122,12 +137,6 @@ export function creation(owner: LifecycleOwner, cwd: string, operationId: string
     return frozen.phase === "issued" ? { status: "create", change, selection: frozen.selection, next } : gate;
   });
 }
-
-import type { Runner } from "./runner.js";
-import { readFeature } from "./feature-state.js";
-import { assertCommitted, readiness } from "./plan.js";
-import { readQueue } from "./lifecycle-journal.js";
-import type { InstructionSnapshot } from "./openspec-snapshot.js";
 
 export function hasActions(input?: OperationInstructions): input is OperationInstructions {
   return !!input && !!(input.before.length || input.completed.length);
@@ -190,16 +199,30 @@ export function localApply(owner: LifecycleOwner, runner: Runner, change: string
   if (feature && feature.approval?.instructions?.digest !== snapshot?.digest || state && state.instructions?.digest !== snapshot?.digest)
     throw new Error("Effective instructions changed; renew approval");
   const raw = readiness(root, change, snapshot).instructions;
+  if (!start && (active(owner)?.operationId !== operationId || active(owner)?.digest !== hashParts(plan.fingerprint, snapshot?.digest)))
+    throw new Error("Stale Apply operation");
   const done = plan.tasks.every(t => state ? runner.satisfied(state, t.id) : t.completed);
   if (!done && raw.state === "all_done") throw new Error("Apply completion lacks integrated tasks");
-  if (!snapshot || !hasActions(snapshot.apply)) return { status: "clear", token: hashParts(owner.scope, operationId, plan.fingerprint) };
+  if (!snapshot || !hasActions(snapshot.apply)) {
+    const token = hashParts(owner.scope, operationId, plan.fingerprint, done, start);
+    if (confirm && confirm !== token) throw new Error("Stale Apply confirmation");
+    return { status: "clear", token };
+  }
+  if (!done) implementationGate(owner.stateDir, plan);
+  if (start && (state?.attempts.some(a => ["preparing", "manual", "launching", "running"].includes(a.phase)) ||
+      feature?.jobs.some(featureActive))) throw new Error("Cannot replace Apply with an active worker");
+  if (state && done && (git(state.integration.path, "rev-parse", "HEAD") !== state.head ||
+      !runner.plan(change, undefined, state.integration.path).tasks.every(t => t.completed)))
+    throw new Error("Apply completion requires verified integration checkboxes");
+  const identity = runner.actionIdentity(change);
   const digest = hashParts(plan.fingerprint, snapshot.digest);
-  const token = () => hashParts(owner.scope, digest, operationId, start, done, state?.head, active(owner),
+  const token = () => hashParts(owner.scope, digest, operationId, start, done, identity, active(owner),
     histories(owner).map(h => [h.queue.operationId, h.queue.revision]));
   if (!confirm) return { token: token(), operationId, state: done ? "all_done" : "ready",
     before: done ? [] : snapshot.apply.before.map(a => a.title), completed: snapshot.apply.completed.map(a => a.title) };
-  locked(folder(owner), () => {
-    if (confirm !== token()) throw new Error("Stale Apply confirmation");
+  return runner.lock(() => {
+    if (identity !== runner.actionIdentity(change) || runner.resolveInstructions(change)?.digest !== snapshot.digest ||
+        localOwner(root, change).scope !== owner.scope || confirm !== token()) throw new Error("Stale Apply confirmation");
     const previous = active(owner);
     if (start) {
       if (previous && histories(owner).some(h => h.queue.operationId === previous.operationId && pending(h.queue)))
@@ -208,21 +231,18 @@ export function localApply(owner: LifecycleOwner, runner: Runner, change: string
       reserve(owner, { operationId, kind: "apply", input: snapshot.apply, phase: "before" });
       atomic(activePath(owner), { operationId, digest, allDone: done });
     } else if (previous?.operationId !== operationId || previous.digest !== digest) throw new Error("Stale Apply operation");
+    const authority = { ...owner, underRunnerLock: true };
+    if (!active(owner)!.allDone && snapshot.apply.before.length) {
+      const gate = checkpoint(authority, operationId, "before");
+      if (gate.status === "pending") return gate;
+    }
+    return applyGate(authority, change, digest, done ? "all_done" : "ready");
   });
-  if (!active(owner)!.allDone && snapshot.apply.before.length) {
-    const gate = checkpoint(owner, operationId, "before");
-    if (gate.status === "pending") return gate;
-  }
-  return applyGate(owner, change, digest, done ? "all_done" : "ready");
 }
 
 export function isApply(owner: LifecycleOwner, id: string) {
   return active(owner)?.operationId === id;
 }
-
-import type { ApprovalRecord, CoordinationEvent, CoordinationSnapshot, CoordinationStore } from "./coordination-state.js";
-import { replayFacts, type Fact } from "./lifecycle-actions.js";
-import { sharedOwner } from "./lifecycle-journal.js";
 
 function scopeId(approval: ApprovalRecord, component?: string) {
   return "apply-" + hashParts(approval.id, component, (component ? approval.components[component] : approval).instructions?.digest);
@@ -266,5 +286,19 @@ export function coordinatedApply(store: CoordinationStore, expectedHead: string,
     if (input.before.length && pending(readQueue(owner, id))) throw new Error("Pending Apply before checkpoint");
     save(owner, { kind: "apply", operationId: id, input, phase: "completed" });
   }
+  return checkpoint(owner, id, "completed");
+}
+
+export function assertArchiveDestination(cwd: string, change: string) {
+  const today = new Date().toISOString().slice(0, 10);
+  const archive = safe(cwd, "openspec", "changes", "archive");
+  if (existsSync(resolve(archive, today + "-" + change)) || existsSync(resolve(archive, change)))
+    throw new Error("Archive destination collision; inspect the existing archive before proceeding");
+}
+
+export function archiveGate(owner: LifecycleOwner, targetId: string, operationId: string, at: Checkpoint, input: OperationInstructions): Gate {
+  const id = "archive-" + hashParts(operationId, targetId);
+  if (at === "before") return beginWorkflow(owner, "archive", id, input);
+  if (load(owner, id).kind !== "archive") throw new Error("Missing archive reservation");
   return checkpoint(owner, id, "completed");
 }

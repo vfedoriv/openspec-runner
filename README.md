@@ -975,7 +975,7 @@ openspec-runner presets inspect demo --preset-map /path/to/preset-map.json --jso
 
 A folder inspection returns `schema`, `preset`, `taskPath`, `instructionDigest`
 and `provenance` with a logical collection ID and content digest. A legacy project
-without preset declarations retains its existing identities and has no instruction
+without preset or lifecycle declarations retains its existing identities and has no instruction
 snapshot. Inspection and approval may populate OpenSpec caches or require its
 credentials; dashboard collection, history and worker replay stay offline.
 
@@ -990,7 +990,10 @@ machine, not a replacement of published snapshot data.
 An external folder edit invalidates the confirmation token even if the Git plan
 fingerprint stays unchanged. Reconcile, review and renew approval; accepted task
 IDs and historical settings remain intact. Numbered checkboxes in `tasks.md` are
-required. Lifecycle actions remain blocked pending the lifecycle workflow rollout.
+required. For changes with lifecycle actions, follow the
+[coordinator workflow](docs/team-workflow-reference.md#lifecycle-decisions-and-recovery)
+before creation, task launch or archive. Launch batches share a confirmed Apply
+operation. Only the owning session handles action instructions.
 
 ### Managed feature approval settings
 

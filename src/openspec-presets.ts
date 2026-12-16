@@ -149,7 +149,6 @@ export function resolveInstructionSnapshot(cwd: string, change: string, execute?
     const guidance = [settings.operations, project.config.operations].flatMap(ops => ops?.[kind]?.guidance ?? []);
     if (JSON.stringify(result.guidance) !== JSON.stringify(guidance) || (raw.context ?? "") !== context.join("\n\n")) throw new Error("Upstream instructions differ from verified source; recheck the preset map and collection");
     if (kind === "apply" && raw.taskTrackingConfigured === false) throw Object.assign(new Error("Task tracking disabled; use tasks.md"), { code: "unsupported-task-source" });
-    if (kind === "archive" && (result.before.length || result.completed.length)) throw new Error("Lifecycle actions are unsupported for execution until the lifecycle workflow rollout");
     return result;
   };
   return createInstructionSnapshot({ version: 1, schema: selected.schema, ...(preset ? { preset } : {}), context, rules, apply: operation("apply"), archive: operation("archive") });

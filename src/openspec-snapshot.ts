@@ -70,11 +70,10 @@ export function createInstructionSnapshot(body: Omit<InstructionSnapshot, "diges
   return decodeInstructionSnapshot({ ...body, digest: instructionDigest(body) });
 }
 
-/** Readers retain future action evidence, but current executors must not silently skip hooks. */
+/** Validate the pinned payload before a worker reads its scoped guidance. */
 export function assertExecutableInstructions(snapshot?: InstructionSnapshot): void {
   if (!snapshot) return;
-  const decoded = decodeInstructionSnapshot(snapshot);
-  if (decoded.archive.before.length || decoded.archive.completed.length) throw new Error("Lifecycle actions are unsupported until the lifecycle workflow rollout");
+  decodeInstructionSnapshot(snapshot);
 }
 
 /** Guidance is scoped data; upstream task-management instructions are never forwarded. */

@@ -762,9 +762,60 @@ be inferred as safe or silently omitted from affected work.
 
 ## Lifecycle decisions and recovery
 
-Use these commands for an operation already reserved by the coordinator.
-This release provides the receipt protocol. It does not start a workflow,
-execute an instruction, contact a tracker, or grant additional permissions.
+The planning session owns creation. The coordinator owns Apply and archive.
+These commands record consent and outcomes. They never execute action text
+or contact a tracker. Explicit previews may refresh OpenSpec caches or require
+credentials. History and status are offline.
+
+### Starting and advancing
+
+```sh
+openspec-runner lifecycle start demo --kind create --operation plan-1 --dry-run --json
+openspec-runner lifecycle start demo --kind create --operation plan-1 --confirm "$TOKEN" --json
+openspec-runner lifecycle advance demo --operation plan-1 --dry-run --json
+```
+
+For a new change, locate the installed upstream creation skill first. If it is
+missing, stop and restore it. Include the same optional `--schema NAME` or
+`--preset NAME` in both start calls. Resolve each pending action below.
+Preview and confirm advance after resolving the before list. Only a fresh
+`"status": "create"` grants creation once. Use the selected upstream workflow,
+skipping actions already handled. Record the outcome by previewing and
+confirming advance with `--outcome created` or `--outcome failed`. Inspect
+an interrupted call before reporting. A directory alone proves nothing.
+Wait for clear before writing the next unfinished artifact.
+
+```sh
+openspec-runner lifecycle start demo --kind apply --operation work-1 --dry-run --json
+openspec-runner lifecycle start demo --kind apply --operation work-1 --confirm "$TOKEN" --json
+openspec-runner lifecycle advance demo --operation work-1 --dry-run --json
+```
+
+Use the token returned by each matching preview. After approval, use one
+Apply ID across batches and retries. A deliberate new session gets a fresh ID.
+An already complete plan offers only completed actions. If integration succeeded
+but the client disconnected, advance the current ID to recover the follow-up.
+In linked mode assignment starts the shared and component queues under the
+current approval. Resolve the reported gate and refresh the assignment preview.
+Workers import evidence. Canonical acceptance releases the component follow-up.
+The final mapped shared checkbox releases the shared follow-up.
+
+### Archive recovery
+
+Review and approve archive scope first. A before pause exits 1. A pending
+follow-up after a verified move returns success. Inspect the pending key,
+resolve the action, then resume `feature archive demo --json` locally.
+For a Store use `coordination archive-inspect FEATURE --operation ID --store
+CHECKOUT --map MAP --json`. Use lifecycle history on the shared change with
+`--store CHECKOUT --feature FEATURE --expected-head CURRENT_SHA` and pass
+those same options on decisions, refreshing HEAD after each publication.
+Resume archive-prepare with the **original** operation ID, record ID, expected
+HEAD, scope and token. The journal tracks receipt commits. Any other HEAD
+requires inspection. If a move was interrupted at running, inspect the retained
+checkout and use archive-recover only for verified moved output. Keep all
+approved files unchanged. Preparation and delivery require separate evidence.
+
+### Recording decisions
 
 ```sh
 node bin/openspec-runner.js lifecycle history demo --json

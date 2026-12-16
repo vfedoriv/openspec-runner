@@ -269,7 +269,11 @@ export async function linkedCommand(args: string[]): Promise<unknown> {
         const input = { scope: file<ArchiveScope>(v) };
         if (dryRun) result = c.archivePreview(input);
         else if (action === "archive-approve") result = c.approveArchive({ ...input, ...identity(v), token: value(v, "confirm"), approvedBy: value(v, "approved-by") });
-        else result = { records: c.prepareArchive({ ...input, ...identity(v), token: value(v, "confirm") }) };
+        else {
+          const prepared = c.prepareArchive({ ...input, ...identity(v), token: value(v, "confirm") });
+          result = Array.isArray(prepared) ? { records: prepared } : prepared;
+          if (!Array.isArray(prepared) && prepared.lifecycle.status === "pending" && prepared.lifecycle.key.hook.endsWith(".before")) process.exitCode = 1;
+        }
         break;
       }
       case "archive-inspect": result = c.inspectArchivePreparation({ operationId: value(v, "operation") }); break;
