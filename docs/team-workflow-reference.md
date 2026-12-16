@@ -798,7 +798,11 @@ but the client disconnected, advance the current ID to recover the follow-up.
 In linked mode assignment starts the shared and component queues under the
 current approval. Resolve the reported gate and refresh the assignment preview.
 Workers import evidence. Canonical acceptance releases the component follow-up.
-The final mapped shared checkbox releases the shared follow-up.
+The final mapped shared checkbox releases the shared follow-up. After a
+disconnect inspect `coordination status`. If a canonical update committed before
+its completion queue was recorded, `lifecycleRecovery` lists the exact
+`lifecycle advance` preview. Confirm it against the same HEAD. Do not repeat
+acceptance or merge.
 
 ### Archive recovery
 
@@ -868,7 +872,9 @@ an interrupted claim. Retry makes the action ready for a separate claim.
 A receipt cannot guarantee exactly-once delivery to an external service.
 
 For shared operations add `--store CHECKOUT --feature ID --expected-head SHA`
-to every command. Include both `--component ID --assignment ID` for a component.
+to every receipt command. Use the shared change for coordinator-owned Apply
+and archive queues, including component targets. Include both `--component ID`
+and `--assignment ID` only for a queue scoped to that active assignment.
 Use the current committed Store HEAD and refresh it after each publication.
 The checkout that created the feature manifest holds a private marker for
 starting new operations. Cloning or replaying a manifest does not copy that
