@@ -1,4 +1,4 @@
-import { presetProject, presetLinks, readPresetYaml } from "./openspec-presets.js";
+import { settingsPresetSources, presetProject, presetLinks, readPresetYaml } from "./openspec-presets.js";
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { resolve, relative, dirname } from "node:path";
@@ -9,7 +9,7 @@ import { initExecution, loadPlan, configFrom, tasksFrom } from "./plan.js";
 import { storeProjectRoot, storeSetupCommand } from "./store-setup.js";
 import { safeContextPath } from "./openspec-context.js";
 import { attempt, git, gitRaw, repository } from "./system.js";
-import { openSpecSettingsPatch, readOpenSpecSettingsCapabilities, validateOpenSpecSettings } from "./openspec-settings.js";
+import { validateLifecycleCandidate, openSpecSettingsPatch, readOpenSpecSettingsCapabilities, validateOpenSpecSettings } from "./openspec-settings.js";
 import { editExecutionSettings } from "./execution-settings.js";
 import { editCoordinationSettings } from "./coordination-settings.js";
 import { metadataSettingsPatch, runnerSettingsPatch } from "./settings-document.js";
@@ -358,7 +358,7 @@ export async function readUpstreamStoreSettings(target: SettingsTarget): Promise
   }
   return { ...document, capabilities };
 }
-export async function editUpstreamStoreSettings(target: SettingsTarget, patch: SettingsPatch, confirm?: string): Promise<SettingsPreview> {
+export async function editUpstreamStoreSettings(target: SettingsTarget, patch: SettingsPatch, confirm?: string, repositories?: Record<string, string>): Promise<SettingsPreview> {
   const project = storeProjectRoot(target.selection.storeRoot, target.selection.componentId);
   const preparedTarget = discoverStoreSettings(target.selection).find(candidate => candidate.id === target.id && candidate.kind === target.kind);
   if (!preparedTarget || !preparedTarget.editable) throw new Error(preparedTarget?.reason ?? "Upstream settings unavailable");
@@ -369,11 +369,21 @@ export async function editUpstreamStoreSettings(target: SettingsTarget, patch: S
     if (!stat.isFile() || stat.nlink > 1 || stat.size > 1024 * 1024) throw new Error("Settings require an ordinary file at most 1 MiB");
     return [path, planningSource(path)?.toString("base64") ?? null];
   });
-  const preparedIdentity = JSON.stringify(preparationIdentity());
+  const presets = () => preparedTarget.kind === "openspec" ? settingsPresetSources(project, repositories) : [];
+  const sources = presets();
+  const presetIdentity = (items: typeof sources) => items.map(({ name, digest }) => [name, digest]);
+  const preparedIdentity = JSON.stringify([preparationIdentity(), presetIdentity(sources)]);
   const capabilities = await readOpenSpecSettingsCapabilities(project);
   if (capabilities.reasons.length) throw new Error(capabilities.reasons.join("; "));
+  let validated: string | undefined;
+  if (preparedTarget.kind === "openspec") {
+    const candidate = openSpecSettingsPatch(planningSource(preparedTarget.path) ?? Buffer.alloc(0), patch, capabilities);
+    validated = candidate.next;
+    validateLifecycleCandidate(candidate.effective, sources.map(source => source.config));
+  }
+  const checkPrepared = () => JSON.stringify([preparationIdentity(), presetIdentity(presets())]) === preparedIdentity;
   const edit = (): SettingsPreview => {
-    if (JSON.stringify(preparationIdentity()) !== preparedIdentity) throw new Error("Settings preview is stale; source changed during capability preparation");
+    if (!checkPrepared()) throw new Error("Settings preview is stale; source changed during capability preparation");
     const resolved = discoverStoreSettings(target.selection).find(candidate => candidate.id === target.id && candidate.kind === target.kind);
     if (JSON.stringify(resolved) !== JSON.stringify(preparedTarget)) throw new Error("Settings preview is stale; selected target changed during preparation");
     if (!resolved || !["openspec", "planning-rules"].includes(resolved.kind) || !resolved.editable) throw new Error(resolved?.reason ?? "Upstream settings unavailable");
@@ -395,13 +405,14 @@ export async function editUpstreamStoreSettings(target: SettingsTarget, patch: S
       if (Object.keys(change).some(key => !["path", "value"].includes(key)) || JSON.stringify(change.path) !== '["content"]' || typeof change.value !== "string" || Buffer.byteLength(change.value) > 1024 * 1024 || Buffer.byteLength(JSON.stringify(patch)) > 1024 * 1024) throw new Error("Supplement requires text content at most 1 MiB");
       return { next: change.value, nextBytes: Buffer.from(change.value), changes: original === change.value ? [] : [change], diff: original === change.value ? "" : `- content: ${JSON.stringify(original)}\n+ content: ${JSON.stringify(change.value)}` };
     })();
+    if (validated !== undefined && validated !== parsed.next) throw Error("Settings preview is stale; candidate changed");
     const observed = observeStoreSettings(resolved);
-    const token = createHash("sha256").update(JSON.stringify([resolved, bytes?.toString("base64") ?? null, beforeIdentities, capabilities, patch, parsed.next, observed])).digest("hex");
+    const token = createHash("sha256").update(JSON.stringify([resolved, bytes?.toString("base64") ?? null, beforeIdentities, preparedIdentity, capabilities, patch, parsed.next, observed])).digest("hex");
     if (confirm !== undefined) {
       if (confirm !== token) throw new Error("Settings preview is stale; review again");
       if (observed.pending.length || observed.impacts.some(impact => impact.blockers.length)) throw new Error("Settings save blocked by active assignments or pending operations");
       const fresh = discoverStoreSettings(target.selection).find(candidate => candidate.id === resolved.id && candidate.kind === resolved.kind);
-      if (!fresh || JSON.stringify(fresh) !== JSON.stringify(resolved) || JSON.stringify(identities()) !== JSON.stringify(beforeIdentities) || !((source(resolved.path) === null && bytes === null) || source(resolved.path)?.equals(bytes!)) || JSON.stringify(observeStoreSettings(fresh)) !== JSON.stringify(observed)) throw new Error("Settings preview is stale; source or authority changed");
+      if (!fresh || !checkPrepared() || JSON.stringify(fresh) !== JSON.stringify(resolved) || JSON.stringify(identities()) !== JSON.stringify(beforeIdentities) || !((source(resolved.path) === null && bytes === null) || source(resolved.path)?.equals(bytes!)) || JSON.stringify(observeStoreSettings(fresh)) !== JSON.stringify(observed)) throw new Error("Settings preview is stale; source or authority changed");
       unredirectedStorePath(project, relative(project, resolved.path));
       if (resolved.kind === "planning-rules") validatePlanningSupplementPath(relative(project, resolved.path).replaceAll("\\", "/"), project);
       if (parsed.changes.length) { if (bytes === null) publishExclusive(resolved.path, parsed.nextBytes); else replaceBytes(resolved.path, parsed.nextBytes); }

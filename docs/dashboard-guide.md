@@ -1008,3 +1008,9 @@ and recovery records remain available; doctor reports problems without running a
 In Store settings press **o** for OpenSpec health. **Tab** cycles projects and known changes, including imported scopes. **r** explicitly inspects the selected scope. **u** includes an informational update preview. Either may warm upstream caches or need credentials. **↑↓** scroll and **Esc** closes and cancels. Newer collector observations mark the cached report stale.
 
 Use **h** to read lifecycle history for a local change or a refreshed imported assignment. This never claims actions. The summary omits action text. Review evidence before deciding through the CLI. For binding repairs use **m** in Store settings, cycle to bind or unbind, enter absolute paths, press **p** to preview, and confirm only that preview with Enter.
+
+### Local lifecycle declarations and preset review
+
+Open an **openspec** settings target for the planning checkout. Choose **New local action** and enter a JSON object such as `{"id":"review","instructions":"Review the proposed scope"}`. Existing actions show their ID in the field label, so omit `id` when editing one. **Ordered local triggers** replaces the complete local list. For example, enter `[{"on":"change.apply.before","action":"review","mode":"suggest"}]`. Press **Ctrl+S** to stage each field, **p** to review the diff and affected approvals, then **Enter** to save. Leaving the OpenSpec editor discards unsaved drafts. Saving changes the local declaration only. A stale preview requires a new review.
+
+In OpenSpec health, refresh first for the current file inventory. Press **p** and enter a JSON argument list such as `["add","team","../collection"]`, `["update"]` or `["extract","team","../collection"]`. Enter shows the quoted upstream command and possible impact. The dashboard never runs it. See [team workflow guidance](team-workflow-reference.md#reviewing-preset-changes) before changing an upstream source.

@@ -274,3 +274,23 @@ export function assertPinnedInstructionDeclarations(files: { path: string; conte
     if (!link || (link.repo ? instructions.preset.source !== "git" || link.repo !== instructions.preset.sourceId || link.sha !== instructions.preset.sha : instructions.preset.source !== "folder" || instructions.preset.sourceId !== `collection:${index}`)) throw new Error("Pinned source differs from approved instruction provenance");
   } else if ((metadata.schema ?? config.schema) !== instructions.schema) throw new Error("Pinned schema differs from instruction snapshot");
 }
+
+/** Offline identity for settings previews, including presets not yet selected by a change. */
+export function settingsPresetSources(cwd: string, repositories?: Readonly<Record<string, string>>) {
+  const project = presetProject(cwd);
+  let total = 0;
+  return presetLinks(project.config.presets).flatMap(link => {
+    const reader = collectionReader(cwd, project.path, link, repositories);
+    return link.use.map(name => {
+      const bytes = reader.file(`presets/${name}.yaml`);
+      total += bytes.length;
+      if (total > 16 * 1024 * 1024) throw Error("Linked presets exceed settings inspection limit");
+      const config = parsePresetBytes(bytes);
+      if (typeof config.schema !== "string" || !identifier.test(config.schema)) throw Error("Invalid linked preset schema");
+      const files = reader.tree(`schemas/${config.schema}`);
+      total += files.reduce((sum, file) => sum + file.bytes.length, 0);
+      if (total > 16 * 1024 * 1024) throw Error("Linked schemas exceed settings inspection limit");
+      return { name, config, digest: instructionDigest([bytes.toString("base64"), files.map(f => [f.path, f.bytes.toString("base64")]).sort()]) };
+    });
+  });
+}

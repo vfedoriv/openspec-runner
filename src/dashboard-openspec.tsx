@@ -1,3 +1,5 @@
+import { presetHandoff } from "./openspec-settings.js";
+import { shellCommand } from "./system.js";
 import React, { useEffect, useRef, useState } from "react";
 import { Box, Text, useInput, useWindowSize } from "ink";
 import { dashboardFrame, dashboardLayout, wrapDashboardText } from "./dashboard-layout.js";
@@ -14,6 +16,18 @@ export function healthLines(health?: OpenSpecHealth) {
   ]) ?? [];
 }
 
+export function presetReview(text: string, files: string[]) {
+  const input = JSON.parse(text);
+  if (!Array.isArray(input)) throw Error("Expected an argument list");
+  const command = shellCommand(presetHandoff(input[0], input.slice(1)));
+  if (command.length > 768) throw Error("Command too long to display");
+  return { changedFiles: [], lines: [
+    "Review only · run manually in the selected project", command,
+    "May change config, collection files and multiple active changes. Check these paths:",
+    ...files.map(clean), "Review git status and git diff, commit reviewed files, refresh health and renew affected approvals.",
+  ] };
+}
+
 type Props = {
   health?: OpenSpecHealth; onRefresh(preview?: boolean): void; onClose(): void;
   scope?: string; onNext?(): void; onHistory?(): void; detail?: string[]; message?: string; stale?: boolean;
@@ -21,18 +35,33 @@ type Props = {
 export function OpenSpecPanel({ health, onRefresh, onClose, scope, onNext, onHistory, detail, message, stale }: Props) {
   const { columns, rows } = useWindowSize();
   const [offset, setOffset] = useState(0);
+  const [inputText, setInputText] = useState<string>();
+  const [review, setReview] = useState<string[]>();
   const { capacity } = dashboardLayout({ columns, rows });
-  const lines = [
+  const lines = inputText !== undefined ? [clean(inputText) + " ▏"] : [
     clean(scope ?? health?.selection ?? "No selection"),
     "Explicit inspection may populate caches or require credentials.",
-    ...(message ? [message] : []), ...(detail ?? healthLines(health)),
+    ...(review ?? [...(message ? [message] : []), ...(detail ?? healthLines(health))]),
   ].flatMap(line => wrapDashboardText(line, Math.max(1, columns - 6)));
   const end = Math.max(0, lines.length - capacity);
   useInput((input, key) => {
-    if (key.escape) onClose();
+    if (inputText !== undefined) {
+      if (key.escape) setInputText(undefined);
+      else if (key.return) {
+        try { setReview(presetReview(inputText, health?.files ?? []).lines); }
+        catch { setReview(['Check argv: ["add","name","path"], ["update"] or ["extract","name","path"]']); }
+        setInputText(undefined);
+      } else if (key.backspace || key.delete) setInputText(inputText.slice(0, -1));
+      else if (!key.ctrl && !key.meta) setInputText((inputText + input).slice(0, 768));
+      return;
+    }
+    if (key.escape && review) { setReview(undefined); setOffset(0); }
+    else if (key.escape) onClose();
     else if (key.upArrow || key.downArrow) setOffset(n => Math.min(end, Math.max(0, n + (key.upArrow ? -1 : 1))));
     else {
       setOffset(0);
+      setReview(undefined);
+      if (input === "p") setInputText("");
       if (input === "r" || input === "u") onRefresh(input === "u");
       if (input === "h") onHistory?.();
       if (key.tab) onNext?.();
@@ -40,8 +69,9 @@ export function OpenSpecPanel({ health, onRefresh, onClose, scope, onNext, onHis
   });
   const frame = dashboardFrame({ columns, rows, title: "[OpenSpec health]",
     status: stale ? "STALE · refresh before review" : health ? "Cached observation · read only" : "Not refreshed",
-    filters: clean(scope ?? health?.selection ?? ""), lines: lines.slice(Math.min(offset, end)),
-    footer: ["r refresh · u update preview · Esc back", "Tab scope · h history · ↑↓ scroll"],
+    filters: inputText !== undefined ? 'Preset argv e.g. ["update"]' : clean(scope ?? health?.selection ?? ""),
+    lines: inputText !== undefined ? wrapDashboardText(lines[0], Math.max(1, columns - 6)).slice(-capacity) : lines.slice(Math.min(offset, end)),
+    footer: inputText !== undefined ? ["Enter review · Esc cancel", "Read only · never executed"] : ["r refresh · u update preview · Esc back", "p presets · Tab scope · h history · ↑↓"],
   });
   return <Box flexDirection="column">{frame.map((line, i) => <Text key={i} wrap="truncate">{line}</Text>)}</Box>;
 }

@@ -887,3 +887,17 @@ together and rejects outstanding claims or uncertainty. If interrupted
 between checkouts, resume with the same destination, HEAD and revision. If a publication is
 uncertain, preserve the private journal and reconcile the exact intent with
 the committed record before resuming. Never delete a journal to force a retry.
+
+## Reviewing preset changes
+
+Review the current planning checkout, active changes, assignment pins and pending approvals before changing a collection. Use OpenSpec 2.4.0 and run the chosen command manually in that checkout. These examples can write files.
+
+| Intent | Upstream command | Review |
+|---|---|---|
+| Link a folder | `openspec preset add team ../collection` | Check config, schema selection and whether other machines can resolve the folder. |
+| Advance linked Git sources | `openspec preset update` | Check every changed revision and effective rule before renewing approvals. |
+| Extract local settings | `openspec preset extract team ../collection` | Inspect the destination collection, project config and metadata across all active changes. |
+
+Run `git status --short` and `git diff` in each affected checkout. Include new files in the review. Refresh health and inspect `openspec-runner plan diff CHANGE --refresh --json` per change. Commit reviewed inputs, renew approvals, and replace stale assignments before resuming work. Refresh missing workflow skills separately using the tools and scope supported by `openspec init --help`.
+
+For a local override use the OpenSpec editor or `openspec-runner store-settings --store PATH --kind openspec --file PATCH --dry-run --json`. Review the target, diff and affected features. Replace `--dry-run` with `--confirm TOKEN` for the same patch. For Git sources supply `--preset-map FILE` on both calls with the repository identity mapped to a local clone containing the pinned commit. Local actions must use distinct IDs from inherited actions. Each trigger references an action declared in the same source. Saving never edits preset sources or advances Git HEAD.

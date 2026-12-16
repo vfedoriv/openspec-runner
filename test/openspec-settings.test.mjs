@@ -50,6 +50,11 @@ function fixture(t, options = {}) {
       if (options.missing) throw new Error("OpenSpec executable missing");
       if (args.includes("--version")) return `${options.version ?? "2.1.1"}\n`;
       if (args.includes("--help")) return "--json";
+      if (args.includes("validate")) {
+        assert.notEqual(execOptions.cwd, root);
+        assert.ok(existsSync(join(execOptions.cwd, "openspec/config.yaml")));
+        return JSON.stringify({ items: [{ type: "config", id: "lifecycle", valid: true, issues: [] }] });
+      }
       if (args.includes("schemas")) return JSON.stringify(options.catalog ?? { schemas: [{ name: "spec-driven" }], root: { path: typeof options.redirect === "function" ? options.redirect(root) : options.redirect ?? root } });
       if (args.includes("context")) return JSON.stringify({ root: { path: root }, members: [] });
       throw new Error("Unexpected OpenSpec call");
@@ -220,4 +225,65 @@ test("inherited schema edits require verified preset evidence and preserve comme
   const changed = api.openSpecSettingsPatch(source, patch(["context"], "new"), { ...caps, verifiedPresetSchema: "spec-driven" });
   assert.equal(changed.effective.schema, undefined);
   assert.match(changed.next, /# inherited/); assert.match(changed.next, /unknown: retained/);
+});
+
+const triggers = [
+  { on: "custom.review.completed", action: "review", mode: "suggest" },
+  { on: "change.apply.before", action: "review", mode: "auto" },
+];
+const actions = { review: { instructions: "Review the scope" } };
+test("editing one trigger preserves preset provenance and stale edits fail", async t => {
+  const sha = "a".repeat(40);
+  const original = { schema: "spec-driven", presets: [{ repo: "https://example.test/team.git", sha, use: ["team"] }], lifecycle: { actions } };
+  const edit = patch(["lifecycle", "triggers"], triggers);
+  const result = api.openSpecSettingsPatch(Buffer.from(JSON.stringify(original)), edit, { ...caps, version: "2.4.0" });
+  assert.equal(result.effective.presets[0].sha, sha);
+  assert.deepEqual(result.effective.lifecycle.triggers, triggers);
+  const f = fixture(t, { version: "2.4.0" });
+  const config = "# preserve\r\nschema: spec-driven\r\npresets: [{path: ../collection, use: [team]}]\r\nlifecycle:\r\n  actions:\r\n    review: {instructions: Review}\r\n";
+  f.write("openspec/config.yaml", config);
+  f.write("collection/presets/team.yaml", "schema: spec-driven\n");
+  const target = f.target("openspec");
+  const preview = await settings.editUpstreamStoreSettings(target, edit);
+  f.write("collection/presets/team.yaml", "schema: spec-driven\ncontext: changed\n");
+  await assert.rejects(settings.editUpstreamStoreSettings(target, edit, preview.token), /stale/i);
+  assert.equal(readFileSync(target.path, "utf8"), config);
+  const fresh = await settings.editUpstreamStoreSettings(target, edit);
+  await settings.editUpstreamStoreSettings(target, edit, fresh.token);
+  assert.match(readFileSync(target.path, "utf8"), /^# preserve\r\n/);
+  f.write("collection/presets/team.yaml", "schema: spec-driven\nlifecycle: {actions: {review: {instructions: inherited}}}\n");
+  await assert.rejects(settings.editUpstreamStoreSettings(target, edit), /collision/i);
+});
+test("lifecycle patches are closed and preset handoffs never write files", () => {
+  const source = Buffer.from("schema: spec-driven\n");
+  const edit = (action, list) => api.openSpecSettingsPatch(source, { changes: [
+    { path: ["lifecycle", "actions", "review"], value: action },
+    { path: ["lifecycle", "triggers"], value: list },
+  ] }, { ...caps, version: "2.3.0" });
+  assert.deepEqual(edit(actions.review, triggers).effective.lifecycle.triggers, triggers);
+  for (const bad of [{ instructions: "" }, { ...actions.review, command: "bad" }, { ...actions.review, title: 1 }])
+    assert.throws(() => edit(bad, triggers));
+  for (const bad of [{ on: "bad" }, { mode: "run" }, { action: "missing" }, { policy: true }])
+    assert.throws(() => edit(actions.review, [{ ...triggers[0], ...bad }]));
+  assert.throws(() => edit(actions.review, [triggers[0], triggers[0]]));
+  for (const [kind, args] of [["extract", ["team", "./collection"]], ["update", []], ["add", ["team", "./collection"]]])
+    assert.deepEqual(api.presetHandoff(kind, args), ["openspec", "preset", kind, ...args]);
+  assert.throws(() => api.presetHandoff("extract", ["team", "--dry-run"]));
+});
+
+test("interrupted lifecycle publication retains original bytes and releases the guard", async t => {
+  const f = fixture(t, { version: "2.4.0" });
+  const target = f.target("openspec"), edit = patch(["lifecycle", "actions", "review"], actions.review);
+  const preview = await settings.editUpstreamStoreSettings(target, edit);
+  const original = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (to === target.path) throw Error("Interrupted publication");
+    return original(from, to);
+  };
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(settings.editUpstreamStoreSettings(target, edit, preview.token), /Interrupted/);
+  } finally { fs.renameSync = original; syncBuiltinESMExports(); }
+  assert.equal(readFileSync(target.path, "utf8"), "schema: spec-driven\n");
+  assert.equal((await settings.editUpstreamStoreSettings(target, edit, preview.token)).applied, true);
 });

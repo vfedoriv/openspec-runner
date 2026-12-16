@@ -49,7 +49,7 @@ plan diff CHANGE [--refresh] [--json]   Explain planning drift. Refresh may use 
 presets inspect CHANGE [--store PATH --component ID] [--preset-map FILE] --json
 store-connections [--file INPUT (--dry-run | --confirm TOKEN)] --json
   Register, setup, unregister, default-store, or bind/unbind an explicit planning project
-store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH --dry-run | --confirm TOKEN] --json
+store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--preset-map FILE] [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH --dry-run | --confirm TOKEN] --json
 doctor [--agent ID] [--json]   Check project configuration and local execution tools
 doctor --openspec [--change ID] [--update-preview] [--json]   Inspect planning health only
 planning-rules --agent ID      Show versioned model/effort/context planning guidance (codex, claude, copilot)
@@ -247,11 +247,12 @@ export async function main(args = process.argv.slice(2)) {
     if (args[0] === "store-settings") {
       const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: {
         change: { type: "string" }, feature: { type: "string" }, map: { type: "string" }, store: { type: "string" }, component: { type: "string" }, kind: { type: "string" }, agent: { type: "string" },
-        file: { type: "string" }, "connection-check": { type: "boolean" }, "dry-run": { type: "boolean" }, confirm: { type: "string" }, json: { type: "boolean" },
+        "preset-map": { type: "string" }, file: { type: "string" }, "connection-check": { type: "boolean" }, "dry-run": { type: "boolean" }, confirm: { type: "string" }, json: { type: "boolean" },
       } });
+      if (values["preset-map"] && values.kind !== "openspec") throw Error("--preset-map requires --kind openspec");
       if (positionals.length || !values.store || !["runner", "openspec", "planning-rules", "execution", "coordination", "metadata", "machine-map"].includes(values.kind ?? "") || (values.kind === "planning-rules" ? !values.agent : !!values.agent) ||
           (values.file ? !!values["dry-run"] === !!values.confirm : !!values["dry-run"] || values.confirm !== undefined))
-        throw new Error("Use store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH (--dry-run | --confirm TOKEN)] --json");
+        throw new Error("Use store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--preset-map FILE] [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH (--dry-run | --confirm TOKEN)] --json");
       if (values.kind === "execution" && !values.change || values.kind !== "execution" && values.change) throw new Error("Execution settings require --change ID");
       if (values.kind === "coordination" ? !values.feature || !!values.component : values.kind === "machine-map" ? !values.map || !!values.feature || !!values.component : !!values.feature || !!values.map) throw new Error("Coordination settings require --feature ID and optional --map FILE");
       const target = discoverStoreSettings({ storeRoot: values.store, ...(values.feature ? { featureId: values.feature } : {}), ...(values.map ? { mapPath: values.map } : {}), ...(values.change ? { change: values.change } : {}), ...(values.component ? { componentId: values.component } : {}), ...(values.agent ? { agent: values.agent } : {}) })
@@ -260,7 +261,7 @@ export async function main(args = process.argv.slice(2)) {
       if (values["connection-check"] && (target.kind !== "machine-map" || values.file)) throw new Error("Connection check requires a saved map and no patch");
       const result = values["connection-check"] ? checkStoreSettingsConnection(target) : ["runner", "execution", "coordination", "metadata", "machine-map"].includes(target.kind)
           ? values.file ? editStoreSettings(target, readSettingsInput(values.file) as SettingsPatch, values.confirm) : readStoreSettings(target)
-          : values.file ? await editUpstreamStoreSettings(target, readSettingsInput(values.file) as SettingsPatch, values.confirm) : await readUpstreamStoreSettings(target);
+          : values.file ? await editUpstreamStoreSettings(target, readSettingsInput(values.file) as SettingsPatch, values.confirm, values["preset-map"] ? readMachineMap(values["preset-map"]) : undefined) : await readUpstreamStoreSettings(target);
       console.log(publicJson(result));
       return;
     }

@@ -53,3 +53,14 @@ test("binding forms use project and checkout paths", async () => {
   assert.deepEqual(connectionFormOperation("bind", draft), { kind: "bind", project: "/project", path: "/checkout" });
   assert.deepEqual(connectionFormOperation("unbind", draft), { kind: "unbind", project: "/project" });
 });
+
+test("local action editor stages explicit declarations and extraction is review only", async () => {
+  const { openSpecSettingsFields, parseSettingsField } = await import("../dist/dashboard-settings.js");
+  const { presetReview } = await import("../dist/dashboard-openspec.js");
+  const fields = openSpecSettingsFields({ lifecycle: { actions: { demo: { instructions: "check" } } } });
+  const field = fields.find(f => f.path.join(".") === "lifecycle.actions.demo");
+  assert.deepEqual(parseSettingsField(field, '{"instructions":"review"}'), { instructions: "review" });
+  const review = presetReview('["extract","demo","../my collection"]', ["openspec/config.yaml", "openspec/changes/demo/.openspec.yaml"]);
+  assert.deepEqual(review.changedFiles, []);
+  assert.match(review.lines.join(" "), /openspec.*preset.*extract.*my collection.*changes\/demo.*approval/);
+});

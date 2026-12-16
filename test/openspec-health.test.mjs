@@ -44,3 +44,31 @@ test("failure reporting is independent of the prompt flag", t => {
   }
   assert.equal(row(inspect(), "skills").status, "ok");
 });
+
+test("feature support needs matching help and structured errors preserve prompt evidence", t => {
+  const cwd = mkdtempSync(join(tmpdir(), "health-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, "openspec"));
+  const execute = ({ args }) => {
+    if (args[0] === "--version") return "2.4.0";
+    if (args.includes("--help")) return args[0] === "update" ? "Usage: openspec update [options]\n--dry-run --json" : "Usage: openspec";
+    if (args[0] === "context") return JSON.stringify({ root: { path: cwd }, status: [] });
+    if (args[0] === "update") return JSON.stringify({ changes: [], failures: [], status: [{ severity: "error", message: "private" }], asks: false });
+    throw Error("unexpected command");
+  };
+  const result = inspectOpenSpecHealth(cwd, undefined, true, { execute });
+  assert.equal(result.asks, false);
+  assert.equal(result.rows.find(r => r.id === "update").status, "error");
+  assert.notEqual(result.rows.find(r => r.id === "features").status, "ok");
+  assert.ok(!JSON.stringify(result).includes("private"));
+});
+
+test("a legacy release cannot silently ignore lifecycle settings without a change", t => {
+  const cwd = mkdtempSync(join(tmpdir(), "health-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, "openspec"));
+  writeFileSync(join(cwd, "openspec/config.yaml"), "schema: spec-driven\nlifecycle: {}\n");
+  const execute = ({ args }) => args[0] === "--version" ? "2.1.1" : JSON.stringify({ root: { path: cwd }, status: [] });
+  const result = inspectOpenSpecHealth(cwd, undefined, false, { execute });
+  assert.equal(result.rows.find(r => r.id === "settings")?.status, "error");
+});

@@ -1,13 +1,13 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { CoordinationStore } from "./coordination-state.js";
 import { pending } from "./lifecycle-actions.js";
 import { histories, localOwner, sharedOwner } from "./lifecycle-journal.js";
-import { supportsOpenSpecFlags, verifiedOpenSpecVersion } from "./openspec-capabilities.js";
+import { probeOpenSpec, supportsOpenSpecFlags, verifiedOpenSpecVersion } from "./openspec-capabilities.js";
 import type { OpenSpecExecutor } from "./openspec-context.js";
-import { readOpenSpecJson } from "./openspec-instructions.js";
-import { inspectPreset, presetProject, resolveInstructionSnapshot } from "./openspec-presets.js";
+import { assertOpenSpecResponse, readOpenSpecJson } from "./openspec-instructions.js";
+import { inspectPreset, presetLinks, presetProject, resolveInstructionSnapshot } from "./openspec-presets.js";
 import { planDiffCommand } from "./plan-diff-cli.js";
 import { samePath } from "./platform-paths.js";
 import { inspectBinding } from "./store-bindings.js";
@@ -15,7 +15,7 @@ import { run, shellCommand } from "./system.js";
 
 export type HealthStatus = "ok" | "warning" | "error" | "unknown";
 export type HealthRow = { id: string; status: HealthStatus; summary: string; fix?: string };
-export type OpenSpecHealth = { selection: string; generation: number; rows: HealthRow[]; head?: string; asks?: boolean };
+export type OpenSpecHealth = { selection: string; generation: number; rows: HealthRow[]; files?: string[]; head?: string; asks?: boolean };
 type Options = {
   execute?: OpenSpecExecutor;
   repositories?: Record<string, string>;
@@ -39,9 +39,10 @@ function inspectUpdate(cwd: string, execute: OpenSpecExecutor, result: OpenSpecH
     result.rows.push({ id: "update", status: "unknown", summary: "Update preview unavailable", fix: "Check openspec update --help" });
     return;
   }
-  const raw = readOpenSpecJson(cwd, ["update", "--dry-run", "--json"], execute);
+  const raw = JSON.parse(execute({ cwd, command: "openspec", args: ["update", "--dry-run", "--json"] }));
   if (typeof raw.asks === "boolean") result.asks = raw.asks;
   else if (raw.asks !== undefined) throw Error("Invalid asks");
+  assertOpenSpecResponse(raw);
   const status = diagnostics(raw);
   if (!Array.isArray(raw.changes) || raw.changes.some(c => !nonempty(c?.path) || !nonempty(c.tool) || !["add", "update", "delete"].includes(c.action)) ||
       !Array.isArray(raw.failures) || raw.failures.some(f => !nonempty(f?.tool) || !nonempty(f.error))) throw Error("Invalid update plan");
@@ -65,16 +66,33 @@ export function inspectOpenSpecHealth(cwd: string, change?: string, updatePrevie
   let version = "";
   check("version", "Install OpenSpec and check openspec --version", () => {
     version = execute({ command: "openspec", args: ["--version"], cwd }).trim();
-    if (!/^\d+\.\d+\.\d+/.test(version)) throw Error();
-    add("version", verifiedOpenSpecVersion(version) ? "ok" : "unknown", version.slice(0, 40));
-    add("features", verifiedOpenSpecVersion(version) ? "ok" : "unknown", !verifiedOpenSpecVersion(version) ? "Unverified release"
-      : version.startsWith("2.4.") ? "Lifecycle, presets, dedicated checkouts and update prompts"
-      : version.startsWith("2.3.") ? "Lifecycle, no presets or dedicated checkouts" : "Legacy planning without lifecycle or presets");
+    if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error();
+    add("version", verifiedOpenSpecVersion(version) ? "ok" : "unknown", version);
+  });
+  let lifecycle = false, presets = false;
+  check("features", "Check installed OpenSpec command help and upgrade if necessary", () => {
+    if (!verifiedOpenSpecVersion(version)) {
+      add("features", "unknown", "Unverified release");
+      return;
+    }
+    const features = probeOpenSpec(cwd, version === "2.4.0" ? ["dedicated"] : [], request =>
+      request.args[0] === "--version" ? version : execute(request)).features;
+    const help = (...args: string[]) => execute({ command: "openspec", args: [...args, "--help"], cwd });
+    lifecycle = version !== "2.1.1" && supportsOpenSpecFlags(help("lifecycle", "actions"), ["--at", "--json"]);
+    presets = version === "2.4.0" && /^Usage: openspec preset add /m.test(help("preset", "add"));
+    const dedicated = !!features.dedicated?.available;
+    const incomplete = version !== "2.1.1" && !lifecycle || version === "2.4.0" && !(presets && dedicated);
+    add("features", incomplete ? "warning" : "ok", `Lifecycle: ${lifecycle}, presets: ${presets}, dedicated: ${dedicated}`,
+      incomplete ? "Verify installed OpenSpec command help" : undefined);
   });
   let root: string | undefined;
+  let binding: ReturnType<typeof inspectBinding> | undefined;
+  check("binding", "Verify Store registration and preview the project binding again", () => {
+    binding = inspectBinding(cwd, execute);
+    add("binding", binding.code ? "error" : "ok", [binding.mode, binding.id, binding.code].filter(Boolean).join(" "), binding.code ? "Review openspec context --json and repair the binding" : undefined);
+  });
   check("root", "Check openspec context --json and repair stale references or bindings", () => {
-    const binding = inspectBinding(cwd, execute);
-    add("binding", binding.code ? "error" : "ok", [binding.mode, binding.id, binding.code].filter(Boolean).join(" "), binding.fix);
+    if (!binding) throw Error();
     const context = readOpenSpecJson(cwd, ["context", "--json"], execute);
     const path = context.root?.path;
     if (binding.code || typeof path !== "string" || !isAbsolute(path) || !samePath(path, binding.path ?? cwd)) throw Error();
@@ -87,10 +105,23 @@ export function inspectOpenSpecHealth(cwd: string, change?: string, updatePrevie
     ![cwd, homedir()].some(base => [".agents", ".claude", ".codex"].some(dir => existsSync(join(base, dir, "skills", "openspec-" + skill, "SKILL.md")))));
   add("skills", missing.length ? "warning" : "ok", missing.length ? "Missing: " + missing.join(", ") : "Core workflow skills found",
     missing.length ? "Review openspec init --help to install workflow skills for your agent" : undefined);
-  if (root) check("settings", "Verify schema, lifecycle and preset links with openspec status and --preset-map for Git sources", () => {
+  if (root) check("settings", "Upgrade OpenSpec for unsupported settings. Verify schema, lifecycle and preset links with openspec status and --preset-map for Git sources", () => {
     const project = presetProject(root!, change);
     const local = project.config;
+    result.files = [project.path];
+    const changes = join(root!, "openspec", "changes");
+    if (existsSync(changes)) {
+      for (const entry of readdirSync(changes, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name === "archive" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(entry.name)) continue;
+        const directory = join(changes, entry.name);
+        const metadata = [".openspec.yaml", ".openspec.yml"].map(name => join(directory, name)).find(existsSync);
+        result.files.push(metadata ?? directory);
+        if (result.files.length >= 100) { add("files", "warning", "Active change inventory truncated"); break; }
+      }
+    }
     add("explicit", "ok", `Project schema: ${local.schema ?? "unset"}, rule groups: ${Object.keys(local.rules ?? {}).length}`);
+    if (local.lifecycle !== undefined && !lifecycle || presetLinks(local.presets).length && !presets)
+      throw Error("Unsupported declarations");
     if (!change) {
       add("schema", "unknown", "Effective schema and preset need --change ID");
       return;
@@ -103,9 +134,10 @@ export function inspectOpenSpecHealth(cwd: string, change?: string, updatePrevie
   });
   const { store, feature, component, assignment } = options;
   const scope = store && feature && component ? ["--store", store, "--feature", feature, "--component", component, ...(assignment ? ["--assignment", assignment] : [])] : [];
-  if (!change || store && !scope.length) add("drift", "unknown", "Select a change and, for imported plans, a feature and component");
+  if (!change || !root || store && !scope.length) add("drift", "unknown", "Select a change and, for imported plans, a feature and component");
   else check("drift", "Inspect plan diff and renew affected approvals", () => {
-    const diff = planDiffCommand(["diff", change, ...scope], options.implementation ?? cwd);
+    const diff = planDiffCommand(["diff", change, ...scope], store ? options.implementation ?? cwd : root!);
+    if (diff.errors?.length) add("plan", "error", diff.errors.join(" ").slice(0, 500));
     add("drift", diff.errors?.length ? "error" : diff.baseline !== "verified" ? "unknown" : diff.entries.length ? "warning" : "ok",
       `${diff.baseline} baseline, ${diff.entries.length} differences, external: ${diff.external}, next: ${diff.next}`,
       shellCommand(["openspec-runner", "plan", "diff", change, ...scope, "--json"]));
