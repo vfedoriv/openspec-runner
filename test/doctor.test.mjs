@@ -156,3 +156,18 @@ test("doctor reports unsupported OpenSpec declarations without dropping existing
   assert.ok(checks.harness);
   assert.ok(checks.live);
 });
+
+test("OpenSpec doctor skips providers and only previews updates on request", t => {
+  const f = fixture(t);
+  f.tool("codex", 'require("fs").writeFileSync("provider", "")');
+  f.tool("openspec", `
+    const command = process.argv[2];
+    if (command === "update") require("fs").writeFileSync("updated", "");
+    console.log(command === "--version" ? "2.4.0" : JSON.stringify({root:{path:process.cwd()},status:[]}));
+  `);
+  const result = f.invoke("--openspec", "--json");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).rows.some(row => row.id === "update"), false);
+  for (const name of ["provider", "updated"]) assert.equal(existsSync(join(f.root, name)), false);
+  assert.notEqual(f.invoke("--update-preview").status, 0);
+});

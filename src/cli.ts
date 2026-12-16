@@ -51,6 +51,7 @@ store-connections [--file INPUT (--dry-run | --confirm TOKEN)] --json
   Register, setup, unregister, default-store, or bind/unbind an explicit planning project
 store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH --dry-run | --confirm TOKEN] --json
 doctor [--agent ID] [--json]   Check project configuration and local execution tools
+doctor --openspec [--change ID] [--update-preview] [--json]   Inspect planning health only
 planning-rules --agent ID      Show versioned model/effort/context planning guidance (codex, claude, copilot)
 feature <action> <change>      Manage an opt-in feature lifecycle
   start | adopt | status      Register or inspect a feature
