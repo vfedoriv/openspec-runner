@@ -13,7 +13,8 @@ import { git, json, repository } from "./system.js";
 import type { MergeInput } from "./coordination-delivery.js";
 import { resolveBoundExecutionContext } from "./execution-context.js";
 
-export const linkedHelp = `coordination <action> <feature> --store CHECKOUT --map MAP [--json]
+export const linkedHelp = `Shared lifecycle options: --store CHECKOUT --feature ID --expected-head SHA [--component ID --assignment ID]
+coordination <action> <feature> --store CHECKOUT --map MAP [--json]
   init --file MANIFEST | status [--revision SHA]
   inspect --kind approval|assignment|submission|event --record ID [--revision SHA]
   approve [--references FILE] [--contract-revision SHA] --approved-by LABEL

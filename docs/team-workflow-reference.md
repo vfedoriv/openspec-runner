@@ -759,3 +759,69 @@ Public lifecycle operations append their own history; preview and launch dry-run
 create no attempts or jobs. Observations cover local authoritative refs, registered
 checkouts and explicitly mapped repositories; unavailable remote evidence cannot
 be inferred as safe or silently omitted from affected work.
+
+## Lifecycle decisions and recovery
+
+Use these commands for an operation already reserved by the coordinator.
+This release provides the receipt protocol. It does not start a workflow,
+execute an instruction, contact a tracker, or grant additional permissions.
+
+```sh
+node bin/openspec-runner.js lifecycle history demo --json
+node bin/openspec-runner.js lifecycle list demo --json
+```
+
+For example, history on a checkout with no reservations returns
+
+```json
+{
+  "change": "demo",
+  "operations": []
+}
+```
+
+Each operation includes its revision and either a pending action or
+`pending: null`. History also includes ordered events. Copy the entire pending
+`key` and numeric `revision` into a JSON file and add an `actor` label.
+Add only the fields for the command in the table. Actor labels identify the
+coordinator's recorded claims. The label alone does not authenticate a person.
+Record a user's actual answer before accepting a suggestion.
+
+| Command | Additional JSON fields | Effect |
+|---|---|---|
+| decide | `"decision": "accept"` or `"decision": "decline"` | Make the suggestion ready or advance past it |
+| claim | None | Reserve the first ready action and return its private instructions once |
+| report | `"outcome": "done"` or `"outcome": "failed"`, plus `"evidence": "issue-42"` | Record the claimant's result |
+| recover | `"resolution": "confirm-done"`, `"skip"` or `"retry"`, plus `"evidence": "issue-42"` and `"reason": "verified-existing-update"` | Resolve an interrupted claim or failure |
+
+Use short, nonsecret reference IDs for actor, evidence and reason. Start with
+an ASCII letter or digit and use at most 96 characters including letters,
+digits and `._@#-`. Keep transcripts, credentials and paths out of these fields.
+
+```sh
+node bin/openspec-runner.js lifecycle decide demo --operation apply --file decision.json --dry-run --json
+node bin/openspec-runner.js lifecycle decide demo --operation apply --file decision.json --confirm "$TOKEN" --json
+```
+
+Use the top-level token from that exact dry run for `TOKEN`. The pending
+token describes the current state only. Repeat the preview and confirmation
+with a fresh file for each command. Stale answers exit 1. Keep successful
+claim output private. The coordinator must check authorization before acting.
+
+If a tracker update may have succeeded before a crash, inspect history and
+the tracker first. Leave the claim pending while the outcome is unknown.
+Use `recover` with `confirm-done` and the existing update reference if verified.
+Use `skip` when the instruction permits continuing, or `retry` only after
+checking that repeating is safe. Recovery records uncertainty before resolving
+an interrupted claim. Retry makes the action ready for a separate claim.
+A receipt cannot guarantee exactly-once delivery to an external service.
+
+For shared operations add `--store CHECKOUT --feature ID --expected-head SHA`
+to every command. Include both `--component ID --assignment ID` for a component.
+Use the current committed Store HEAD and refresh it after each publication.
+Only the selected checkout holds the pinned instructions. Other clones can
+inspect published state offline. Synchronize both checkouts before an explicit
+coordinator handoff. The integration API requires both paths to be accessible
+together and rejects outstanding claims or uncertainty. If a publication is
+uncertain, preserve the private journal and reconcile the exact intent with
+the committed record before resuming. Never delete a journal to force a retry.

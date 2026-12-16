@@ -151,9 +151,19 @@ export function histories(owner: LifecycleOwner): History[] {
   });
 }
 
+// Resolving a lost claim records uncertainty first. A crash between the
+// two writes leaves a recoverable queue and invalidates the original answer.
+function steps(event: ActionEvent): ActionEvent[] {
+  if (event.from !== "claimed" || event.reason === undefined) return [event];
+  return [
+    { key: event.key, revision: event.revision, actor: event.actor, from: "claimed", to: "uncertain" },
+    { ...event, from: "uncertain", revision: event.revision + 1 },
+  ];
+}
+
 function tokenFor(owner: LifecycleOwner, queue: Queue, event: ActionEvent) {
   validateEvent(event);
-  transition(queue, event);
+  steps(event).reduce(transition, queue);
   return stableDigest({ value: { start: portableStart(queue), event,
     authority: owner.kind === "shared" ? [owner.expectedHead, hashParts(owner.store.root)] : hashParts(owner.stateDir) } });
 }
@@ -196,8 +206,9 @@ function publish(owner: Shared, path: string, journal: Omit<Journal, "checksum">
   const intent = { journal, input, expectedHead, completed: false };
   atomic(path, intent);
   save(owner, journal);
-  store.writeRecord({ record: input, expectedHead });
+  const result = store.writeRecord({ record: input, expectedHead });
   atomic(path, { input, expectedHead, completed: true });
+  return result.head;
 }
 
 function assertSettled(path?: string) {
@@ -227,11 +238,20 @@ export function appendAction(owner: LifecycleOwner, event: ActionEvent, token: s
     assertSettled(path);
     const prior = inspect(owner, event.key.operationId, true);
     if (!prior || tokenFor(owner, prior.queue, event) !== token) throw new Error("Invalid lifecycle confirmation");
-    const queue = transition(prior.queue, event);
-    const body = { version: 1 as const, initial: load(owner, queue.operationId)!.journal.initial, events: [...prior.events, event] };
-    if (owner.kind === "shared") publish(owner, path!, { ...body, checkout: hashParts(owner.store.root) },
-      { type: "lifecycle-transition", event });
-    else save(owner, body);
+    let queue = prior.queue;
+    const initial = load(owner, queue.operationId)!.journal.initial;
+    const events = [...prior.events];
+    let authority = owner;
+    for (const step of steps(event)) {
+      queue = transition(queue, step);
+      events.push(step);
+      const body = { version: 1 as const, initial, events };
+      if (authority.kind === "shared") {
+        const expectedHead = publish(authority, path!, { ...body, checkout: hashParts(authority.store.root) },
+          { type: "lifecycle-transition", event: step });
+        authority = { ...authority, expectedHead };
+      } else save(authority, body);
+    }
     return queue;
   });
 }

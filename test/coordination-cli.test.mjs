@@ -163,3 +163,24 @@ test("coordination CLI read-only record inspection preserves immutable handoff b
   assert.equal(inspected.record.id, "assignment"); assert.equal(inspected.record.owner, "alice"); assert.deepEqual(tree(f.dir), before);
   assert.match(run(f.root, [...args, "--confirm", "bad"], 1).error, /not supported/);
 });
+
+test("shared lifecycle CLI binds the checkout HEAD and active assignment", async t => {
+  const f = coordinationFixture(t, { unchecked: false });
+  await f.approve(); f.assign();
+  const { startQueue, sharedOwner } = await import("../dist/lifecycle-journal.js");
+  const { buildQueue } = await import("../dist/lifecycle-actions.js");
+  const store = f.c.store;
+  const owner = sharedOwner(store, store.readSnapshot().head, "api", "assignment");
+  const q = buildQueue(owner.scope, "apply", "before", [{ id: "sync", title: "Sync", mode: "auto", instructions: "Private" }]);
+  startQueue(owner, q);
+  const args = ["demo", "--store", f.storeRoot, "--feature", "feature", "--component", "api", "--expected-head", store.readSnapshot().head, "--assignment"];
+  const list = ["lifecycle", "history", ...args];
+  run(f.root, [...list, "other"], 1);
+  assert.equal(run(f.root, [...list, "assignment"]).operations[0].pending.state, "ready");
+  const file = join(f.dir, "claim.json");
+  writeFileSync(file, JSON.stringify({ key: q.actions[0].key, actor: "alice", revision: 0 }));
+  const claim = ["lifecycle", "claim", ...args, "assignment", "--file", file, "--operation", "apply"];
+  const preview = run(f.root, [...claim, "--dry-run"]);
+  assert.equal(run(f.root, [...claim, "--confirm", preview.token]).instructions, "Private");
+  run(f.root, [...claim, "--confirm", preview.token], 1);
+});
