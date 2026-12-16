@@ -55,7 +55,7 @@ function checkAuthority(owner: Shared) {
   }
 }
 
-function safe(root: string, ...parts: string[]) {
+export function safe(root: string, ...parts: string[]) {
   let path = resolve(root);
   for (const part of ["", ...parts]) {
     path = resolve(path, part);
@@ -67,7 +67,7 @@ function safe(root: string, ...parts: string[]) {
   return path;
 }
 
-function directory(owner: LifecycleOwner) {
+export function directory(owner: LifecycleOwner) {
   const root = owner.kind === "local" ? owner.stateDir : repository(owner.store.root).stateDir;
   return safe(root, "openspec-actions", hashParts(owner.scope));
 }

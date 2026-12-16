@@ -1,3 +1,4 @@
+import { creation } from "./lifecycle-workflow.js";
 import { parseArgs } from "node:util";
 import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -52,6 +53,7 @@ function request(verb: string, path: string, queue: Queue): ActionEvent {
 
 export function lifecycleCommand(args: string[], cwd: string): void {
   const { values: v, positionals, tokens } = parseArgs({ args, allowPositionals: true, tokens: true, options: {
+    kind: { type: "string" }, outcome: { type: "string" }, preset: { type: "string" }, schema: { type: "string" },
     json: { type: "boolean" }, "dry-run": { type: "boolean" }, confirm: { type: "string" },
     operation: { type: "string" }, file: { type: "string" }, store: { type: "string" },
     feature: { type: "string" }, "expected-head": { type: "string" }, component: { type: "string" }, assignment: { type: "string" },
@@ -75,6 +77,15 @@ export function lifecycleCommand(args: string[], cwd: string): void {
   }
   const head = () => owner.kind === "shared" ? owner.store.readSnapshot().head : undefined;
   const print = (result: object) => console.log(JSON.stringify(result, null, 2));
+  if (verb === "start" || verb === "advance") {
+    if (v.file || !v.operation || !!v.confirm === !!v["dry-run"] || (verb === "start" ? v.kind !== "create" : v.kind))
+      throw new Error("Expected workflow kind at start, --operation and either --dry-run or --confirm");
+    const result = creation(owner, cwd, v.operation, verb === "start", { preset: v.preset, schema: v.schema }, v.outcome, v.confirm);
+    if ("status" in result && (result.status === "inspect" || result.status === "failed" ||
+        "key" in result && result.key.hook.endsWith(".before"))) process.exitCode = 1;
+    return print(result);
+  }
+  if (v.kind || v.outcome || v.schema || v.preset) throw new Error("Unexpected workflow option");
   if (verb === "list" || verb === "history") {
     if (v.file || v.operation || v.confirm || v["dry-run"]) throw new Error("Unexpected lifecycle read option");
     const operations = histories(owner).map(({ queue, events }) => ({
