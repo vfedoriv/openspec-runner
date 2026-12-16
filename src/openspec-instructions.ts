@@ -88,7 +88,7 @@ export function readInstructionResponse(cwd: string, kind: "apply" | "archive" |
   if (raw.changeName !== undefined && change !== undefined && raw.changeName !== change) throw new Error("OpenSpec instruction change does not match selected change");
   if (raw.preset !== undefined && raw.preset !== approved?.preset?.name) throw new Error("Configured presets are unsupported for new runner operations; renew approval after removing the preset");
   if (approved && (raw.preset !== approved.preset?.name || raw.schemaName !== undefined && raw.schemaName !== approved.schema || instructionDigest(decoded) !== instructionDigest(approved[kind === "create" ? "apply" : kind]))) throw new Error("OpenSpec instructions changed since approval; renew approval");
-  if (decoded.before.length || decoded.completed.length) throw new Error("Lifecycle actions are unsupported for new runner operations; resolve through upstream OpenSpec and renew approval");
+  if (!approved && (decoded.before.length || decoded.completed.length)) throw new Error("Lifecycle actions are unsupported for new runner operations; resolve through upstream OpenSpec and renew approval");
   if (kind === "apply" && raw.taskTrackingConfigured === false) throw Object.assign(new Error("Unsupported task source; use a schema with apply.tracks: tasks.md and numbered checkboxes"), { code: "unsupported-task-source" });
   if (kind === "apply" && !["ready", "all_done"].includes(raw.state)) throw new Error(`OpenSpec is not ready: ${raw.instruction ?? raw.state}`);
   return raw;

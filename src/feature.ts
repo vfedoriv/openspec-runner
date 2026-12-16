@@ -1,3 +1,4 @@
+import { workflowStatus } from "./lifecycle-workflow.js";
 import { saveInventory } from "./plan-diff.js";
 import { scopedInstructionPrompt } from "./openspec-snapshot.js";
 import { readOperation } from "./openspec-instructions.js";
@@ -296,7 +297,7 @@ export class Feature {
     if (s.delegated && s.phase === "awaiting-final-approval") next[s.phase] = "Export the reviewed component receipt to the coordinator";
     const implementationAction = s.phase === "implementing" ? nextAction
       : s.phase === "awaiting-plan-approval" && nextAction?.blocker ? { blocker: nextAction.blocker } : undefined;
-    return { ...s, blocker, tasks, ...(planDiff ? { planDiff } : {}), nextAction: implementationAction, recovery: this.recovery(change),
+    return { ...s, ...(!s.delegated && workflowStatus(this.repo.root, change, s.approval?.instructions)), blocker, tasks, ...(planDiff ? { planDiff } : {}), nextAction: implementationAction, recovery: this.recovery(change),
       next: s.jobs.some(featureActive) ? "Inspect the active job and its saved worker command" : next[s.phase], integration: r?.integration, head: r?.head,
       findings: s.jobs.filter(j => j.role === "review").at(-1)?.report?.findings ?? [], cleanup: r?.cleanupResults };
   }

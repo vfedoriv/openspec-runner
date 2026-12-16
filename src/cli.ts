@@ -41,7 +41,7 @@ execution-settings <change> --file PATCH [--dry-run | --confirm TOKEN]
 model-policy [--store PATH [--component ID]] [--file PATCH (--dry-run | --confirm TOKEN) | --change CHANGE --check] --json
 recommend-models CHANGE [--store PATH [--component ID]] --json
 planning-supplement --agent ID [scope] [--file PATCH [--create] | --pointer PATH | --remove-pointer] [--dry-run | --confirm TOKEN] --json
-lifecycle start CHANGE --kind create [--preset NAME | --schema NAME] --operation ID (--dry-run | --confirm TOKEN) --json
+lifecycle start CHANGE --kind create|apply [--preset NAME | --schema NAME] --operation ID (--dry-run | --confirm TOKEN) --json
 lifecycle advance CHANGE --operation ID [--outcome created|failed] (--dry-run | --confirm TOKEN) --json
 lifecycle list|history CHANGE --json
 lifecycle decide|claim|report|recover CHANGE --operation ID --file INPUT (--dry-run | --confirm TOKEN) --json
@@ -696,7 +696,7 @@ export async function main(args = process.argv.slice(2)) {
   } catch (e: any) {
     const message = String(e.message).replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
     console.error(
-      jsonOutput ? JSON.stringify({ error: message, ...(e.code === "stale-preview" || /stale/i.test(message) && ["model-policy", "planning-supplement"].includes(args[0]) ? { code: "stale-preview" } : {}) }) : `Error: ${message}`,
+      jsonOutput ? JSON.stringify({ error: message, ...(e.gate ? { lifecycle: e.gate } : {}), ...(e.code === "stale-preview" || /stale/i.test(message) && ["model-policy", "planning-supplement"].includes(args[0]) ? { code: "stale-preview" } : {}) }) : `Error: ${message}`,
     );
     process.exitCode = e.exitCode === 130 || e.exitCode === 143 ? e.exitCode : 1;
   }

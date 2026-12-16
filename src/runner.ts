@@ -1,3 +1,6 @@
+import { applyGate, hasActions, requireClear, workflowStatus } from "./lifecycle-workflow.js";
+import { localOwner } from "./lifecycle-journal.js";
+import { hashParts } from "./lifecycle-actions.js";
 import { readPlanDiff } from "./plan-diff-cli.js";
 import { readInventory, saveInventory } from "./plan-diff.js";
 import { decodeInstructionSnapshot, scopedInstructionPrompt, assertExecutableInstructions, type InstructionSnapshot } from "./openspec-snapshot.js";
@@ -510,6 +513,7 @@ export class Runner {
     return {
       change,
       feature,
+      lifecycle: feature?.delegated ? undefined : workflowStatus(this.repo.root, change, record?.instructions).lifecycle,
       agent: p.agent,
       harness: p.agent,
       batches: s?.batches,
@@ -732,6 +736,9 @@ export class Runner {
         throw new Error("Launch policy changed during provider preflight; preview again");
       if (expectedLaunch && launchIdentity(preview, defaults) !== expectedLaunch)
         throw new Error("Launch settings changed; preview and review again");
+      const pinned = this.resolveInstructions(change);
+      if (!checkedFeature?.delegated && pinned && hasActions(pinned.apply))
+        requireClear(applyGate(localOwner(this.repo.root, change), change, hashParts(p.fingerprint, pinned.digest), "ready"));
       this.ensureRuntimeExcluded();
       let s = this.read(change);
       if (!s) {
@@ -1456,6 +1463,11 @@ export class Runner {
     if (mode === "abort") return result;
     try {
       const state = this.requireState(change), plan = this.plan(change);
+      if (state.instructions && hasActions(state.instructions.apply) && !readFeature(this.repo.stateDir, change)?.delegated &&
+          plan.tasks.every(t => this.satisfied(state, t.id))) {
+        const gate = applyGate(localOwner(this.repo.root, change), change, hashParts(state.fingerprint, state.instructions.digest), "all_done");
+        if (gate.status === "pending") Object.assign(result, { lifecycle: gate });
+      }
       if (state.cleanupBatch?.some(id => !this.satisfied(state, id))) return result;
       if (plan.config.cleanup === "manual") {
         this.lock(() => {

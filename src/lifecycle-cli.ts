@@ -1,4 +1,5 @@
-import { creation } from "./lifecycle-workflow.js";
+import { Runner } from "./runner.js";
+import { creation, localApply, isApply } from "./lifecycle-workflow.js";
 import { parseArgs } from "node:util";
 import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -78,9 +79,11 @@ export function lifecycleCommand(args: string[], cwd: string): void {
   const head = () => owner.kind === "shared" ? owner.store.readSnapshot().head : undefined;
   const print = (result: object) => console.log(JSON.stringify(result, null, 2));
   if (verb === "start" || verb === "advance") {
-    if (v.file || !v.operation || !!v.confirm === !!v["dry-run"] || (verb === "start" ? v.kind !== "create" : v.kind))
+    if (v.file || !v.operation || !!v.confirm === !!v["dry-run"] || (verb === "start" ? !["create", "apply"].includes(v.kind ?? "") : v.kind))
       throw new Error("Expected workflow kind at start, --operation and either --dry-run or --confirm");
-    const result = creation(owner, cwd, v.operation, verb === "start", { preset: v.preset, schema: v.schema }, v.outcome, v.confirm);
+    const apply = v.kind === "apply" || verb === "advance" && isApply(owner, v.operation);
+    if (apply && (v.preset || v.schema || v.outcome)) throw new Error("Unexpected Apply option");
+    const result = apply ? localApply(owner, new Runner(cwd), change, v.operation, verb === "start", v.confirm) : creation(owner, cwd, v.operation, verb === "start", { preset: v.preset, schema: v.schema }, v.outcome, v.confirm);
     if ("status" in result && (result.status === "inspect" || result.status === "failed" ||
         "key" in result && result.key.hook.endsWith(".before"))) process.exitCode = 1;
     return print(result);

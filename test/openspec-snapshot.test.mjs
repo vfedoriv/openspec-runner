@@ -97,5 +97,5 @@ test("schema defaults and renamed templates change the source digest",t=>{
 test("captured lifecycle actions remain readable but cannot enter worker prompts",()=>{
  const snapshot=codec.createInstructionSnapshot({version:1,schema:'spec-driven',context:[],rules:{},apply:{before:[{id:'check',mode:'auto',title:'Check',instructions:'Do a check'}],completed:[],guidance:[]},archive:{before:[],completed:[],guidance:[]}});
  assert.equal(codec.decodeInstructionSnapshot(snapshot).apply.before.length,1);
- assert.throws(()=>codec.scopedInstructionPrompt(snapshot,snapshot.digest),/lifecycle|unsupported/i);
+ assert.doesNotMatch(codec.scopedInstructionPrompt(snapshot,snapshot.digest),/Do a check/);
 });

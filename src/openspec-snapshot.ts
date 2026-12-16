@@ -74,7 +74,7 @@ export function createInstructionSnapshot(body: Omit<InstructionSnapshot, "diges
 export function assertExecutableInstructions(snapshot?: InstructionSnapshot): void {
   if (!snapshot) return;
   const decoded = decodeInstructionSnapshot(snapshot);
-  if (decoded.apply.before.length || decoded.apply.completed.length || decoded.archive.before.length || decoded.archive.completed.length) throw new Error("Lifecycle actions are unsupported until the lifecycle workflow rollout");
+  if (decoded.archive.before.length || decoded.archive.completed.length) throw new Error("Lifecycle actions are unsupported until the lifecycle workflow rollout");
 }
 
 /** Guidance is scoped data; upstream task-management instructions are never forwarded. */
