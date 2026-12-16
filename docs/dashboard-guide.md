@@ -1007,7 +1007,7 @@ and recovery records remain available; doctor reports problems without running a
 
 In Store settings press **o** for OpenSpec health. **Tab** cycles projects and known changes, including imported scopes. **r** explicitly inspects the selected scope. **u** includes an informational update preview. Either may warm upstream caches or need credentials. **↑↓** scroll and **Esc** closes and cancels. Newer collector observations mark the cached report stale.
 
-Use **h** to read lifecycle history for a local change or a refreshed imported assignment. This never claims actions. The summary omits action text. Review evidence before deciding through the CLI. For binding repairs use **m** in Store settings, cycle to bind or unbind, enter absolute paths, press **p** to preview, and confirm only that preview with Enter.
+Use **h** to read lifecycle history for a local change, a refreshed shared feature or an imported assignment. Imported health shows current checkout settings alongside the assignment comparison. This never claims actions. The summary omits action text. Review evidence before deciding through the CLI. For binding repairs use **m** in Store settings, cycle to bind or unbind, enter absolute paths, press **p** to preview, and confirm only that preview with Enter.
 
 ### Local lifecycle declarations and preset review
 

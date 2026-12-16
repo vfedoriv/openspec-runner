@@ -64,3 +64,32 @@ test("local action editor stages explicit declarations and extraction is review 
   assert.deepEqual(review.changedFiles, []);
   assert.match(review.lines.join(" "), /openspec.*preset.*extract.*my collection.*changes\/demo.*approval/);
 });
+
+const shared = {
+  repository: { root: "/repo" }, features: [],
+  settings: { targets: [{
+    selection: { storeRoot: "/store" },
+    references: [{ featureId: "team", change: "demo" }, { featureId: "other", change: "demo" }],
+  }] },
+};
+test("shared health and history retain the feature owner for identical change names", async () => {
+  const { openSpecChoices } = await import("../dist/dashboard-openspec.js");
+  const choices = openSpecChoices(shared).filter(c => c.change);
+  assert.deepEqual(choices.map(c => c.featureId), ["team", "other"]);
+  const { scope, change, featureId } = choices[0];
+  const health = planningCommand(scope, "codex", { resource: "health", change, featureId });
+  assert.deepEqual(health.argv, ["doctor", "--openspec", "--store", "/store", "--feature", "team", "--change", "demo", "--json"]);
+  const history = { resource: "history", change, featureId };
+  assert.throws(() => planningCommand(scope, "codex", history));
+  const command = planningCommand(scope, "codex", { ...history, head: "abc" });
+  assert.deepEqual(command.argv, ["lifecycle", "history", "demo", "--store", "/store", "--feature", "team", "--expected-head", "abc", "--json"]);
+  assert.equal(command.mutation, false);
+});
+
+test("imported health labels current settings separately from assignment evidence", async () => {
+  const { openSpecChoices } = await import("../dist/dashboard-openspec.js");
+  const executionSelection = { store: "/store", feature: "team", component: "api", change: "demo", assignment: "id" };
+  const { scope } = openSpecChoices({ ...shared, executionSelection }).find(c => c.scope.pinned);
+  assert.match(scope.label, /current settings.*assignment.*team\/api/i);
+  assert.doesNotMatch(scope.label, /approved snapshot/i);
+});

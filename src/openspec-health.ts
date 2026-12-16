@@ -119,7 +119,7 @@ export function inspectOpenSpecHealth(cwd: string, change?: string, updatePrevie
         if (result.files.length >= 100) { add("files", "warning", "Active change inventory truncated"); break; }
       }
     }
-    add("explicit", "ok", `Project schema: ${local.schema ?? "unset"}, rule groups: ${Object.keys(local.rules ?? {}).length}`);
+    add("explicit", "ok", `Current project schema: ${local.schema ?? "unset"}, rule groups: ${Object.keys(local.rules ?? {}).length}`);
     if (local.lifecycle !== undefined && !lifecycle || presetLinks(local.presets).length && !presets)
       throw Error("Unsupported declarations");
     if (!change) {
@@ -128,7 +128,7 @@ export function inspectOpenSpecHealth(cwd: string, change?: string, updatePrevie
     }
     const snapshot = resolveInstructionSnapshot(root!, change, execute, options.repositories);
     const selected = snapshot ?? inspectPreset(root!, change, execute, options.repositories);
-    add("schema", "ok", `Effective: ${selected.schema}, rule groups: ${Object.keys(snapshot?.rules ?? local.rules ?? {}).length}`);
+    add("schema", "ok", `Current effective schema: ${selected.schema}, rule groups: ${Object.keys(snapshot?.rules ?? local.rules ?? {}).length}`);
     const preset = snapshot?.preset;
     add("preset", "ok", preset ? `${preset.name} @ ${preset.sha ?? preset.contentDigest}` : "No selected preset");
   });
@@ -139,7 +139,7 @@ export function inspectOpenSpecHealth(cwd: string, change?: string, updatePrevie
     const diff = planDiffCommand(["diff", change, ...scope], store ? options.implementation ?? cwd : root!);
     if (diff.errors?.length) add("plan", "error", diff.errors.join(" ").slice(0, 500));
     add("drift", diff.errors?.length ? "error" : diff.baseline !== "verified" ? "unknown" : diff.entries.length ? "warning" : "ok",
-      `${diff.baseline} baseline, ${diff.entries.length} differences, external: ${diff.external}, next: ${diff.next}`,
+      `${scope.length ? "Assignment" : "Local"} · ${diff.baseline} baseline, ${diff.entries.length} differences, external: ${diff.external}, next: ${diff.next}`,
       shellCommand(["openspec-runner", "plan", "diff", change, ...scope, "--json"]));
   });
   if (!change || store && (!feature || !!component !== !!assignment)) add("actions", "unknown", "Select a change and matching lifecycle owner");

@@ -27,17 +27,19 @@ export function planningCommand(scope: PlanningScope, harness: PolicyHarness, re
   if (operation === "apply" && !request.token || operation !== "apply" && request.token) throw new Error("Save requires the exact reviewed preview token");
   const scopeArgs = selection.kind === "store" ? ["--store", selection.storeRoot, ...(selection.componentId ? ["--component", selection.componentId] : [])] : [];
   const pinned = scope.pinned ? ["--feature", scope.pinned.feature, "--assignment", scope.pinned.assignment, "--change", scope.pinned.change] : [];
+  const shared = selection.kind === "store" && !selection.componentId && !scope.pinned && request.featureId
+    ? ["--feature", request.featureId] : [];
   let argv: string[];
   switch (request.resource) {
     case "health":
       if (operation !== "read") throw Error("Health is read-only");
-      argv = ["doctor", "--openspec", ...scopeArgs, ...pinned, ...(!scope.pinned && request.change ? ["--change", request.change] : []),
+      argv = ["doctor", "--openspec", ...scopeArgs, ...shared, ...pinned, ...(!scope.pinned && request.change ? ["--change", request.change] : []),
         ...(request.updatePreview ? ["--update-preview"] : [])];
       break;
     case "history":
-      if (operation !== "read" || !request.change || selection.kind === "store" && (!scope.pinned || !request.head || scope.pinned.change !== request.change))
+      if (operation !== "read" || !request.change || selection.kind === "store" && (!request.head || (scope.pinned ? scope.pinned.change !== request.change : !shared.length)))
         throw Error("Choose a change and verified lifecycle scope");
-      argv = ["lifecycle", "history", request.change, ...scopeArgs, ...pinned.slice(0, -2), ...(scope.pinned ? ["--expected-head", request.head!] : [])];
+      argv = ["lifecycle", "history", request.change, ...scopeArgs, ...shared, ...pinned.slice(0, -2), ...(selection.kind === "store" ? ["--expected-head", request.head!] : [])];
       break;
     case "assignments": throw new Error("Assignments use the read-only module transport");
     case "policy": argv = ["model-policy", ...scopeArgs, ...pinned]; break;

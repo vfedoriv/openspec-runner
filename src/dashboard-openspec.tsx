@@ -80,28 +80,53 @@ type ViewProps = {
   snapshot: DashboardSnapshot; signal: AbortSignal; target?: SettingsTarget;
   onClose(): void; run?: typeof runDashboardPlanning;
 };
+type HealthChoice = { scope: PlanningScope; change?: string; featureId?: string };
+
+export function openSpecChoices(snapshot: DashboardSnapshot): HealthChoice[] {
+  const choices: HealthChoice[] = [];
+  for (const scope of planningScopes(snapshot)) {
+    const selection = scope.selection;
+    if (scope.pinned) {
+      const { feature, component, change } = scope.pinned;
+      choices.push({ scope: { ...scope, label: `Current settings · assignment evidence ${feature}/${component}` }, change });
+      continue;
+    }
+    if (selection.kind === "local") {
+      const changes = [snapshot.setup?.scopedChange, ...snapshot.features.filter(f => !f.executionScope).map(f => f.change)];
+      for (const change of new Set(changes)) if (change) choices.push({ scope, change });
+    } else {
+      const owners = new Map<string, HealthChoice>();
+      for (const target of snapshot.settings?.targets ?? []) {
+        const { storeRoot, componentId, change } = target.selection;
+        if (storeRoot !== selection.storeRoot || componentId !== selection.componentId) continue;
+        if (change) owners.set(change, { scope, change });
+        for (const ref of target.references ?? []) {
+          if (componentId) owners.set(ref.change, { scope, change: ref.change });
+          else owners.set(JSON.stringify([ref.featureId, ref.change]), {
+            scope: { ...scope, label: `Shared Store · ${ref.featureId}` }, change: ref.change, featureId: ref.featureId,
+          });
+        }
+      }
+      choices.push(...owners.values());
+    }
+    choices.push({ scope });
+  }
+  return choices;
+}
+
 export function OpenSpecView(props: ViewProps) {
   const { snapshot, target } = props;
-  const choices: { scope: PlanningScope; change?: string }[] = [];
-  for (const scope of planningScopes(snapshot)) {
-    const s = scope.selection;
-    const changes = scope.pinned ? [scope.pinned.change] : s.kind === "local"
-      ? [snapshot.setup?.scopedChange, ...snapshot.features.filter(f => !f.executionScope).map(f => f.change)]
-      : (snapshot.settings?.targets ?? []).filter(t => t.selection.storeRoot === s.storeRoot && t.selection.componentId === s.componentId)
-        .flatMap(t => [t.selection.change, ...t.references?.map(r => r.change) ?? []]);
-    for (const change of new Set(changes.filter(Boolean))) choices.push({ scope, change });
-    if (!scope.pinned) choices.push({ scope });
-  }
-  const [index, setIndex] = useState(() => Math.max(0, choices.findIndex(({ scope, change }) =>
+  const choices = openSpecChoices(snapshot);
+  const [index, setIndex] = useState(() => Math.max(0, choices.findIndex(({ scope, change, featureId }) =>
     scope.selection.kind === "store" && scope.selection.storeRoot === target?.selection.storeRoot &&
-    scope.selection.componentId === target.selection.componentId && (!target.selection.change || target.selection.change === change))));
+    scope.selection.componentId === target.selection.componentId && (!target.selection.featureId || target.selection.featureId === featureId) && (!target.selection.change || target.selection.change === change))));
   const selected = choices[index % choices.length];
   return <Observation key={JSON.stringify([snapshot.repository.root, snapshot.storeContext, selected])} {...props} {...selected}
     onNext={() => setIndex((index + 1) % choices.length)} />;
 }
 
-function Observation({ snapshot, signal, scope, change, onClose, onNext, run = runDashboardPlanning }: ViewProps & {
-  scope: PlanningScope; change?: string; onNext(): void;
+function Observation({ snapshot, signal, scope, change, featureId, onClose, onNext, run = runDashboardPlanning }: ViewProps & HealthChoice & {
+  onNext(): void;
 }) {
   const [health, setHealth] = useState<OpenSpecHealth>();
   const [message, setMessage] = useState("");
@@ -119,7 +144,7 @@ function Observation({ snapshot, signal, scope, change, onClose, onNext, run = r
     setMessage("Reading…"); setDetail(undefined);
     try {
       const value = await run(snapshot.repository.root, scope, "codex", {
-        resource: history ? "history" : "health", change, head: health?.head, updatePreview,
+        resource: history ? "history" : "health", change, featureId, head: health?.head, updatePreview,
       }, current.signal);
       if (current.signal.aborted) return;
       if (history) {
