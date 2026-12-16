@@ -328,10 +328,14 @@ export class Runner {
   verifyCapturedInstructions(change: string, attempt: Pick<TaskAttempt, "instructionDigest" | "instructionObservation" | "path">) {
     const state = this.requireState(change);
     assertExecutableInstructions(state.instructions);
-    if (state.instructions && hasActions(state.instructions.apply) && !readFeature(this.repo.stateDir, change)?.delegated)
-      requireClear(applyGate(localOwner(this.repo.root, change), change, hashParts(state.fingerprint, state.instructions.digest), "ready"));
     if (state.instructions?.digest !== attempt.instructionDigest) throw new Error("Attempt instruction digest differs from current approval");
     if (attempt.instructionObservation && this.instructionObservation(change, attempt.path) !== attempt.instructionObservation) throw new Error("Local instruction sources changed; renew approval before resuming");
+  }
+  private verifyTaskInstructions(change: string, attempt: TaskAttempt) {
+    this.verifyCapturedInstructions(change, attempt);
+    const state = this.requireState(change);
+    if (state.instructions && hasActions(state.instructions.apply) && !readFeature(this.repo.stateDir, change)?.delegated)
+      requireClear(applyGate(localOwner(this.repo.root, change), change, hashParts(state.fingerprint, state.instructions.digest), "ready"));
   }
   private assertPlanCommitted(plan: Plan, ref = "HEAD") {
     if (!this.execution) assertCommitted(this.repo.root, plan, ref);
@@ -515,7 +519,7 @@ export class Runner {
     return {
       change,
       feature,
-      lifecycle: feature?.delegated ? undefined : workflowStatus(this.repo.root, change, record?.instructions).lifecycle,
+      lifecycle: feature?.delegated ? undefined : workflowStatus(this.repo.root, change, record?.instructions, !!s && p.tasks.every(t => this.satisfied(s, t.id))).lifecycle,
       agent: p.agent,
       harness: p.agent,
       batches: s?.batches,
@@ -1004,7 +1008,7 @@ export class Runner {
     assertObservedModelPolicy(a);
     if (a.agent === "copilot-vscode" && (a.worker || a.session)) return undefined;
     if (!a.session) return this.workerCommand(change, a);
-    this.verifyCapturedInstructions(change, a);
+    this.verifyTaskInstructions(change, a);
     if (a.agent === "claude" && !a.identityConfirmed) return undefined;
     const harness = getHarness(a.agent ?? "codex");
     if (harness.id === "copilot") {
@@ -1034,7 +1038,7 @@ export class Runner {
   }
   async worker(change: string, task: string, id: string) {
     const captured = this.requireState(change).attempts.find(attempt => attempt.id === id);
-    if (captured) this.verifyCapturedInstructions(change, captured);
+    if (captured) this.verifyTaskInstructions(change, captured);
     this.assertExecutionAuthority(change);
     const prepared = this.lock(() => {
       if (readFeature(this.repo.stateDir, change))
@@ -1118,7 +1122,7 @@ export class Runner {
               (current.fingerprint !== feature.approval!.fingerprint || !feature.approval!.tasks[task] ||
                 settingsIdentity(current.settings, current.modelPolicy) !== settingsIdentity(feature.approval!.tasks[task], feature.approval!.modelPolicy)))
             throw new Error("Worker snapshot changed during provider discovery; inspect the saved reservation");
-          this.verifyCapturedInstructions(change, current);
+          this.verifyTaskInstructions(change, current);
           assertObservedModelPolicy(current);
         }),
       );
@@ -1460,16 +1464,23 @@ export class Runner {
         delete s.transaction;
         this.save(s);
       }
-      return { branch: s.integration.branch, path, head: s.head };
+      const integrated = { branch: s.integration.branch, path, head: s.head };
+      if (s.instructions && hasActions(s.instructions.apply) && !readFeature(this.repo.stateDir, change)?.delegated &&
+          p.tasks.every(t => this.satisfied(s, t.id))) {
+        try {
+          const owner = { ...localOwner(this.repo.root, change), underRunnerLock: true };
+          const lifecycle = applyGate(owner, change, hashParts(s.fingerprint, s.instructions.digest), "all_done");
+          if (lifecycle.status === "pending") return { ...integrated, lifecycle };
+        } catch (error) {
+          return { ...integrated, lifecycle: { status: "inspect", reason: String(error),
+            next: `openspec-runner lifecycle history ${change} --json` } };
+        }
+      }
+      return integrated;
     });
     if (mode === "abort") return result;
     try {
       const state = this.requireState(change), plan = this.plan(change);
-      if (state.instructions && hasActions(state.instructions.apply) && !readFeature(this.repo.stateDir, change)?.delegated &&
-          plan.tasks.every(t => this.satisfied(state, t.id))) {
-        const gate = applyGate(localOwner(this.repo.root, change), change, hashParts(state.fingerprint, state.instructions.digest), "all_done");
-        if (gate.status === "pending") Object.assign(result, { lifecycle: gate });
-      }
       if (state.cleanupBatch?.some(id => !this.satisfied(state, id))) return result;
       if (plan.config.cleanup === "manual") {
         this.lock(() => {

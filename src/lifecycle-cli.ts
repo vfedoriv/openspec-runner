@@ -1,5 +1,5 @@
 import { Runner } from "./runner.js";
-import { creation, localApply, isApply } from "./lifecycle-workflow.js";
+import { creation, localApply, isApply, recoverCompletion } from "./lifecycle-workflow.js";
 import { parseArgs } from "node:util";
 import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -81,6 +81,10 @@ export function lifecycleCommand(args: string[], cwd: string): void {
   if (verb === "start" || verb === "advance") {
     if (v.file || !v.operation || !!v.confirm === !!v["dry-run"] || (verb === "start" ? !["create", "apply"].includes(v.kind ?? "") : v.kind))
       throw new Error("Expected workflow kind at start, --operation and either --dry-run or --confirm");
+    if (owner.kind === "shared") {
+      if (verb !== "advance" || v.preset || v.schema || v.outcome) throw new Error("Shared Apply starts with assignment");
+      return print({ ...recoverCompletion(owner, v.operation, v.confirm), head: head() });
+    }
     const apply = v.kind === "apply" || verb === "advance" && isApply(owner, v.operation);
     if (apply && (v.preset || v.schema || v.outcome)) throw new Error("Unexpected Apply option");
     const result = apply ? localApply(owner, new Runner(cwd), change, v.operation, verb === "start", v.confirm) : creation(owner, cwd, v.operation, verb === "start", { preset: v.preset, schema: v.schema }, v.outcome, v.confirm);

@@ -191,6 +191,11 @@ export class Feature {
     this.assertIdle(s);
     if (!p.tasks.every(t => this.runner.satisfied(r, t.id)))
       throw new Error("Integrate all implementation tasks before review");
+    if (!s.delegated && hasActions(s.approval?.instructions?.apply)) {
+      const { lifecycle } = workflowStatus(this.repo.root, s.change, s.approval?.instructions, true);
+      if (lifecycle?.pending.some(key => key.hook.startsWith("change.apply.")) || lifecycle?.next)
+        throw Object.assign(new Error("Pending lifecycle action before review"), { gate: lifecycle });
+    }
     return { p, r };
   }
   private successful(job: FeatureJob) {
@@ -298,7 +303,7 @@ export class Feature {
     if (s.delegated && s.phase === "awaiting-final-approval") next[s.phase] = "Export the reviewed component receipt to the coordinator";
     const implementationAction = s.phase === "implementing" ? nextAction
       : s.phase === "awaiting-plan-approval" && nextAction?.blocker ? { blocker: nextAction.blocker } : undefined;
-    return { ...s, ...(!s.delegated && workflowStatus(this.repo.root, change, s.approval?.instructions)), blocker, tasks, ...(planDiff ? { planDiff } : {}), nextAction: implementationAction, recovery: this.recovery(change),
+    return { ...s, ...(!s.delegated && workflowStatus(this.repo.root, change, s.approval?.instructions, !!r && Object.keys(s.approval?.tasks ?? {}).every(id => this.runner.satisfied(r, id)))), blocker, tasks, ...(planDiff ? { planDiff } : {}), nextAction: implementationAction, recovery: this.recovery(change),
       next: s.jobs.some(featureActive) ? "Inspect the active job and its saved worker command" : next[s.phase], integration: r?.integration, head: r?.head,
       findings: s.jobs.filter(j => j.role === "review").at(-1)?.report?.findings ?? [], cleanup: r?.cleanupResults };
   }
@@ -836,6 +841,7 @@ export class Feature {
           git(path, "commit", "-m", `Archive OpenSpec feature ${change}\n\n${tx.marker}`);
           head = git(path, "rev-parse", "HEAD");
         }
+        if (tx.phase !== "committing" && tx.phase !== "committed") throw new Error("Premature archive commit; inspect pending actions");
         if (!git(path, "log", "-1", "--format=%B").includes(tx.marker) ||
             git(path, "rev-parse", "HEAD^1") !== tx.before || git(path, "rev-parse", "HEAD^{tree}") !== tx.tree || !clean(path))
           throw new Error("Unexpected archive commit or worktree; inspect before recovery");

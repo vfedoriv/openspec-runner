@@ -36,6 +36,11 @@ test("post-move interruption preserves the receipt and never repeats archive", a
   writeFileSync(spec, "altered after action");
   assert.throws(() => f.archive("demo"), /tree changed/);
   writeFileSync(spec, original);
+  const path = f.runner.read("demo").integration.path;
+  const tx = f.read("demo").archive;
+  git(path, "add", "--all"); git(path, "commit", "-m", tx.marker);
+  assert.throws(() => f.archive("demo"), /before.*commit|premature/i);
+  git(path, "reset", "--soft", tx.before);
   decline(owner);
   assert.equal(f.archive("demo").completed, true);
   assert.equal(getControl().archiveCalls, 1);

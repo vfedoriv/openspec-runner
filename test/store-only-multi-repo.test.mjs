@@ -55,9 +55,10 @@ test("Store CLI delivers three code repositories and archives only the Store", a
       dependencies: id === "web" ? [{ componentId: "api", milestone: "accepted" }] : [],
       settings: { implementation: role, tasks: {}, review: role, repair: role, maxFixRounds: 2, setup: [], verifyIntegration: [["node", "-e", "if(!require('node:fs').existsSync('result.txt'))process.exit(1)"]] } };
   }
-  const lifecycle = process.env.OPENSPEC_TEST_LIFECYCLE === "1";
-  if (lifecycle) f.write("components/api/openspec/config.yaml", "schema: spec-driven\nlifecycle: {}\n");
-  f.write("openspec/config.yaml", "schema: spec-driven\n"); f.write("openspec/changes/shared/tasks.md", "- [ ] 1.1 Deliver feature\n");
+  const sharedActions = process.env.OPENSPEC_TEST_LIFECYCLE === "shared";
+  const lifecycle = sharedActions || process.env.OPENSPEC_TEST_LIFECYCLE === "1";
+  if (lifecycle && !sharedActions) f.write("components/api/openspec/config.yaml", "schema: spec-driven\nlifecycle: {}\n");
+  f.write("openspec/config.yaml", sharedActions ? "schema: spec-driven\nlifecycle: {}\n" : "schema: spec-driven\n"); f.write("openspec/changes/shared/tasks.md", "- [ ] 1.1 Deliver feature\n");
   git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Shared feature plans");
   executable(join(bin, "openspec"), `
 const fs=require('node:fs'),path=require('node:path'),args=process.argv.slice(2),cwd=process.cwd();
@@ -167,7 +168,7 @@ cp.execFileSync(process.execPath,[entry,...(role?['feature','report','demo','--a
     coordinator.importSubmission({ bytes: readFileSync(file), expectedHead: head() });
     assert.doesNotMatch(git(f.storeRoot, "show", `HEAD:components/${id}/openspec/changes/demo/tasks.md`), /\[x\]/);
     await mutate("accept", ["--submission", receipt.record.id], `accept-${id}`);
-    if (lifecycle && id === "api") decline("change.apply.completed");
+    if (lifecycle && !sharedActions && id === "api") decline("change.apply.completed");
     assert.match(git(f.storeRoot, "show", `HEAD:components/${id}/openspec/changes/demo/tasks.md`), /\[x\]/);
   };
   writeFileSync(control, '{"api":true}');
@@ -179,6 +180,7 @@ cp.execFileSync(process.execPath,[entry,...(role?['feature','report','demo','--a
   await reviewTuple("combined");
   const delivered = {};
   for (const id of Object.keys(roots)) { delivered[id] = imported[id].runner.read("demo").head; git(roots[id], "merge", "--ff-only", delivered[id]); await mutate("merge", ["--component", id, "--delivery-commit", delivered[id], "--merge-style", "merge", "--pr-url", `https://example.test/pr/${id}`, "--attested-by", "user"], `merged-${id}`); }
+  if (sharedActions) decline("change.apply.completed");
   await reviewTuple("final"); await mutate("complete", ["--approved-by", "user"]);
   const clone = join(f.dir, "cloned-store"); git(f.dir, "clone", "--quiet", f.storeRoot, clone); git(clone, "config", "openspec-runner.repository", "contracts");
   const cloneMap = { contracts: clone };

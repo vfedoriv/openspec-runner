@@ -99,4 +99,37 @@ test("two local workers release completion only after both integrations", async 
     assert.equal(queue.actions.filter(a => a.key.hook === "change.apply.before").length, 1);
     assert.equal(pending(queue)?.key.hook, a.task === "1.1" ? undefined : "change.apply.completed");
   }
+  const [{ queue }] = histories(owner);
+  assert.throws(() => f.f.jobPreview("demo", "review"), /Pending lifecycle/);
+  const after = { ...event, key: pending(queue).key, revision: queue.revision };
+  appendAction(owner, after, previewAction(owner, after));
+  await f.review();
+  assert.ok(f.f.finalPreview("demo").token);
+});
+
+import { deliveredStoreFixture } from "./helpers/store-coordination-fixture.mjs";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+test("status derives a lost completion from canonical acceptance without replaying acceptance", async t => {
+  const f = await deliveredStoreFixture(t, ["api"], {
+    prepare(f) { f.write("components/api/openspec/config.yaml", "schema: spec-driven\nlifecycle: {}\n"); },
+    execute({cwd,args}) {
+      if (args[0] === "status") return JSON.stringify({schemaName:"spec-driven",root:{source:"nearest",path:cwd},planningHome:{root:cwd},changeRoot:"openspec/changes/demo",artifactPaths:{},artifacts:[{id:"tasks",outputPath:"tasks.md"}]});
+      if (args[0] === "doctor") return '{"references":[]}';
+      if (args[0] === "instructions") return JSON.stringify({state:"all_done",schemaName:"spec-driven",root:{path:cwd},
+        lifecycle:args[1] === "apply" ? { handling:"agent", before:[], completed:[action] } : undefined });
+      return '{"valid":true}';
+    },
+  });
+  const head = f.head();
+  const [missing] = f.c.status().lifecycleRecovery;
+  assert.equal(f.head(), head);
+  const cli = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
+  const advance = (...args) => JSON.parse(execFileSync(process.execPath, [cli, "lifecycle", "advance", "shared",
+    "--store", f.storeRoot, "--expected-head", head, "--feature", "product", "--operation", missing.operationId, "--json", ...args]));
+  const preview = advance("--dry-run");
+  assert.equal(f.head(), head);
+  assert.equal(advance("--confirm", preview.token).key.hook, "change.apply.completed");
+  assert.equal(f.c.status().lifecycleRecovery, undefined);
+  assert.equal(f.c.status().lifecycle.length, 1);
 });

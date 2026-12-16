@@ -7,13 +7,15 @@ import { join, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const cli = fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url));
-function fixture(t, before = [], completed = []) {
+function fixture(t, before = [], completed = [], legacy = false) {
   const cwd = mkdtempSync(join(tmpdir(), "creation-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   execFileSync("git", ["init", "-q"], { cwd });
   execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "--allow-empty", "-qm", "init"], { cwd });
   const response = { lifecycle: { handling: "agent", before, completed } };
   writeFileSync(join(cwd, "openspec"), `#!/bin/sh
+if [ "$1" = --version ]; then echo ${legacy ? "2.1.1" : "2.4.0"}; exit 0; fi
+if [ "$1" = instructions ] && ${legacy}; then echo '{"status":[{"severity":"error","code":"change_error","message":"Missing required option --change"}]}'; exit 1; fi
 if [ "$1" = status ]; then echo '{"changeName":"demo","schemaName":"spec-driven"}'; else echo '${JSON.stringify(response)}'; fi
 `, { mode: 0o755 });
   function run(verb, args, code = 0) {
@@ -58,4 +60,10 @@ test("legacy empty lists need no action receipts", t => {
   assert.equal(run("start").status, "create");
   assert.equal(run("advance", ["--outcome", "created"]).status, "clear");
   assert.deepEqual(run("history").operations, []);
+});
+
+test("verified legacy creation can omit unavailable instructions", t => {
+  const run = fixture(t, [], [], true);
+  assert.equal(run("start").status, "create");
+  assert.equal(run("advance", ["--outcome", "created"]).status, "clear");
 });

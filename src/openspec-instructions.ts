@@ -96,3 +96,17 @@ export function readInstructionResponse(cwd: string, kind: "apply" | "archive" |
 export function readOperation(cwd: string, kind: "apply" | "archive" | "create", change?: string, execute?: OpenSpecExecutor, approved?: InstructionSnapshot): OperationInstructions {
   return decodeInstructions(readInstructionResponse(cwd, kind, change, execute, approved));
 }
+
+/** 2.1.1 treats "create" as an artifact name and demands an existing change. */
+export function creationInstructions(cwd: string, preset?: string, schema?: string) {
+  const args = ["instructions", "create", ...(preset ? ["--preset", preset] : schema ? ["--schema", schema] : []), "--json"];
+  try {
+    return readOpenSpecJson(cwd, args);
+  } catch (error) {
+    if (preset || (error as { code?: string }).code !== "change_error" ||
+        !/Missing required option --change|No changes found/.test(String(error)) ||
+        run("openspec", ["--version"], cwd) !== "2.1.1") throw error;
+    assertSupportedOpenSpecDeclarations(cwd);
+    return {};
+  }
+}

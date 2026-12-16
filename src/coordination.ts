@@ -1,4 +1,4 @@
-import { coordinatedApply, hasActions, portableWorkflows, requireClear } from "./lifecycle-workflow.js";
+import { coordinatedApply, hasActions, missingCompletions, portableWorkflows, requireClear } from "./lifecycle-workflow.js";
 import { pending } from "./lifecycle-actions.js";
 import { resolveInstructionSnapshot, portablePresetPaths, instructionInputsIdentity, selectedPresetFiles } from "./openspec-presets.js";
 import { coordinationJournalPath, coordinationRuntimePath } from "./coordination-runtime.js";
@@ -216,6 +216,10 @@ export class Coordination {
     }
     const lifecycle = [...portableWorkflows(snapshot).values()].flatMap(({queue}) => pending(queue)?.key ?? []);
     if (lifecycle.length) Object.assign(result, { lifecycle });
+    if (approval) {
+      const lifecycleRecovery = missingCompletions(this.store, snapshot, approval);
+      if (lifecycleRecovery.length) Object.assign(result, { lifecycleRecovery });
+    }
     return result;
   }
   private matchesApprovedContract(options: { approval: ApprovalRecord; snapshot: CoordinationSnapshot; completed: boolean }) {
@@ -474,11 +478,9 @@ export class Coordination {
     const event = snapshot.records.find(r => r.kind === "event" && r.id === acceptanceId);
     const component = event?.kind === "event" && event.type === "accepted" ? event.componentId : undefined;
     if (acceptanceId && !component || !hasActions((component ? approval.components[component] : approval).instructions?.apply)) return result;
-    if (!component) {
-      const file = approval.contract.files.find(file => file.path.endsWith(`/changes/${snapshot.manifest.sharedChange}/tasks.md`));
-      if (!file || !tasksFrom(git(this.store.root, "show", snapshot.head + ":" + file.path)).every(task => task.completed)) return result;
-    } else if (this.store.status().components[component].acceptedCommit !== (event as { commit: string }).commit) return result;
     try {
+      const missing = missingCompletions(this.store, snapshot, approval).find(item => item.component === component);
+      if (!missing) return result;
       const gate = coordinatedApply(this.store, result.head, approval, component, true);
       return Object.assign(result, { head: this.snapshot().head, lifecycle: gate });
     } catch (error) {

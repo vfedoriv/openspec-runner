@@ -1,13 +1,13 @@
 import { existsSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { atomic, git, json, locked, shellCommand } from "./system.js";
+import { atomic, attempt, git, json, locked, shellCommand } from "./system.js";
 import { buildQueue, hashParts, pending, reference, replayFacts, type Fact, type ActionKey } from "./lifecycle-actions.js";
 import { directory, histories, localOwner, readQueue, safe, sharedOwner, startQueue, type LifecycleOwner } from "./lifecycle-journal.js";
-import { decodeInstructions, readOpenSpecJson, type OperationInstructions } from "./openspec-instructions.js";
+import { creationInstructions, decodeInstructions, readOpenSpecJson, type OperationInstructions } from "./openspec-instructions.js";
 import { samePath } from "./platform-paths.js";
 import type { Runner } from "./runner.js";
 import { readFeature, implementationGate, featureActive } from "./feature-state.js";
-import { assertCommitted, readiness } from "./plan.js";
+import { assertCommitted, readiness, tasksFrom } from "./plan.js";
 import type { InstructionSnapshot } from "./openspec-snapshot.js";
 import type { ApprovalRecord, CoordinationEvent, CoordinationSnapshot, CoordinationStore } from "./coordination-state.js";
 
@@ -92,7 +92,7 @@ export function creation(owner: LifecycleOwner, cwd: string, operationId: string
   let workflow = prior;
   if (!prior || prior.phase === "before") {
     if (existsSync(resolve(cwd, "openspec/changes", change))) throw new Error("Existing change requires inspection");
-    const raw = readOpenSpecJson(cwd, ["instructions", "create", ...(preset ? ["--preset", preset] : schema ? ["--schema", schema] : []), "--json"]);
+    const raw = creationInstructions(cwd, preset, schema);
     verify(raw);
     if (raw.preset !== undefined && preset && raw.preset !== preset ||
         raw.schemaName !== undefined && schema && raw.schemaName !== schema) throw new Error("Creation selection differs from request");
@@ -152,12 +152,18 @@ function active(owner: LifecycleOwner) {
   return existsSync(file) ? json<Active>(file) : undefined;
 }
 
-export function workflowStatus(cwd: string, change: string, snapshot?: InstructionSnapshot): { lifecycle?: { operationId?: string; pending: ActionKey[] } } {
+export function workflowStatus(cwd: string, change: string, snapshot?: InstructionSnapshot, done = false): {
+  lifecycle?: { operationId?: string; pending: ActionKey[]; next?: string };
+} {
   if (!hasActions(snapshot?.apply) && !hasActions(snapshot?.archive)) return {};
   const owner = localOwner(cwd, change);
   const operation = active(owner);
-  return { lifecycle: { operationId: operation?.operationId,
-    pending: histories(owner).flatMap(({ queue }) => pending(queue)?.key ?? []) } };
+  const queues = histories(owner).map(history => history.queue);
+  const actions = queues.flatMap(queue => pending(queue)?.key ?? []);
+  const missing = done && operation && snapshot?.apply.completed.length &&
+    !queues.some(q => q.operationId === operation.operationId && q.actions.some(a => a.key.hook === "change.apply.completed"));
+  return { lifecycle: { operationId: operation?.operationId, pending: actions,
+    ...(missing ? { next: `openspec-runner lifecycle advance ${change} --operation ${operation.operationId} --dry-run --json` } : {}) } };
 }
 
 export function applyGate(owner: LifecycleOwner, change: string, digest: string, state: "ready" | "all_done"): Gate {
@@ -212,6 +218,7 @@ export function localApply(owner: LifecycleOwner, runner: Runner, change: string
   if (start && (state?.attempts.some(a => ["preparing", "manual", "launching", "running"].includes(a.phase)) ||
       feature?.jobs.some(featureActive))) throw new Error("Cannot replace Apply with an active worker");
   if (state && done && (git(state.integration.path, "rev-parse", "HEAD") !== state.head ||
+      git(state.integration.path, "status", "--porcelain") ||
       !runner.plan(change, undefined, state.integration.path).tasks.every(t => t.completed)))
     throw new Error("Apply completion requires verified integration checkboxes");
   const identity = runner.actionIdentity(change);
@@ -225,6 +232,8 @@ export function localApply(owner: LifecycleOwner, runner: Runner, change: string
         localOwner(root, change).scope !== owner.scope || confirm !== token()) throw new Error("Stale Apply confirmation");
     const previous = active(owner);
     if (start) {
+      if (previous && done && previous.digest === digest && workflowStatus(root, change, snapshot, true).lifecycle?.next)
+        throw new Error("Advance the current Apply operation to release its pending completion first");
       if (previous && histories(owner).some(h => h.queue.operationId === previous.operationId && pending(h.queue)))
         throw new Error("Resolve pending lifecycle actions before a new Apply");
       if (existsSync(path(owner, operationId))) throw new Error("Use a fresh operation ID");
@@ -252,6 +261,54 @@ export function portableWorkflows(snapshot: CoordinationSnapshot) {
   const facts = snapshot.records.filter((r): r is CoordinationEvent & Fact => r.kind === "event" &&
     (r.type === "lifecycle-started" || r.type === "lifecycle-transition")).sort((a, b) => a.sequence - b.sequence);
   return replayFacts(facts);
+}
+
+// Canonical acceptance and queue publication are separate commits. Status
+// reconstructs the gap without reading mutable upstream instructions.
+export function missingCompletions(store: CoordinationStore, snapshot: CoordinationSnapshot, approval: ApprovalRecord) {
+  const { manifest, records, head } = snapshot;
+  const scope = hashParts(manifest.storeId, manifest.featureId, manifest.sharedChange, approval.id, undefined, undefined);
+  const workflows = portableWorkflows(snapshot);
+  const missing = [];
+  for (const component of [undefined, ...Object.keys(approval.components)]) {
+    const input = (component ? approval.components[component] : approval).instructions?.apply;
+    if (!input?.completed.length) continue;
+    const operationId = scopeId(approval, component);
+    const queue = workflows.get(hashParts(scope, operationId))?.queue;
+    if (queue?.actions.some(entry => entry.key.hook === "change.apply.completed")) continue;
+    if (input.before.length && (!queue || pending(queue))) continue;
+    if (component) {
+      const accepted = records.some(event => event.kind === "event" && event.type === "accepted" &&
+        event.componentId === component && records.some(record => record.kind === "assignment" &&
+          record.id === event.assignmentId && record.approvalId === approval.id));
+      if (!accepted) continue;
+    } else {
+      const file = approval.contract.files.find(file => file.path.endsWith(`/changes/${manifest.sharedChange}/tasks.md`));
+      if (!file || !records.some(event => event.kind === "event" && (event.type === "merged" ||
+          event.type === "reviewed" && event.stage === "final" && event.approvalId === approval.id))) continue;
+      const content = attempt(() => git(store.root, "show", head + ":" + file.path));
+      if (!content || !tasksFrom(content).every(task => task.completed)) continue;
+    }
+    const next = shellCommand(["openspec-runner", "lifecycle", "advance", manifest.sharedChange, "--operation", operationId,
+      "--store", store.root, "--feature", store.featureId, "--expected-head", head, "--dry-run", "--json"]);
+    missing.push({ operationId, component, next });
+  }
+  return missing;
+}
+
+export function recoverCompletion(owner: LifecycleOwner, operationId: string, confirm?: string) {
+  if (owner.kind !== "shared" || owner.component) throw new Error("Expected shared coordinator authority");
+  const { store, expectedHead } = owner;
+  const approvalId = store.status().approvalId;
+  const snapshot = store.readSnapshot();
+  const approval = snapshot.records.find((r): r is ApprovalRecord => r.kind === "approval" && r.id === approvalId);
+  if (!approval || snapshot.head !== expectedHead) throw new Error("Stale coordination authority");
+  const missing = missingCompletions(store, snapshot, approval).find(entry => entry.operationId === operationId);
+  if (!missing) throw new Error("No outstanding canonical completion for this operation");
+  const token = hashParts(owner.scope, store.root, expectedHead, operationId);
+  if (!confirm) return { ...missing, token, checkpoint: "completed" };
+  if (confirm !== token) throw new Error("Stale completion confirmation");
+  return coordinatedApply(store, expectedHead, approval, missing.component, true);
 }
 
 export function assignmentEvidence(snapshot: CoordinationSnapshot, approval: ApprovalRecord, component: string) {
