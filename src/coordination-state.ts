@@ -16,7 +16,7 @@ import { parse, stringify } from "yaml";
 import type { HarnessSettings } from "./harnesses/types.js";
 import { committedBlob, committedBlobs, contextFingerprint, safeContextPath, type PinnedContext, type ContextFile } from "./openspec-context.js";
 import { tasksFrom } from "./plan.js";
-import { attempt, git, gitRaw, repository } from "./system.js";
+import { atomic, attempt, git, gitRaw, repository } from "./system.js";
 import { affectedDependents, dependencyBlockers } from "./coordination-dependencies.js";
 import { publishExclusive } from "./platform-files.js";
 import { resolveCommand } from "./platform-command.js";
@@ -950,11 +950,25 @@ export class CoordinationStore {
     id(recordId, "record"); if (!Object.hasOwn(directories, kind)) throw new Error("Invalid record kind");
     return `${this.directory}/${directories[kind]}/${recordId}.json`;
   }
+  private coordinatorMarker() {
+    const root = repository(this.root).stateDir;
+    const path = resolve(root, "lifecycle-owner-" + stableDigest({ value: [this.featureId] }));
+    if ([root, path].some(p => lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink())) throw new Error("Redirected coordinator marker");
+    return path;
+  }
+  isLifecycleCoordinator(): boolean {
+    const marker = this.coordinatorMarker();
+    return existsSync(marker) && JSON.parse(readFileSync(marker, "utf8")) === stableDigest({ value: [this.root, this.featureId] });
+  }
   writeManifest(options: { manifest: FeatureManifest; sharedTasks: { id: string; completed: boolean }[]; expectedHead: string; operationId: string }): RecordWriteResult {
     const manifest = decodeManifest({ value: options.manifest, sharedTasks: options.sharedTasks });
     validateId({ value: options.operationId, label: "operation", version: manifest.version });
     if (manifest.featureId !== this.featureId) throw new Error("Manifest feature identity mismatch");
-    return this.persist({ path: `${this.directory}/manifest.yaml`, bytes: Buffer.from(stringify(manifest)), branch: manifest.coordinationBranch, expectedHead: options.expectedHead, operationId: options.operationId });
+    const result = this.persist({ path: `${this.directory}/manifest.yaml`, bytes: Buffer.from(stringify(manifest)), branch: manifest.coordinationBranch, expectedHead: options.expectedHead, operationId: options.operationId });
+    // A clone can read the manifest, but only its original creator can
+    // bootstrap a workflow. Idempotent manifest writes never elect a clone.
+    if (result.created) atomic(this.coordinatorMarker(), stableDigest({ value: [this.root, this.featureId] }));
+    return result;
   }
   writeRecord(options: { record: CoordinationRecord; expectedHead: string; bytes?: Buffer | string }): RecordWriteResult {
     const record = decodeRecord({ value: options.record });

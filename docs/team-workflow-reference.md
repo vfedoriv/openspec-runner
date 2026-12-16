@@ -819,9 +819,14 @@ A receipt cannot guarantee exactly-once delivery to an external service.
 For shared operations add `--store CHECKOUT --feature ID --expected-head SHA`
 to every command. Include both `--component ID --assignment ID` for a component.
 Use the current committed Store HEAD and refresh it after each publication.
-Only the selected checkout holds the pinned instructions. Other clones can
-inspect published state offline. Synchronize both checkouts before an explicit
+The checkout that created the feature manifest holds a private marker for
+starting new operations. Cloning or replaying a manifest does not copy that
+authority. Stores created before this protocol have no marker and cannot
+start new shared queues. They retain their existing coordination behavior.
+Only the selected checkout may issue instructions. Other clones can inspect
+published state offline. Synchronize both checkouts before an explicit
 coordinator handoff. The integration API requires both paths to be accessible
-together and rejects outstanding claims or uncertainty. If a publication is
+together and rejects outstanding claims or uncertainty. If interrupted
+between checkouts, resume with the same destination, HEAD and revision. If a publication is
 uncertain, preserve the private journal and reconcile the exact intent with
 the committed record before resuming. Never delete a journal to force a retry.

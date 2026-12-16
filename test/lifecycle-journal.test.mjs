@@ -41,3 +41,22 @@ test("a stale local owner cannot authorize after approval evidence changes", asy
   writeFileSync(join(owner.stateDir, "demo.json"), "{}");
   assert.throws(() => appendAction(owner, event, token));
 });
+
+test("a later checkpoint reuses the operation and action ID without replaying consent", t => {
+  const stateDir = mkdtempSync(join(tmpdir(), "hooks-"));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const owner = { kind: "local", stateDir, scope: "demo" };
+  const action = { id: "same", title: "Sync", mode: "suggest", instructions: "Sync" };
+  const before = buildQueue(owner.scope, "apply", "before", [action]);
+  const completed = buildQueue(owner.scope, "apply", "completed", [action]);
+  startQueue(owner, before);
+  assert.throws(() => startQueue(owner, completed));
+  const answer = { key: before.actions[0].key, from: "offered", to: "declined", actor: "alice", revision: 0 };
+  const token = previewAction(owner, answer);
+  appendAction(owner, answer, token);
+  startQueue(owner, completed);
+  assert.throws(() => appendAction(owner, answer, token));
+  const replay = startQueue(owner, before);
+  assert.deepEqual(replay.actions.map(a => a.state), ["declined", "offered"]);
+  assert.deepEqual(replay.actions[1].key, completed.actions[0].key);
+});

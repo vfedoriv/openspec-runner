@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { resolve, relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -7,7 +8,7 @@ import { atomic, clean, git, json, locked, repository } from "./system.js";
 import { stableDigest, type CoordinationStore, type CoordinationEvent } from "./coordination-state.js";
 import { coordinationJournalPath } from "./coordination-runtime.js";
 import { storeOperationTransaction, withCoordinationOperationLease } from "./coordination-operation.js";
-import { buildQueue, closed, hashParts, portableQueue, portableStart, publication, reference, replayFacts,
+import { buildQueue, checkpoints, extendQueue, closed, hashParts, portableQueue, portableStart, publication, reference, replayFacts,
   transition, validateEvent, type ActionEvent, type Fact, type Queue } from "./lifecycle-actions.js";
 
 type Local = { kind: "local"; stateDir: string; scope: string; change?: string };
@@ -15,7 +16,8 @@ type Shared = { kind: "shared"; store: CoordinationStore; scope: string; expecte
 export type LifecycleOwner = Local | Shared;
 type Journal = {
   version: 1; initial: Queue; events: ActionEvent[]; checksum: string;
-  checkout?: string; released?: string;
+  checkout?: string; epoch?: string;
+  released?: { destination: string; head: string; epoch: string; complete: boolean };
 };
 type History = { queue: Queue; events: ActionEvent[] };
 
@@ -79,18 +81,25 @@ function load(owner: LifecycleOwner, id: string) {
   const path = file(owner, id);
   if (!existsSync(path)) return;
   const journal = json<Journal>(path);
-  closed(journal, ["version", "initial", "events", "checkout", "released", "checksum"]);
+  closed(journal, ["version", "initial", "events", "checkout", "epoch", "released", "checksum"]);
   const { checksum, ...body } = journal;
   const { initial, events } = journal;
   if (journal.version !== 1 || checksum !== stableDigest({ value: body }) || !Array.isArray(events) ||
       initial.operationId !== id || initial.actions[0]?.key.scope !== owner.scope) throw new Error("Invalid lifecycle journal");
-  verify(initial);
+  const groups = checkpoints(initial);
+  for (const group of groups) verify(group);
+  if (initial.revision !== 0 || new Set(groups.map(g => g.actions[0].key.hook)).size !== groups.length ||
+      groups.some(g => g.actions[0].key.scope !== owner.scope)) throw new Error("Invalid lifecycle checkpoints");
   let queue = initial;
   for (const event of events) {
     validateEvent(event);
     queue = transition(queue, event);
   }
   return { journal, queue, events };
+}
+
+function starts(queue: Queue) {
+  return checkpoints(queue).map(portableStart);
 }
 
 function verify(initial: Queue) {
@@ -120,7 +129,7 @@ function inspect(owner: LifecycleOwner, id: string, requireOwner = false): Histo
     if (requireOwner && (published || local)) throw new Error("Selected coordinator checkout required");
     return published;
   }
-  if (!published || !isDeepStrictEqual(portableStart(local.queue), portableStart(published.queue)) ||
+  if (!published || !isDeepStrictEqual(starts(local.queue), starts(published.queue)) ||
       !isDeepStrictEqual(local.events, published.events)) throw new Error("Uncertain lifecycle publication; reconcile history");
   return local;
 }
@@ -164,8 +173,8 @@ function steps(event: ActionEvent): ActionEvent[] {
 function tokenFor(owner: LifecycleOwner, queue: Queue, event: ActionEvent) {
   validateEvent(event);
   steps(event).reduce(transition, queue);
-  return stableDigest({ value: { start: portableStart(queue), event,
-    authority: owner.kind === "shared" ? [owner.expectedHead, hashParts(owner.store.root)] : hashParts(owner.stateDir) } });
+  return stableDigest({ value: { start: starts(queue), event,
+    authority: owner.kind === "shared" ? [owner.expectedHead, hashParts(owner.store.root), load(owner, queue.operationId)!.journal.epoch] : hashParts(owner.stateDir) } });
 }
 
 export function previewAction(owner: LifecycleOwner, event: ActionEvent) {
@@ -221,15 +230,24 @@ export function startQueue(owner: LifecycleOwner, initial: Queue) {
   return transact(owner, initial.operationId, path => {
     assertSettled(path);
     const existing = inspect(owner, initial.operationId, true);
+    const start = portableStart(initial);
+    const prior = load(owner, initial.operationId)?.journal;
     if (existing) {
-      if (!isDeepStrictEqual(portableStart(existing.queue), portableStart(initial))) throw new Error("Frozen lifecycle inputs differ");
-      return existing.queue;
+      const previous = starts(existing.queue).find(item => item.hook === start.hook);
+      if (previous) {
+        if (!isDeepStrictEqual(previous, start)) throw new Error("Frozen lifecycle inputs differ");
+        return existing.queue;
+      }
+    } else if (owner.kind === "shared" && !owner.store.isLifecycleCoordinator()) {
+      throw new Error("Selected coordinator checkout required to start a workflow");
     }
-    const body = { version: 1 as const, initial, events: [] };
-    if (owner.kind === "shared") publish(owner, path!, { ...body, checkout: hashParts(owner.store.root) },
-      { type: "lifecycle-started", start: portableStart(initial) });
+    const queue = existing ? extendQueue(existing.queue, initial) : initial;
+    const pinned = prior ? { ...prior.initial, actions: [...prior.initial.actions, ...initial.actions] } : initial;
+    const body = { version: 1 as const, initial: pinned, events: existing?.events ?? [] };
+    if (owner.kind === "shared") publish(owner, path!, { ...body, checkout: hashParts(owner.store.root), epoch: prior?.epoch ?? randomUUID() },
+      { type: "lifecycle-started", start });
     else save(owner, body);
-    return initial;
+    return queue;
   });
 }
 
@@ -239,7 +257,7 @@ export function appendAction(owner: LifecycleOwner, event: ActionEvent, token: s
     const prior = inspect(owner, event.key.operationId, true);
     if (!prior || tokenFor(owner, prior.queue, event) !== token) throw new Error("Invalid lifecycle confirmation");
     let queue = prior.queue;
-    const initial = load(owner, queue.operationId)!.journal.initial;
+    const { initial, epoch } = load(owner, queue.operationId)!.journal;
     const events = [...prior.events];
     let authority = owner;
     for (const step of steps(event)) {
@@ -247,7 +265,7 @@ export function appendAction(owner: LifecycleOwner, event: ActionEvent, token: s
       events.push(step);
       const body = { version: 1 as const, initial, events };
       if (authority.kind === "shared") {
-        const expectedHead = publish(authority, path!, { ...body, checkout: hashParts(authority.store.root) },
+        const expectedHead = publish(authority, path!, { ...body, checkout: hashParts(authority.store.root), epoch },
           { type: "lifecycle-transition", event: step });
         authority = { ...authority, expectedHead };
       } else save(authority, body);
@@ -264,11 +282,11 @@ export function reconcilePublication(owner: Shared, id: string): void {
     const { input, journal, expectedHead } = intent;
     if (intent.completed || journal.checkout !== hashParts(owner.store.root) || journal.initial.operationId !== id ||
         journal.initial.actions[0].key.scope !== owner.scope) throw new Error("Wrong lifecycle intent");
-    verify(journal.initial);
+    for (const group of checkpoints(journal.initial)) verify(group);
     let queue = journal.initial;
     for (const event of journal.events) queue = transition(queue, event);
-    const fact: Fact = journal.events.length ? { type: "lifecycle-transition", event: journal.events.at(-1)! }
-      : { type: "lifecycle-started", start: portableStart(queue) };
+    const fact: Fact = input.type === "lifecycle-transition" ? { type: "lifecycle-transition", event: journal.events.at(-1)! }
+      : { type: "lifecycle-started", start: starts(queue).at(-1)! };
     if (!isDeepStrictEqual(input, { ...input, ...fact, ...publication(owner.store.featureId, fact) })) throw new Error("Divergent intent");
     const previous = owner.store.readRecord({ kind: "event", id: input.id });
     if (previous ? !isDeepStrictEqual(previous, input) : owner.expectedHead !== expectedHead) {
@@ -278,32 +296,40 @@ export function reconcilePublication(owner: Shared, id: string): void {
     const refreshed = { ...owner, expectedHead: owner.store.readSnapshot().head };
     const published = portable(refreshed).get(hashParts(owner.scope, id));
     if (!published || !isDeepStrictEqual(published.events, journal.events) ||
-        !isDeepStrictEqual(portableStart(published.queue), portableStart(queue))) throw new Error("Divergent lifecycle history");
+        !isDeepStrictEqual(starts(published.queue), starts(queue))) throw new Error("Divergent lifecycle history");
     save(owner, journal);
     atomic(path!, { input, expectedHead, completed: true });
   });
 }
 
-// Both checkouts must be accessible together. Retire the source first so a
-// crash can strand a transfer but can never leave two authorized coordinators.
+// Retire first, then grant authority. A crash after retirement may resume
+// only the same transfer at the same published revision and HEAD.
 export function handoffQueue(source: Shared, destination: Shared, id: string, revision: number): void {
   if (source.scope !== destination.scope || source.expectedHead !== destination.expectedHead ||
       repository(source.store.root).common === repository(destination.store.root).common) throw new Error("Expected synchronized clones");
   transact(source, id, sourcePath => {
     assertSettled(sourcePath);
-    const current = inspect(source, id, true);
-    if (!current || current.queue.revision !== revision ||
-        current.queue.actions.some(a => a.state === "claimed" || a.state === "uncertain")) throw new Error("Stale or unresolved handoff");
+    const current = load(source, id);
+    const checkout = hashParts(destination.store.root);
+    const released = current?.journal.released;
+    if (!current || current.journal.checkout !== hashParts(source.store.root) || current.queue.revision !== revision ||
+        current.queue.actions.some(a => a.state === "claimed" || a.state === "uncertain") ||
+        released && (released.complete || released.destination !== checkout || released.head !== source.expectedHead)) {
+      throw new Error("Stale or unresolved handoff");
+    }
     transact(destination, id, destinationPath => {
       assertSettled(destinationPath);
       const target = inspect(destination, id);
       if (!target || !isDeepStrictEqual(target.events, current.events) ||
-          !isDeepStrictEqual(portableStart(target.queue), portableStart(current.queue))) throw new Error("Divergent lifecycle handoff");
-      const initial = load(source, id)!.journal.initial;
-      const body = { version: 1 as const, initial, events: current.events };
-      const checkout = hashParts(destination.store.root);
-      save(source, { ...body, checkout: hashParts(source.store.root), released: checkout });
-      save(destination, { ...body, checkout });
+          !isDeepStrictEqual(starts(target.queue), starts(current.queue))) throw new Error("Divergent lifecycle handoff");
+      const body = { version: 1 as const, initial: current.journal.initial, events: current.events };
+      const transfer = released ?? { destination: checkout, head: source.expectedHead, epoch: randomUUID(), complete: false };
+      const retired = { ...body, checkout: current.journal.checkout, epoch: current.journal.epoch, released: transfer };
+      const prior = load(destination, id)?.journal;
+      if (prior && !prior.released && prior.epoch !== transfer.epoch) throw new Error("Conflicting coordinator authority");
+      if (!released) save(source, retired);
+      save(destination, { ...body, checkout, epoch: transfer.epoch });
+      save(source, { ...retired, released: { ...transfer, complete: true } });
     });
   });
 }

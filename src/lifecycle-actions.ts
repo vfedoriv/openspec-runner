@@ -76,6 +76,22 @@ export function portableStart(queue: Queue): Start {
     entries: queue.actions.map(({ action, key }) => ({ mode: action.mode, digest: key.digest })) };
 }
 
+export function checkpoints(queue: Queue): Queue[] {
+  const groups: Queue[] = [];
+  for (const entry of queue.actions) {
+    if (groups.at(-1)?.actions[0].key.hook !== entry.key.hook) groups.push({ operationId: queue.operationId, revision: 0, actions: [] });
+    groups.at(-1)!.actions.push(entry);
+  }
+  return groups;
+}
+
+export function extendQueue(queue: Queue, next: Queue): Queue {
+  if (pending(queue) || queue.actions.some(a => a.key.hook === next.actions[0].key.hook)) {
+    throw new Error("Repeated or premature lifecycle checkpoint");
+  }
+  return { ...queue, actions: [...queue.actions, ...next.actions] };
+}
+
 export function closed(value: unknown, fields: string[]) {
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(k => !fields.includes(k))) {
     throw new Error("Unexpected lifecycle field");
@@ -117,7 +133,7 @@ export function publication(featureId: string, fact: Fact) {
   const start = fact.type === "lifecycle-started";
   const key = start ? fact.start : fact.event.key;
   const revision = start ? 0 : fact.event.revision + 1;
-  const digest = hashParts(featureId, key.scope, key.operationId, revision);
+  const digest = hashParts(featureId, key.scope, key.operationId, key.hook, revision);
   return { id: "lc-" + digest, operationId: "publish-" + digest };
 }
 
@@ -139,8 +155,9 @@ export function replayFacts(facts: Fact[]) {
     const id = hashParts(key.scope, key.operationId);
     const prior = workflows.get(id);
     if (fact.type === "lifecycle-started") {
-      if (prior) throw new Error("Duplicate lifecycle start");
-      workflows.set(id, { queue: portableQueue(fact.start), events: [] });
+      const next = portableQueue(fact.start);
+      if (prior) prior.queue = extendQueue(prior.queue, next);
+      else workflows.set(id, { queue: next, events: [] });
     } else {
       if (!prior) throw new Error("Missing lifecycle start");
       prior.queue = transition(prior.queue, fact.event);

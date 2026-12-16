@@ -421,9 +421,58 @@ test("explicit synchronized handoff retires the previous checkout", async t => {
   t.after(() => rmSync(clone, { recursive: true, force: true }));
   git(clone, "clone", "-q", root, ".");
   const target = sharedOwner(new CoordinationStore({ root: clone, featureId: "feature" }), owner().expectedHead);
-  handoffQueue(owner(), target, "create", 0);
   const event = { key: q.actions[0].key, from: "ready", to: "claimed", revision: 0, actor: "alice" };
+  const old = previewAction(owner(), event);
+  handoffQueue(owner(), target, "create", 0);
   assert.throws(() => previewAction(owner(), event), /coordinator/);
   assert.ok(previewAction(target, event));
   assert.throws(() => handoffQueue(owner(), target, "create", 0));
+  handoffQueue(target, owner(), "create", 0);
+  assert.notEqual(previewAction(owner(), event), old);
+});
+
+test("a clone made before reservation cannot elect itself as coordinator", async t => {
+  const { startQueue, sharedOwner } = await import("../dist/lifecycle-journal.js");
+  const { buildQueue } = await import("../dist/lifecycle-actions.js");
+  const { store, root } = fixture(t);
+  const clone = mkdtempSync(join(tmpdir(), "early-"));
+  t.after(() => rmSync(clone, { recursive: true, force: true }));
+  git(clone, "clone", "-q", root, ".");
+  git(clone, "config", "user.name", "Test"); git(clone, "config", "user.email", "test@example.test");
+  const head = store.readSnapshot().head;
+  const owner = sharedOwner(store, head);
+  const other = sharedOwner(new CoordinationStore({ root: clone, featureId: "feature" }), head);
+  const q = buildQueue(owner.scope, "apply", "before", [{ mode: "auto", id: "update", title: "Sync", instructions: "Check" }]);
+  startQueue(owner, q);
+  assert.throws(() => startQueue(other, q), /coordinator/);
+});
+
+test("interrupted handoff resumes only to its recorded checkout", async t => {
+  const { handoffQueue, startQueue, sharedOwner, previewAction } = await import("../dist/lifecycle-journal.js");
+  const { buildQueue } = await import("../dist/lifecycle-actions.js");
+  const { default: fs } = await import("node:fs");
+  const { syncBuiltinESMExports } = await import("node:module");
+  const { store, root } = fixture(t);
+  const owner = () => sharedOwner(store, store.readSnapshot().head);
+  const q = buildQueue(owner().scope, "create", "before", [{ mode: "auto", id: "update", title: "Sync", instructions: "Check" }]);
+  startQueue(owner(), q);
+  const target = () => {
+    const clone = mkdtempSync(join(tmpdir(), "interrupt-transfer-"));
+    t.after(() => rmSync(clone, { recursive: true, force: true }));
+    git(clone, "clone", "-q", root, ".");
+    return sharedOwner(new CoordinationStore({ root: clone, featureId: "feature" }), owner().expectedHead);
+  };
+  const next = target(), other = target();
+  const rename = fs.renameSync;
+  try {
+    fs.renameSync = (from, to) => {
+      if (to.startsWith(next.store.root) && to.includes("openspec-actions")) throw new Error("interrupted handoff");
+      rename(from, to);
+    };
+    syncBuiltinESMExports();
+    assert.throws(() => handoffQueue(owner(), next, "create", 0), /interrupted handoff/);
+  } finally { fs.renameSync = rename; syncBuiltinESMExports(); }
+  assert.throws(() => handoffQueue(owner(), other, "create", 0));
+  handoffQueue(owner(), next, "create", 0);
+  assert.ok(previewAction(next, { key: q.actions[0].key, from: "ready", to: "claimed", actor: "alice", revision: 0 }));
 });
