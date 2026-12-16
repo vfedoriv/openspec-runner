@@ -26,8 +26,12 @@ test("forced exact checkout cleanup preserves an ignored unbound detached Store"
   writeFileSync(join(nested, "planning.md"), "keep");
   f.git(nested, "add", "."); f.git(nested, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "Unpushed planning");
   f.git(nested, "checkout", "--detach");
+  const nestedHeadBefore = f.git(nested, "rev-parse", "HEAD");
+  writeFileSync(join(nested, "dirty"), "draft");
   assert.throws(f.remove, /Store|checkout/);
   assert.equal(readFileSync(join(nested, "planning.md"), "utf8"), "keep");
+  assert.equal(f.git(nested, "rev-parse", "HEAD"), nestedHeadBefore);
+  assert.equal(readFileSync(join(nested, "dirty"), "utf8"), "draft");
 });
 
 test("forced cleanup preserves ignored nested Git files outside the planning directory", t => {
@@ -72,4 +76,22 @@ test("empty local planning directories remain removable, bindings do not", t => 
   assert.doesNotThrow(() => assertRemovablePlanningTree(f.path));
   writeFileSync(join(local, "binding.json"), "{}");
   assert.throws(f.remove, /binding evidence/);
+});
+
+test("after external unbind only the upstream ignore stub is harmless", t => {
+  const f = fixture(t), local = join(f.path, "openspec/.local"), external = join(f.root, "external");
+  mkdirSync(local, { recursive: true });
+  f.git(f.root, "init", external);
+  const draft = join(external, "only-copy");
+  writeFileSync(draft, "preserved");
+  const binding = join(local, "store-checkout.yaml");
+  writeFileSync(binding, JSON.stringify({ version: 1, store: "team", path: external, project: f.path }));
+  writeFileSync(join(local, ".gitignore"), "*\n");
+  assert.throws(f.remove, /binding evidence/);
+  rmSync(binding);
+  writeFileSync(join(local, ".gitignore"), "*\n# custom\n");
+  assert.throws(f.remove, /binding evidence/);
+  writeFileSync(join(local, ".gitignore"), "*\n");
+  f.remove();
+  assert.equal(readFileSync(draft, "utf8"), "preserved");
 });
