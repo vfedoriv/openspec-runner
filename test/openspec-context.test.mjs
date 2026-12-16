@@ -267,3 +267,9 @@ test("reported change directory must identify the selected change", t => {
     const result = JSON.parse(original(request)); if (request.args[0] === "status") result.changeRoot = join(root, "planning/changes/other"); return JSON.stringify(result);
   } }), /change.*match/i);
 });
+
+test("explicit Store inside a second checkout cannot redirect the expected project", t => {
+  const root = fixture(t);
+  assert.throws(() => resolveContext({ cwd: root, change: "shared", store: "team",
+    expectedProjectRoot: join(root, "registered"), execute: adapter(root, { store: "team" }) }), /outside/);
+});

@@ -1,3 +1,4 @@
+import { inspectBinding } from "./store-bindings.js";
 import { readMachineMap } from "./repository-map.js";
 import { presetProject, resolveInstructionSnapshot } from "./openspec-presets.js";
 import { assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
@@ -71,6 +72,11 @@ async function diagnose(cwd: string, selected?: string, planningProject?: string
   }, assignment => `Current Store assignment ${assignment}`);
 
   inspect("openspec", () => run("openspec", ["--version"], planningProject ?? root, 10000), version => `OpenSpec ${version || "CLI responded"}`);
+  inspect("store-checkout", () => {
+    const selected = inspectBinding(planningProject ?? root);
+    if (selected.code) throw new Error(`${selected.code}: ${selected.fix}`);
+    return selected;
+  }, selected => selected.path ? `${selected.mode} Store checkout ${selected.path}` : "No project Store pointer");
   inspect("openspec-declarations", () => {
     const cwd = planningProject ?? root, project = presetProject(cwd);
     if (project.config.presets !== undefined) {
