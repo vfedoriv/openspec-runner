@@ -99,6 +99,8 @@ export function lifecycleCommand(args: string[], cwd: string): void {
   if (!v.operation || !v.file || !!v.confirm === !!v["dry-run"]) throw new Error("Expected --operation, --file and either --dry-run or --confirm");
   const queue = readQueue(owner, v.operation);
   const event = request(verb, resolve(cwd, v.file), queue);
+  if (owner.kind === "local" && verb === "claim" && event.key.hook === "change.apply.before")
+    localApply(owner, new Runner(cwd), change, v.operation, false);
   if (!v.confirm) {
     const token = previewAction(owner, event);
     return print({ ...describe(queue, v["expected-head"]), event, token });

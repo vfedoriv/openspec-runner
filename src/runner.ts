@@ -328,6 +328,8 @@ export class Runner {
   verifyCapturedInstructions(change: string, attempt: Pick<TaskAttempt, "instructionDigest" | "instructionObservation" | "path">) {
     const state = this.requireState(change);
     assertExecutableInstructions(state.instructions);
+    if (state.instructions && hasActions(state.instructions.apply) && !readFeature(this.repo.stateDir, change)?.delegated)
+      requireClear(applyGate(localOwner(this.repo.root, change), change, hashParts(state.fingerprint, state.instructions.digest), "ready"));
     if (state.instructions?.digest !== attempt.instructionDigest) throw new Error("Attempt instruction digest differs from current approval");
     if (attempt.instructionObservation && this.instructionObservation(change, attempt.path) !== attempt.instructionObservation) throw new Error("Local instruction sources changed; renew approval before resuming");
   }

@@ -347,9 +347,15 @@ export class Coordination {
     const prepared = this.preparedSettings(options, () => this.store.readRecord({ kind: "assignment", id: options.id }) ? undefined : this.assignmentPreview(options));
     if (prepared.prepared) {
       const preview = prepared.prepared;
-      if (preview.token !== options.token || preview.head !== options.expectedHead) throw new Error("Assignment token or expected head is stale");
-      const approval = this.store.readRecord({ kind: "approval", id: preview.approvalId });
-      if (approval?.kind !== "approval") throw new Error("Missing assignment approval");
+      const approval = storeOperationTransaction(this.store, "", () => {
+        this.assertPreparedSettings(options, prepared.observation);
+        if (preview.token !== options.token || preview.head !== options.expectedHead) throw new Error("Assignment token or expected head is stale");
+        const record = this.store.readRecord({ kind: "approval", id: preview.approvalId });
+        if (record?.kind !== "approval") throw new Error("Missing assignment approval");
+        return record;
+      });
+      // Each receipt has its own publication lock. Recheck the original
+      // observation below before granting the assignment.
       for (const component of [undefined, options.componentId])
         requireClear(coordinatedApply(this.store, options.expectedHead, approval, component));
     }

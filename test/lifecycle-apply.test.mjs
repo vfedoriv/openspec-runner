@@ -32,6 +32,7 @@ test("parallel batches and retries share an approved Apply start", async t => {
   assert.ok(!JSON.stringify(batch).includes("PRIVATE"));
   assert.equal(histories(owner).length, 1);
   assert.equal(f.f.status("demo").lifecycle.operationId, "first");
+  assert.throws(() => workflow.localApply(owner, f.r, "demo", "next", true), /active worker/i);
 });
 test("all_done uses completion only and blocked starts leave no receipts", t => {
   const f = setup(t, true), owner = localOwner(f.root, "demo");
@@ -67,4 +68,35 @@ test("Store assignment waits for portable coordinator consent before import", as
   });
   assert.equal(f.preview.lifecycle.length, 1);
   assert.equal(histories(sharedOwner(f.coordinator.store, f.head()))[0].queue.actions.length, 1);
+});
+
+import { Runner } from "../dist/runner.js";
+test("two local workers release completion only after both integrations", async t => {
+  const f = setup(t);
+  writeFileSync(join(f.root, "openspec/changes/demo/tasks.md"), "- [ ] 1.1 One\n- [ ] 1.2 Two\n");
+  writeFileSync(join(f.root, "openspec/changes/demo/execution.yaml"),
+    'version: 2\ntasks:\n  "1.1": {parallel: true}\n  "1.2": {parallel: true}\n');
+  git(f.root, "add", "."); git(f.root, "commit", "-m", "Parallel tasks");
+  await f.approve();
+  const owner = localOwner(f.root, "demo");
+  const preview = workflow.localApply(owner, f.r, "demo", "parallel", true);
+  const gate = workflow.localApply(owner, f.r, "demo", "parallel", true, preview.token);
+  const event = { key: gate.key, revision: 0, actor: "alice", from: "offered", to: "declined" };
+  appendAction(owner, event, previewAction(owner, event));
+  const workers = await Promise.all(["1.1", "1.2"].map(task => f.r.launch("demo", [task])));
+  for (const [a] of workers) {
+    const worker = new Runner(a.path), session = "test-" + a.task.replace(".", "-");
+    worker.begin("demo", a.task, a.id, session);
+    writeFileSync(join(a.path, a.task), "implemented\n");
+    git(a.path, "add", "."); git(a.path, "commit", "-m", "Implement");
+    worker.report("demo", a.task, a.id, {attempt:a.id, task:a.task, session, outcome:"completed",
+      commit:git(a.path,"rev-parse","HEAD"), summary:"Implemented", verification:["Checked"]});
+    const state = f.r.read("demo");
+    state.attempts.find(entry => entry.id === a.id).worker = {token:"test", exitedAt:"now", exitCode:0, log:"test.log"};
+    f.r.save(state);
+    f.r.integrate("demo", [a.task]);
+    const [{queue}] = histories(owner);
+    assert.equal(queue.actions.filter(a => a.key.hook === "change.apply.before").length, 1);
+    assert.equal(pending(queue)?.key.hook, a.task === "1.1" ? undefined : "change.apply.completed");
+  }
 });
