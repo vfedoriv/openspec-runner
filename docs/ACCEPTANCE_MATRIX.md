@@ -9,6 +9,12 @@ unknown or incomplete observation is BLOCKED and cannot satisfy acceptance.
 Reviewed deterministic driver focus passes28/28, including exact-identity cleanup,
 late-fork forced-deadline regression and unrelated sentinel survival.
 
+## Lifecycle receipts — 2026-12-16
+
+Linux x86_64, Git/manual, injected actions. PASS for ordered consent,
+concurrent local claims, interrupted publication, offline Store inspection
+and synchronized handoff. See [verification](verification/2026-12-16-lifecycle-receipts.md).
+
 ## Planning drift — 2026-12-13
 
 Linux, OpenSpec 2.4.0, Git/manual, fake provider discovery. PASS for passive
