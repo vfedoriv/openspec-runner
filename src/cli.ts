@@ -41,6 +41,8 @@ execution-settings <change> --file PATCH [--dry-run | --confirm TOKEN]
 model-policy [--store PATH [--component ID]] [--file PATCH (--dry-run | --confirm TOKEN) | --change CHANGE --check] --json
 recommend-models CHANGE [--store PATH [--component ID]] --json
 planning-supplement --agent ID [scope] [--file PATCH [--create] | --pointer PATH | --remove-pointer] [--dry-run | --confirm TOKEN] --json
+lifecycle start CHANGE --kind create|apply [--preset NAME | --schema NAME] --operation ID (--dry-run | --confirm TOKEN) --json
+lifecycle advance CHANGE --operation ID [--outcome created|failed] (--dry-run | --confirm TOKEN) --json
 lifecycle list|history CHANGE --json
 lifecycle decide|claim|report|recover CHANGE --operation ID --file INPUT (--dry-run | --confirm TOKEN) --json
 plan diff CHANGE [--refresh] [--json]   Explain planning drift. Refresh may use OpenSpec caches and credentials.
@@ -397,7 +399,10 @@ export async function main(args = process.argv.slice(2)) {
           break;
         }
         case "integrate": result = feature.integrate(name, v.attempt, v.continue ? "continue" : v.abort ? "abort" : undefined); break;
-        case "archive": result = v["dry-run"] ? feature.archivePreview(name) : feature.archive(name); break;
+        case "archive":
+          result = v["dry-run"] ? feature.archivePreview(name) : feature.archive(name);
+          if ((result as any)?.lifecycle?.key?.hook === "change.archive.before") process.exitCode = 1;
+          break;
         case "worker": case "begin": case "report": case "recover":
           if (!v.attempt) throw new Error("Feature job protocol requires --attempt");
           if (action === "worker") result = await feature.worker(name, v.attempt);
@@ -694,7 +699,7 @@ export async function main(args = process.argv.slice(2)) {
   } catch (e: any) {
     const message = String(e.message).replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
     console.error(
-      jsonOutput ? JSON.stringify({ error: message, ...(e.code === "stale-preview" || /stale/i.test(message) && ["model-policy", "planning-supplement"].includes(args[0]) ? { code: "stale-preview" } : {}) }) : `Error: ${message}`,
+      jsonOutput ? JSON.stringify({ error: message, ...(e.gate ? { lifecycle: e.gate } : {}), ...(e.code === "stale-preview" || /stale/i.test(message) && ["model-policy", "planning-supplement"].includes(args[0]) ? { code: "stale-preview" } : {}) }) : `Error: ${message}`,
     );
     process.exitCode = e.exitCode === 130 || e.exitCode === 143 ? e.exitCode : 1;
   }

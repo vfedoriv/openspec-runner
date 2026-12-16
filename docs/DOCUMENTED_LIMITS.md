@@ -358,7 +358,12 @@ Preset execution requires verified OpenSpec 2.4.0 and compatible numbered
 SHA; the runner never infers a private OpenSpec cache. Mutable folders are inspected
 and rechecked locally. Portable Store folders must be committed inside their
 selected planning project and resolve equivalently in scratch/archive projects.
-Lifecycle actions remain blocked pending their dedicated workflow rollout.
+Create, Apply and archive use [coordinator decisions](team-workflow-reference.md#lifecycle-decisions-and-recovery).
+The planning session must locate the installed creation skill and report the
+creation outcome. OpenSpec 2.3.0 rejects `instructions create --schema NAME`
+before creation. Use the project default when appropriate or use 2.4.0 for
+explicit selection. The runner preserves structured errors and never falls
+back from a rejected lifecycle configuration.
 
 External freshness is established at explicit operation boundaries. Passive views
 and worker replay use captured data; they do not refresh links. All participating

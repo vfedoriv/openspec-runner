@@ -55,12 +55,19 @@ test("Store CLI delivers three code repositories and archives only the Store", a
       dependencies: id === "web" ? [{ componentId: "api", milestone: "accepted" }] : [],
       settings: { implementation: role, tasks: {}, review: role, repair: role, maxFixRounds: 2, setup: [], verifyIntegration: [["node", "-e", "if(!require('node:fs').existsSync('result.txt'))process.exit(1)"]] } };
   }
-  f.write("openspec/config.yaml", "schema: spec-driven\n"); f.write("openspec/changes/shared/tasks.md", "- [ ] 1.1 Deliver feature\n");
+  const sharedActions = process.env.OPENSPEC_TEST_LIFECYCLE === "shared";
+  const lifecycle = sharedActions || process.env.OPENSPEC_TEST_LIFECYCLE === "1";
+  if (lifecycle && !sharedActions) f.write("components/api/openspec/config.yaml", "schema: spec-driven\nlifecycle: {}\n");
+  f.write("openspec/config.yaml", sharedActions ? "schema: spec-driven\nlifecycle: {}\n" : "schema: spec-driven\n"); f.write("openspec/changes/shared/tasks.md", "- [ ] 1.1 Deliver feature\n");
   git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Shared feature plans");
   executable(join(bin, "openspec"), `
 const fs=require('node:fs'),path=require('node:path'),args=process.argv.slice(2),cwd=process.cwd();
 if(args[0]==='--version') console.log('test-openspec');
-else if(args[0]==='status'){const change=args[args.indexOf('--change')+1];console.log(JSON.stringify({root:{path:cwd,source:'store',store_id:'team'},planningHome:{root:cwd},changeRoot:'openspec/changes/'+change,artifactPaths:{}}));}
+else if(args[0]==='status'){const change=args[args.indexOf('--change')+1];console.log(JSON.stringify({schemaName:'spec-driven',artifacts:[{id:'tasks',outputPath:'tasks.md'}],root:{path:cwd,source:'store',store_id:'team'},planningHome:{root:cwd},changeRoot:'openspec/changes/'+change,artifactPaths:{}}));}
+else if(args[0]==='instructions' && ${lifecycle} && fs.readFileSync('openspec/config.yaml','utf8').includes('lifecycle:')){
+ const action={id:'check',title:'Check',mode:'suggest',instructions:'PRIVATE'};
+ console.log(JSON.stringify({schemaName:'spec-driven',root:{path:cwd},state:'ready',lifecycle:args[1]==='apply'?{handling:'agent',before:[action],completed:[action]}:undefined}));
+}
 else if(args[0]==='doctor') console.log('{"references":[]}');
 else if(args[0]==='archive'){const change=args[1],root=path.join(cwd,'openspec'),out=path.join(root,'changes/archive/2026-11-20-'+change);fs.mkdirSync(path.dirname(out),{recursive:true});fs.renameSync(path.join(root,'changes',change),out);const spec=path.join(root,'specs/delivered/spec.md');fs.mkdirSync(path.dirname(spec),{recursive:true});fs.writeFileSync(spec,'Delivered specification\\n');console.log('Archived');}
 else console.log('{"state":"ready","items":[]}');
@@ -135,10 +142,24 @@ cp.execFileSync(process.execPath,[entry,...(role?['feature','report','demo','--a
     const execution = resolveBoundExecutionContext({ implementationRoot: roots[id], storeRoot: f.storeRoot, featureId: "product", componentId: id, change: "demo" }); executions.push(execution);
     imported[id] = new Feature(roots[id], undefined, execution); return assignment;
   };
+  const history = () => run(f.code, ["lifecycle", "history", "shared", "--store", f.storeRoot, "--feature", "product", "--expected-head", head()]).operations;
+  const decline = hook => {
+    const [{ operationId, pending }] = history();
+    assert.equal(pending.key.hook, hook);
+    const file = join(f.dir, "decision.json");
+    writeFileSync(file, JSON.stringify({ key: pending.key, revision: pending.revision, actor: "user", decision: "decline" }));
+    const args = ["lifecycle", "decide", "shared", "--store", f.storeRoot, "--feature", "product", "--expected-head", head(), "--operation", operationId, "--file", file];
+    run(f.code, [...args, "--confirm", run(f.code, [...args, "--dry-run"]).token]);
+  };
+  if (lifecycle) {
+    await assert.rejects(assign("api"), /Pending lifecycle/);
+    decline("change.apply.before");
+  }
   await assign("api"); await assign("worker");
   assert.throws(() => preview("assign", ["--component", "web", "--owner", "owner"]), /./);
   const implement = async id => { const feature = imported[id]; (await feature.runner.launch("demo", ["1.1"])); const attempt = feature.runner.read("demo").attempts.at(-1); assert.equal((await feature.runner.worker("demo", "1.1", attempt.id)).exitCode, 0); feature.runner.integrate("demo", ["1.1"]); };
   await Promise.all([implement("api"), implement("worker")]);
+  if (lifecycle) assert.equal(history()[0].pending, null);
   const submit = async id => {
     const feature = imported[id], review = (await feature.launch("demo", "review")); assert.equal((await feature.worker("demo", review.id)).exitCode, 0);
     const base = ["component", "export", "product", "--store", f.storeRoot, "--repository", id, "--component", id, "--change", "demo", "--outcome", "completed"];
@@ -147,6 +168,7 @@ cp.execFileSync(process.execPath,[entry,...(role?['feature','report','demo','--a
     coordinator.importSubmission({ bytes: readFileSync(file), expectedHead: head() });
     assert.doesNotMatch(git(f.storeRoot, "show", `HEAD:components/${id}/openspec/changes/demo/tasks.md`), /\[x\]/);
     await mutate("accept", ["--submission", receipt.record.id], `accept-${id}`);
+    if (lifecycle && !sharedActions && id === "api") decline("change.apply.completed");
     assert.match(git(f.storeRoot, "show", `HEAD:components/${id}/openspec/changes/demo/tasks.md`), /\[x\]/);
   };
   writeFileSync(control, '{"api":true}');
@@ -158,6 +180,7 @@ cp.execFileSync(process.execPath,[entry,...(role?['feature','report','demo','--a
   await reviewTuple("combined");
   const delivered = {};
   for (const id of Object.keys(roots)) { delivered[id] = imported[id].runner.read("demo").head; git(roots[id], "merge", "--ff-only", delivered[id]); await mutate("merge", ["--component", id, "--delivery-commit", delivered[id], "--merge-style", "merge", "--pr-url", `https://example.test/pr/${id}`, "--attested-by", "user"], `merged-${id}`); }
+  if (sharedActions) decline("change.apply.completed");
   await reviewTuple("final"); await mutate("complete", ["--approved-by", "user"]);
   const clone = join(f.dir, "cloned-store"); git(f.dir, "clone", "--quiet", f.storeRoot, clone); git(clone, "config", "openspec-runner.repository", "contracts");
   const cloneMap = { contracts: clone };

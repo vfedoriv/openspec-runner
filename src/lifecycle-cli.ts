@@ -1,3 +1,5 @@
+import { Runner } from "./runner.js";
+import { creation, localApply, isApply, recoverCompletion } from "./lifecycle-workflow.js";
 import { parseArgs } from "node:util";
 import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -52,6 +54,7 @@ function request(verb: string, path: string, queue: Queue): ActionEvent {
 
 export function lifecycleCommand(args: string[], cwd: string): void {
   const { values: v, positionals, tokens } = parseArgs({ args, allowPositionals: true, tokens: true, options: {
+    kind: { type: "string" }, outcome: { type: "string" }, preset: { type: "string" }, schema: { type: "string" },
     json: { type: "boolean" }, "dry-run": { type: "boolean" }, confirm: { type: "string" },
     operation: { type: "string" }, file: { type: "string" }, store: { type: "string" },
     feature: { type: "string" }, "expected-head": { type: "string" }, component: { type: "string" }, assignment: { type: "string" },
@@ -75,6 +78,21 @@ export function lifecycleCommand(args: string[], cwd: string): void {
   }
   const head = () => owner.kind === "shared" ? owner.store.readSnapshot().head : undefined;
   const print = (result: object) => console.log(JSON.stringify(result, null, 2));
+  if (verb === "start" || verb === "advance") {
+    if (v.file || !v.operation || !!v.confirm === !!v["dry-run"] || (verb === "start" ? !["create", "apply"].includes(v.kind ?? "") : v.kind))
+      throw new Error("Expected workflow kind at start, --operation and either --dry-run or --confirm");
+    if (owner.kind === "shared") {
+      if (verb !== "advance" || v.preset || v.schema || v.outcome) throw new Error("Shared Apply starts with assignment");
+      return print({ ...recoverCompletion(owner, v.operation, v.confirm), head: head() });
+    }
+    const apply = v.kind === "apply" || verb === "advance" && isApply(owner, v.operation);
+    if (apply && (v.preset || v.schema || v.outcome)) throw new Error("Unexpected Apply option");
+    const result = apply ? localApply(owner, new Runner(cwd), change, v.operation, verb === "start", v.confirm) : creation(owner, cwd, v.operation, verb === "start", { preset: v.preset, schema: v.schema }, v.outcome, v.confirm);
+    if ("status" in result && (result.status === "inspect" || result.status === "failed" ||
+        "key" in result && result.key.hook.endsWith(".before"))) process.exitCode = 1;
+    return print(result);
+  }
+  if (v.kind || v.outcome || v.schema || v.preset) throw new Error("Unexpected workflow option");
   if (verb === "list" || verb === "history") {
     if (v.file || v.operation || v.confirm || v["dry-run"]) throw new Error("Unexpected lifecycle read option");
     const operations = histories(owner).map(({ queue, events }) => ({
@@ -85,6 +103,8 @@ export function lifecycleCommand(args: string[], cwd: string): void {
   if (!v.operation || !v.file || !!v.confirm === !!v["dry-run"]) throw new Error("Expected --operation, --file and either --dry-run or --confirm");
   const queue = readQueue(owner, v.operation);
   const event = request(verb, resolve(cwd, v.file), queue);
+  if (owner.kind === "local" && verb === "claim" && event.key.hook === "change.apply.before")
+    localApply(owner, new Runner(cwd), change, v.operation, false);
   if (!v.confirm) {
     const token = previewAction(owner, event);
     return print({ ...describe(queue, v["expected-head"]), event, token });

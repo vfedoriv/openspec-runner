@@ -9,6 +9,7 @@ import { withStoreSettingsMutation } from "./store-settings-mutation.js";
 import { pendingStoreSettingsOperations } from "./store-settings-guards.js";
 
 export interface OperationJournal<T> {
+  paused?: { operationId: string; targetId: string; checkpoint: "before" | "completed"; scope: string };
   input: unknown; createdAt: string; expectedHead: string; data: T; pendingEvent?: CoordinationEvent; completed?: boolean;
 }
 
@@ -96,6 +97,6 @@ export function coordinationOperation<T, R>(options: {
       tx.expectedHead = result.head; delete tx.pendingEvent; atomic(path, tx); return result;
     });
     const result = options.execute({ journal: tx, save, write });
-    tx.completed = true; save(); return result;
+    tx.completed = !tx.paused; save(); return result;
   });
 }

@@ -9,6 +9,13 @@ unknown or incomplete observation is BLOCKED and cannot satisfy acceptance.
 Reviewed deterministic driver focus passes28/28, including exact-identity cleanup,
 late-fork forced-deadline regression and unrelated sentinel survival.
 
+## Lifecycle workflows — 2026-12-16
+
+Linux x86_64, Git/manual, fake providers. PASS for creation handoff, two local
+workers, canonical Store acceptance and journaled archive pauses. See the
+[workflow verification](verification/2026-12-16-lifecycle-workflows.md) for
+native OpenSpec versions, scope and the 2.3.0 schema limitation.
+
 ## Lifecycle receipts — 2026-12-16
 
 Linux x86_64, Git/manual, injected actions. PASS for ordered consent,

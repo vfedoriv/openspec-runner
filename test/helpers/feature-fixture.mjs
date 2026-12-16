@@ -51,6 +51,9 @@ if (args[0] === 'archive') {
 } else if (args[0] === 'validate') {
   if (control.failValidation) process.exit(1);
   console.log(JSON.stringify({ valid: true }));
+} else if (control.lifecycle) {
+  console.log(JSON.stringify({ root: {path: process.cwd()}, schemaName:"spec-driven", changeName:"demo",
+    artifacts:[{id:"tasks",outputPath:"tasks.md"}], state:control.state || "ready", lifecycle:control.lifecycle[args[1]] }));
 } else console.log(JSON.stringify(args[0] === 'status' ? { artifacts: [] } :
   control.notReady ? { state: 'blocked', instruction: 'Prepare missing artifacts' } : { state: 'ready' }));
 `);

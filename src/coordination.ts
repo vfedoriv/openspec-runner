@@ -1,3 +1,5 @@
+import { coordinatedApply, hasActions, missingCompletions, portableWorkflows, requireClear } from "./lifecycle-workflow.js";
+import { pending } from "./lifecycle-actions.js";
 import { resolveInstructionSnapshot, portablePresetPaths, instructionInputsIdentity, selectedPresetFiles } from "./openspec-presets.js";
 import { coordinationJournalPath, coordinationRuntimePath } from "./coordination-runtime.js";
 import { createPolicyPreflight } from "./model-policy-enforcement.js";
@@ -212,6 +214,12 @@ export class Coordination {
     } catch (error: any) {
       result.phase = "awaiting-approval"; result.blocker = error.message; result.nextAction = "Preview and approve current committed inputs";
     }
+    const lifecycle = [...portableWorkflows(snapshot).values()].flatMap(({queue}) => pending(queue)?.key ?? []);
+    if (lifecycle.length) Object.assign(result, { lifecycle });
+    if (approval) {
+      const lifecycleRecovery = missingCompletions(this.store, snapshot, approval);
+      if (lifecycleRecovery.length) Object.assign(result, { lifecycleRecovery });
+    }
     return result;
   }
   private matchesApprovedContract(options: { approval: ApprovalRecord; snapshot: CoordinationSnapshot; completed: boolean }) {
@@ -341,6 +349,20 @@ export class Coordination {
   }
   assign(options: ApprovalInputs & MutationIdentity & { componentId: string; owner: string; token: string }) {
     const prepared = this.preparedSettings(options, () => this.store.readRecord({ kind: "assignment", id: options.id }) ? undefined : this.assignmentPreview(options));
+    if (prepared.prepared) {
+      const preview = prepared.prepared;
+      const approval = storeOperationTransaction(this.store, "", () => {
+        this.assertPreparedSettings(options, prepared.observation);
+        if (preview.token !== options.token || preview.head !== options.expectedHead) throw new Error("Assignment token or expected head is stale");
+        const record = this.store.readRecord({ kind: "approval", id: preview.approvalId });
+        if (record?.kind !== "approval") throw new Error("Missing assignment approval");
+        return record;
+      });
+      // Each receipt has its own publication lock. Recheck the original
+      // observation below before granting the assignment.
+      for (const component of [undefined, options.componentId])
+        requireClear(coordinatedApply(this.store, options.expectedHead, approval, component));
+    }
     return storeOperationTransaction(this.store, "", () => {
       this.assertPreparedSettings(options, prepared.observation);
       const existing = this.store.readRecord({ kind: "assignment", id: options.id });
@@ -450,7 +472,22 @@ export class Coordination {
       approvalId: approval.id, contractFingerprint: contract.fingerprint };
     return { ...payload, head: snapshot.head, token: digest(payload) };
   }
-  accept(options: MutationIdentity & { submissionId: string; token: string; inputs?: ApprovalInputs }) { return this.instructionOperation(() => this.acceptWithInstructions(options), !!this.store.readRecord({ kind: "event", id: options.id })); }
+  private applyFollowup<T extends { head: string }>(result: T, acceptanceId?: string) {
+    const snapshot = this.snapshot(), approval = currentApproval({ store: this.store, snapshot });
+    if (!approval) return result;
+    const event = snapshot.records.find(r => r.kind === "event" && r.id === acceptanceId);
+    const component = event?.kind === "event" && event.type === "accepted" ? event.componentId : undefined;
+    if (acceptanceId && !component || !hasActions((component ? approval.components[component] : approval).instructions?.apply)) return result;
+    try {
+      const missing = missingCompletions(this.store, snapshot, approval).find(item => item.component === component);
+      if (!missing) return result;
+      const gate = coordinatedApply(this.store, result.head, approval, component, true);
+      return Object.assign(result, { head: this.snapshot().head, lifecycle: gate });
+    } catch (error) {
+      return Object.assign(result, { lifecycle: { status: "inspect", reason: String(error) } });
+    }
+  }
+  accept(options: MutationIdentity & { submissionId: string; token: string; inputs?: ApprovalInputs }) { return this.applyFollowup(this.instructionOperation(() => this.acceptWithInstructions(options), !!this.store.readRecord({ kind: "event", id: options.id })), options.id); }
   private acceptWithInstructions(options: MutationIdentity & { submissionId: string; token: string; inputs?: ApprovalInputs }) {
     const { version } = this.store.readManifest();
     validateId({ value: options.id, version }); validateId({ value: options.operationId, version });
@@ -616,7 +653,7 @@ export class Coordination {
     const payload = { stage: options.stage, tuple, approvalId: approval.id, contractFingerprint: contract.fingerprint, components, verification: approval.verification };
     return { ...payload, head: snapshot.head, token: digest({ ...payload, milestones }) };
   }
-  recordReview(options: TupleReviewMutation & { inputs?: ApprovalInputs }) { return this.instructionOperation(() => this.recordReviewWithInstructions(options), !!this.store.readRecord({ kind: "event", id: options.id })); }
+  recordReview(options: TupleReviewMutation & { inputs?: ApprovalInputs }) { return this.applyFollowup(this.instructionOperation(() => this.recordReviewWithInstructions(options), !!this.store.readRecord({ kind: "event", id: options.id }))); }
   private recordReviewWithInstructions(options: TupleReviewMutation & { inputs?: ApprovalInputs }) {
     const { inputs, ...input } = options;
     const roots = Object.fromEntries(Object.entries(this.snapshot().manifest.components).map(([id, component]) => [id, this.mapped(component.repository)]));
@@ -643,7 +680,7 @@ export class Coordination {
     if (!definition) throw new Error("Unknown delivery component");
     return acceptDeliveredSnapshot({ store: this.store, root: this.mapped(definition.repository), input: options, preview: () => this.deliveryAcceptancePreview(options) });
   }
-  recordMerge(options: MutationIdentity & MergeInput & { token: string }) { return this.instructionOperation(() => this.recordMergeWithInstructions(options), !!this.store.readRecord({ kind: "event", id: options.id })); }
+  recordMerge(options: MutationIdentity & MergeInput & { token: string }) { return this.applyFollowup(this.instructionOperation(() => this.recordMergeWithInstructions(options), !!this.store.readRecord({ kind: "event", id: options.id }))); }
   private recordMergeWithInstructions(options: MutationIdentity & MergeInput & { token: string }) {
     return coordinationOperation({ store: this.store, input: options, action: "merge", initialize: () => {
       const preview = this.mergePreview(options);

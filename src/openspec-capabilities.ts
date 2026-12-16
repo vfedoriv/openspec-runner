@@ -71,7 +71,7 @@ export function assertSupportedOpenSpecDeclarations(cwd: string, change?: string
   }
   for (const path of paths) {
     const value = parse(readFileSync(path, "utf8"), { uniqueKeys: true });
-    assertSupportedOpenSpecConfiguration(verifiedPresets ? { ...value, presets: undefined, preset: undefined } : value, path);
+    assertSupportedOpenSpecConfiguration(verifiedPresets ? { ...value, presets: undefined, preset: undefined, lifecycle: undefined } : value, path);
   }
 }
 export function assertSupportedOpenSpecConfiguration(value: any, source = "OpenSpec settings"): void {

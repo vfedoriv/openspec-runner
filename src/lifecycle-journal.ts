@@ -7,12 +7,15 @@ import { decodeState } from "./runner.js";
 import { atomic, clean, git, json, locked, repository } from "./system.js";
 import { stableDigest, type CoordinationStore, type CoordinationEvent } from "./coordination-state.js";
 import { coordinationJournalPath } from "./coordination-runtime.js";
-import { storeOperationTransaction, withCoordinationOperationLease } from "./coordination-operation.js";
+import type { MutationIdentity } from "./coordination.js";
+import { pendingStoreSettingsOperations } from "./store-settings-guards.js";
+import { coordinationOperation, storeOperationTransaction, withCoordinationOperationLease } from "./coordination-operation.js";
 import { buildQueue, checkpoints, extendQueue, closed, hashParts, portableQueue, portableStart, publication, reference, replayFacts,
   transition, validateEvent, type ActionEvent, type Fact, type Queue } from "./lifecycle-actions.js";
 
-type Local = { kind: "local"; stateDir: string; scope: string; change?: string };
-type Shared = { kind: "shared"; store: CoordinationStore; scope: string; expectedHead: string; component?: string; assignment?: string };
+type Local = { underRunnerLock?: boolean; kind: "local"; stateDir: string; scope: string; change?: string };
+type Shared = {
+  write?: (entry: { id: string; operationId: string; payload: object }) => { head: string }; kind: "shared"; store: CoordinationStore; scope: string; expectedHead: string; component?: string; assignment?: string };
 export type LifecycleOwner = Local | Shared;
 type Journal = {
   version: 1; initial: Queue; events: ActionEvent[]; checksum: string;
@@ -33,6 +36,7 @@ function localScope(stateDir: string, change: string) {
   const path = safe(stateDir, change + ".json");
   const state = existsSync(path) ? decodeState(json(path)) : undefined;
   // Before creation the reserved operation ID distinguishes creation attempts.
+  if (!feature && state?.instructions && (state.instructions.apply.before.length || state.instructions.apply.completed.length)) return hashParts(stateDir, change, undefined, undefined, undefined);
   return hashParts(stateDir, change, feature?.approval?.token, state?.fingerprint, state?.instructions?.digest);
 }
 
@@ -55,7 +59,7 @@ function checkAuthority(owner: Shared) {
   }
 }
 
-function safe(root: string, ...parts: string[]) {
+export function safe(root: string, ...parts: string[]) {
   let path = resolve(root);
   for (const part of ["", ...parts]) {
     path = resolve(path, part);
@@ -67,7 +71,7 @@ function safe(root: string, ...parts: string[]) {
   return path;
 }
 
-function directory(owner: LifecycleOwner) {
+export function directory(owner: LifecycleOwner) {
   const root = owner.kind === "local" ? owner.stateDir : repository(owner.store.root).stateDir;
   return safe(root, "openspec-actions", hashParts(owner.scope));
 }
@@ -187,6 +191,11 @@ export function previewAction(owner: LifecycleOwner, event: ActionEvent) {
 // An intent is durable before publication. Only a fresh append can grant instructions.
 function transact<T>(owner: LifecycleOwner, id: string, work: (intent?: string) => T): T {
   file(owner, id);
+  if (owner.kind === "local" && owner.underRunnerLock) return work();
+  if (owner.kind === "shared" && owner.write) {
+    checkAuthority(owner);
+    return work();
+  }
   if (owner.kind === "local") return locked(owner.stateDir, () => {
     if (owner.change && localScope(owner.stateDir, owner.change) !== owner.scope) throw new Error("Stale approval identity");
     return work();
@@ -208,6 +217,10 @@ type Intent = { journal: Omit<Journal, "checksum">; input: CoordinationEvent & F
 
 function publish(owner: Shared, path: string, journal: Omit<Journal, "checksum">, fact: Fact) {
   const { store, expectedHead } = owner;
+  if (owner.write) {
+    save(owner, journal);
+    return owner.write({ ...publication(store.featureId, fact), payload: fact }).head;
+  }
   const { manifest, records } = store.readSnapshot();
   const sequence = 1 + Math.max(0, ...records.map(r => r.kind === "event" ? r.sequence : 0));
   const input = { ...publication(store.featureId, fact), ...fact, sequence, version: manifest.version,
@@ -251,7 +264,26 @@ export function startQueue(owner: LifecycleOwner, initial: Queue) {
   });
 }
 
-export function appendAction(owner: LifecycleOwner, event: ActionEvent, token: string) {
+export function appendAction(owner: LifecycleOwner, event: ActionEvent, token: string): Queue {
+  // A paused archive owns all Store writes, including decisions. Re-enter its
+  // original lease and immutable input. Never exempt unrelated operations.
+  if (owner.kind === "shared" && !owner.write && event.key.hook.startsWith("change.archive.")) {
+    const store = owner.store;
+    for (const path of pendingStoreSettingsOperations(store.root)) {
+      const saved = json<{ input: MutationIdentity; paused?: { operationId: string } }>(path);
+      if (saved.paused?.operationId !== event.key.operationId ||
+          path !== coordinationJournalPath({ store, area: "archive", operationId: saved.input.operationId })) continue;
+      return coordinationOperation({ store, action: "archive", input: saved.input,
+        initialize: () => { throw new Error("Missing paused archive"); },
+        execute: ({ journal, write }) => {
+          if (journal.completed || journal.expectedHead !== owner.expectedHead || journal.paused?.scope !== owner.scope ||
+              journal.paused.operationId !== event.key.operationId || event.key.hook !== "change.archive." + journal.paused.checkpoint)
+            throw new Error("Stale archive action authority");
+          return appendAction({ ...owner, write }, event, token);
+        },
+      });
+    }
+  }
   return transact(owner, event.key.operationId, path => {
     assertSettled(path);
     const prior = inspect(owner, event.key.operationId, true);

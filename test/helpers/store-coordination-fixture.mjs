@@ -25,11 +25,12 @@ async function buildDeliveredStoreFixture(t, ids = ["api", "web", "worker"], opt
     components[id] = { repository: id, change: "demo", deliveryBranch: "main", dependencies: options.dependencies?.[id] ?? [], planning: { repository: "contracts", openspecRoot: `components/${id}/openspec` },
       settings: { implementation: role, tasks: {}, review: role, repair: role, maxFixRounds: 2, setup: [], verifyIntegration: [] } };
   }
+  options.prepare?.(f);
   f.write("openspec/changes/shared/tasks.md", "- [ ] 1.1 Deliver all components\n");
   git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Shared feature");
   const contract = { repository: "contracts", context: { implementationRoot: f.code, planningRoot: f.storeRoot,
     changeRoot: join(f.storeRoot, "openspec/changes/shared"), change: "shared", source: "store", storeId: "team", artifactPaths: [], references: [] } };
-  const c = new Coordination({ root: f.storeRoot, featureId: "product", repositories: { contracts: f.storeRoot, ...roots }, execute: f.input().execute });
+  const c = new Coordination({ root: f.storeRoot, featureId: "product", repositories: { contracts: f.storeRoot, ...roots }, execute: options.execute ?? f.input().execute });
   const manifest = { version: 2, featureId: "product", storeId: "team", sharedChange: "shared", coordinationBranch: "main", components,
     taskMapping: { "1.1": ids.map(componentId => ({ type: "merged", componentId })) }, verification: [], completion: { requireAllMerged: true } };
   c.init({ contract, manifest, expectedHead: head(), operationId: "init" });
@@ -71,6 +72,7 @@ async function buildDeliveredStoreFixture(t, ids = ["api", "web", "worker"], opt
 
 const deliveredSeeds = new Map();
 export async function deliveredStoreFixture(t, ids = ["api", "web", "worker"], options = {}) {
+  if (options.execute) return buildDeliveredStoreFixture(t, ids, options);
   const key = JSON.stringify([ids, options]);
   const seed = deliveredSeeds.get(key);
   if (!seed) {

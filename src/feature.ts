@@ -1,3 +1,5 @@
+import { localOwner } from "./lifecycle-journal.js";
+import { archiveGate, assertArchiveDestination, hasActions, workflowStatus } from "./lifecycle-workflow.js";
 import { saveInventory } from "./plan-diff.js";
 import { scopedInstructionPrompt } from "./openspec-snapshot.js";
 import { readOperation } from "./openspec-instructions.js";
@@ -189,6 +191,11 @@ export class Feature {
     this.assertIdle(s);
     if (!p.tasks.every(t => this.runner.satisfied(r, t.id)))
       throw new Error("Integrate all implementation tasks before review");
+    if (!s.delegated && hasActions(s.approval?.instructions?.apply)) {
+      const { lifecycle } = workflowStatus(this.repo.root, s.change, s.approval?.instructions, true);
+      if (lifecycle?.pending.some(key => key.hook.startsWith("change.apply.")) || lifecycle?.next)
+        throw Object.assign(new Error("Pending lifecycle action before review"), { gate: lifecycle });
+    }
     return { p, r };
   }
   private successful(job: FeatureJob) {
@@ -296,7 +303,7 @@ export class Feature {
     if (s.delegated && s.phase === "awaiting-final-approval") next[s.phase] = "Export the reviewed component receipt to the coordinator";
     const implementationAction = s.phase === "implementing" ? nextAction
       : s.phase === "awaiting-plan-approval" && nextAction?.blocker ? { blocker: nextAction.blocker } : undefined;
-    return { ...s, blocker, tasks, ...(planDiff ? { planDiff } : {}), nextAction: implementationAction, recovery: this.recovery(change),
+    return { ...s, ...(!s.delegated && workflowStatus(this.repo.root, change, s.approval?.instructions, !!r && Object.keys(s.approval?.tasks ?? {}).every(id => this.runner.satisfied(r, id)))), blocker, tasks, ...(planDiff ? { planDiff } : {}), nextAction: implementationAction, recovery: this.recovery(change),
       next: s.jobs.some(featureActive) ? "Inspect the active job and its saved worker command" : next[s.phase], integration: r?.integration, head: r?.head,
       findings: s.jobs.filter(j => j.role === "review").at(-1)?.report?.findings ?? [], cleanup: r?.cleanupResults };
   }
@@ -776,11 +783,21 @@ export class Feature {
         if (s.finalApproval?.token !== preview.token) throw new Error("Final user approval is required before archival");
         if (!s.approval!.instructions) readOperation(path, "archive", change);
         const dir = resolve(path, "openspec/changes/archive");
-        s.archive = { before: r.head, marker: `openspec-runner-archive:${randomUUID()}`, phase: "started",
+        assertArchiveDestination(path, change);
+        s.archive = { ...(hasActions(s.approval!.instructions?.archive) ?
+          { operationId: randomUUID(), targetId: change, approvalToken: preview.token } : {}), before: r.head, marker: `openspec-runner-archive:${randomUUID()}`, phase: "started",
           directories: existsSync(dir) ? readdirSync(dir) : [] };
         s.phase = "archiving"; this.save(s);
       }
       const tx = s.archive;
+      const gate = (at: "before" | "completed") => {
+        if (!tx.operationId) return;
+        if (tx.approvalToken !== s.finalApproval?.token || tx.targetId !== change || tx.before !== r.head)
+          throw new Error("Archive authority changed since approval");
+        const owner = { ...localOwner(this.repo.root, change), underRunnerLock: true };
+        const lifecycle = archiveGate(owner, change, tx.operationId, at, s.approval!.instructions!.archive);
+        if (lifecycle.status === "pending") return { lifecycle, completed: false, archive: tx, branch: r.integration.branch };
+      };
       try {
         let head = git(path, "rev-parse", "HEAD");
         if (head === tx.before) {
@@ -788,29 +805,43 @@ export class Feature {
             if (!clean(path)) throw new Error("Partial archival edits require inspection; finish OpenSpec archival before retrying");
             this.runner.checkInstructions(change, s.approval!.instructions, path);
             if (!s.approval!.instructions) readOperation(path, "archive", change);
+            if (tx.running) throw new Error("Ambiguous archive command; inspect the worktree and finish archival manually");
+            assertArchiveDestination(path, change);
+            const pause = gate("before");
+            if (pause) return pause;
+            if (tx.operationId) { tx.running = true; this.save(s); }
             run("openspec", ["archive", change, "--yes", "--json"], path);
           }
           if (existsSync(resolve(path, "openspec/changes", change))) throw new Error("OpenSpec did not archive the active change");
+          if (tx.operationId && tx.phase === "started" && !tx.running)
+            throw new Error("Unexpected archive move before action consent; inspect the checkout");
           const archiveDir = resolve(path, "openspec/changes/archive");
           const candidates = readdirSync(archiveDir).filter(n => !tx.directories.includes(n) && (n === change || n.endsWith(`-${change}`)));
           if (candidates.length !== 1) throw new Error("Cannot identify unique archive output; inspect before recovery");
-          tx.path = `openspec/changes/archive/${candidates[0]}`;
+          const destination = `openspec/changes/archive/${candidates[0]}`;
+          if (tx.path && tx.path !== destination) throw new Error("Archive destination changed after move");
+          tx.path = destination;
           const changed = [...git(path, "diff", "HEAD", "--name-only", "--no-renames").split("\n"),
             ...git(path, "ls-files", "--others", "--exclude-standard").split("\n")].filter(Boolean);
           if (changed.some(name => !name.startsWith(`openspec/changes/${change}/`) &&
               !name.startsWith(`${tx.path}/`) && !name.startsWith("openspec/specs/")))
             throw new Error("Archival changed files outside the change and canonical specs");
           run("openspec", ["validate", "--all", "--strict", "--json"], path);
-          tx.phase = "produced"; this.save(s);
+
           git(path, "add", "--all", "--", "openspec/changes");
           if (existsSync(resolve(path, "openspec/specs"))) git(path, "add", "--", "openspec/specs");
           const tree = git(path, "write-tree");
           if (git(path, "rev-parse", `${tree}:${tx.path}`) !== git(path, "rev-parse", `${tx.before}:openspec/changes/${change}`))
             throw new Error("Archived artifacts differ from the approved artifacts");
-          tx.tree = tree; tx.phase = "committing"; this.save(s);
+          if (tx.tree && tx.tree !== tree) throw new Error("Archive tree changed since verified move");
+          tx.tree = tree; tx.phase = "produced"; delete tx.running; this.save(s);
+          const pause = gate("completed");
+          if (pause) return pause;
+          tx.phase = "committing"; this.save(s);
           git(path, "commit", "-m", `Archive OpenSpec feature ${change}\n\n${tx.marker}`);
           head = git(path, "rev-parse", "HEAD");
         }
+        if (tx.phase !== "committing" && tx.phase !== "committed") throw new Error("Premature archive commit; inspect pending actions");
         if (!git(path, "log", "-1", "--format=%B").includes(tx.marker) ||
             git(path, "rev-parse", "HEAD^1") !== tx.before || git(path, "rev-parse", "HEAD^{tree}") !== tx.tree || !clean(path))
           throw new Error("Unexpected archive commit or worktree; inspect before recovery");
