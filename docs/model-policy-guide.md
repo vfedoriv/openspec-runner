@@ -79,3 +79,35 @@ authoritative evidence rather than live defaults.
 ## Execution templates
 
 Use `openspec-runner execution-profile preview demo --profile careful --dry-run --json` to inspect a project template. The output includes `"canApply": false` when project changes are pending. Preview never executes checks. A separate `runner-settings --file project.json --dry-run --json` reviews the local project patch.
+
+In a disposable Git project, use the policy and execution files from [the example generator](examples/model-policy-inputs.mjs) with your catalog-checked selectors. The sample expects task `1.1` classified as `routine`. Save this as `openspec/execution-profiles.yaml`.
+
+```yaml
+version: 1
+profiles:
+  careful:
+    maxFixRounds: 3
+    requireIndependentReview: true
+    roles:
+      implementation: { harness: codex, modelProfile: routine }
+      review: { harness: codex, modelProfile: routine }
+      repair: { harness: codex, modelProfile: routine }
+```
+
+Commit the planning files. Adopt an existing unmanaged demo once. Keep the JSON files outside the project.
+
+```sh
+openspec-runner feature adopt demo --json
+openspec-runner execution-profile preview demo --profile careful --dry-run --json > ../preview.json
+jq -e 'select(.canApply) | .settings' ../preview.json > ../settings.json
+openspec-runner feature approve demo --file ../settings.json --dry-run --json
+openspec-runner feature approve demo --file ../settings.json --confirm REVIEWED_TOKEN --json
+```
+
+The sample expands to `"maxFixRounds": 3`. Review every task and role before substituting the approval token. Explicit task settings win over role choices supplied by `--file`, then template references, then saved values. Supply missing roles explicitly. Managed review always uses a fresh session and repeats after repairs. The provider may be the same. Setting `requireIndependentReview` to false is invalid.
+
+Optional `maxParallel: 2` affects every change sharing the project. Optional `requiredChecks: [[pnpm, test]]` proposes appending a missing command to existing checks. Inspect `projectImpact`, extract the entire `.projectPatch` as project.json, review its dry run and use `runner-settings --file project.json --confirm TOKEN --json` to save. Review and commit runner.yaml before selecting again.
+
+For Store previews add `--store PATH --feature FEATURE --component COMPONENT` and for linked v1 also `--map MAP.json`. Use the returned project selection for `store-settings --store PATH --component PROJECT --kind runner` in v2. Use the mapped project for local runner edits in v1. Review a nonempty `.manifestPatch` with `store-settings --store PATH --feature FEATURE --kind coordination --file manifest-patch.json --dry-run --json` (include the map for v1). Replace `--dry-run` with `--confirm TOKEN` only after review. Commit, renew coordination approval and issue new assignments separately.
+
+Discard the JSON to cancel. Reselect after a catalog or planning edit. Approved settings and imported assignments retain their concrete values.

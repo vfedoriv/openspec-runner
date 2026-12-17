@@ -51,3 +51,25 @@ test("shipped inputs exercise actual JSON policy preview, recommendations, execu
   assert.equal(cli("model-policy", "--store", root).policy.harnesses.codex.access.mode, "allowlist");
   assert.deepEqual(cli("model-policy", "--store", root, "--component", "api").policy.harnesses, {});
 });
+
+test("documented execution template resolves using the shipped routine policy", t => {
+  const root = mkdtempSync(join(tmpdir(), "template-example-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: root, stdio: "pipe" });
+  git("init", "-b", "main");
+  mkdirSync(join(root, "openspec/changes/demo"), { recursive: true });
+  const { policy, execution } = inputs();
+  const guide = readFileSync(new URL("../docs/model-policy-guide.md", import.meta.url), "utf8");
+  writeFileSync(join(root, "openspec/execution-profiles.yaml"), guide.split("## Execution templates")[1].split("```yaml")[1].split("```")[0]);
+  writeFileSync(join(root, "openspec/model-policy.yaml"), JSON.stringify(policy));
+  writeFileSync(join(root, "openspec/runner.yaml"), JSON.stringify({ version: 2, defaultAgent: "codex", agents: { codex: { defaultModel: "session" } } }));
+  writeFileSync(join(root, "openspec/changes/demo/tasks.md"), "- [ ] 1.1 Demo\n");
+  writeFileSync(join(root, "openspec/changes/demo/execution.yaml"), JSON.stringify(execution));
+  git("add", "."); git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "Plan");
+  const run = (...args) => JSON.parse(execFileSync(process.execPath, [entry, ...args, "--json"], { cwd: root, encoding: "utf8" }));
+  run("feature", "adopt", "demo");
+  const result = run("execution-profile", "preview", "demo", "--profile", "careful", "--dry-run");
+  assert.equal(result.canApply, true, result.diagnostics.join());
+  assert.equal(result.settings.maxFixRounds, 3);
+  assert.equal(result.settings.review.model, "example-codex");
+});

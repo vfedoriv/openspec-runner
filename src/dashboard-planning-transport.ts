@@ -4,8 +4,8 @@ import type { DashboardSnapshot } from "./dashboard-types.js";
 export type PlanningScope = { selection: PlanningProjectSelection; label: string; pinned?: { feature: string; component: string; assignment: string; change: string } };
 export type PlanningRequest = {
   head?: string; updatePreview?: boolean;
-  map?: string;
-  resource: "conflicts" | "health" | "history" | "policy" | "guidance" | "supplement" | "catalog" | "recommendations" | "execution" | "coordination" | "assignments";
+  map?: string; profile?: string; settings?: Partial<import("./feature.js").FeatureSettings>;
+  resource: "template" | "project" | "conflicts" | "health" | "history" | "policy" | "guidance" | "supplement" | "catalog" | "recommendations" | "execution" | "coordination" | "assignments";
   operation?: "read" | "preview" | "apply"; patch?: SettingsPatch; token?: string;
   create?: string; pointer?: string | null; change?: string; featureId?: string;
 };
@@ -32,6 +32,16 @@ export function planningCommand(scope: PlanningScope, harness: PolicyHarness, re
     ? ["--feature", request.featureId] : [];
   let argv: string[];
   switch (request.resource) {
+    case "template": {
+      if (scope.pinned || operation !== "read" || !request.profile || !request.change ||
+          selection.kind === "store" && (!selection.componentId || !request.featureId)) throw Error("Choose a current change and template");
+      const feature = selection.kind === "store" ? ["--feature", request.featureId!] : [];
+      return { argv: ["execution-profile", "preview", request.change, "--profile", request.profile, ...scopeArgs, ...feature, "--file", "-", "--dry-run", "--json"],
+        stdin: Buffer.from(JSON.stringify(request.settings ?? {})), mutation: false, cwd: selection.kind === "local" ? selection.root : selection.storeRoot };
+    }
+    case "project":
+      argv = selection.kind === "local" ? ["runner-settings"] : ["store-settings", ...scopeArgs, "--kind", "runner"];
+      break;
     case "conflicts":
       if (operation !== "read" || scope.pinned) throw Error("Choose a current read-only planning scope");
       if (selection.kind === "local" && request.change && !request.featureId && !request.map)

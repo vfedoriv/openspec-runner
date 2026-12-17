@@ -1,3 +1,5 @@
+import { readExecutionProfiles } from "./execution-profiles.js";
+import { planningTarget } from "./planning-settings-guards.js";
 import type { DashboardSnapshot } from "./dashboard-types.js";
 import { createHash } from "node:crypto";
 import { readdirSync, lstatSync } from "node:fs";
@@ -10,7 +12,12 @@ import { readPlanningAssignmentContext } from "./model-policy-cli.js";
 import type { PlanningProjectSelection } from "./settings-types.js";
 /** Explicit current planning read; imported snapshots use recommendation rows instead. */
 export function readPlanningAssignments(selection: PlanningProjectSelection, change?: string) {
-  return readPlanningAssignmentContext(selection, change);
+  const context = readPlanningAssignmentContext(selection, change);
+  if (!change) return context;
+  try {
+    const target = planningTarget(selection, "runner", "openspec/runner.yaml");
+    return { ...context, templates: readExecutionProfiles(resolve(target.path, "../..")).profiles.map(p => p.id) };
+  } catch (error) { return { ...context, templateError: String(error) }; }
 }
 
 // Only called for an explicit scan or while its evidence is open.

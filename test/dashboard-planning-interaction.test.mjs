@@ -180,3 +180,23 @@ for (const columns of [40, 80, 140]) test(`Copilot task and future-role complete
   assert.equal(approved, 0);
   assert.equal(mock.calls.some(call => /approve|launch/.test(call.request.resource)), false);
 });
+
+test("execution template cancellation preserves role edits and never saves", async t => {
+  const mock = service(), snap = snapshot(), approvals = [];
+  snap.features.push({ id: "local:change", origin: "local", change: "change", state: { approval: null } });
+  const runPlanning = async (...args) => {
+    const result = await mock.runPlanning(...args);
+    if (args[3].resource !== "template") return result;
+    return { id: args[3].profile, sourceDigest: "digest123", diagnostics: ["Missing required check"], projectImpact: ["peer"],
+      roles: {}, tasks: {}, sources: {}, projectPatch: { changes: [] }, canApply: false };
+  };
+  const ui = await terminal(t, DashboardPlanningPage, { snapshot: snap, signal: new AbortController().signal,
+    onClose() {}, onSaved() { assert.fail(); }, onReviewApproval: (...args) => approvals.push(args), runPlanning });
+  await ui.key("5"); await ui.choose(/Change: none/); await ui.key("change"); await ui.key("\r");
+  await ui.choose(/review · model:/); await ui.key("offline"); await ui.key("\r");
+  await ui.choose(/Select execution template/); await ui.key("careful"); await ui.key("\r");
+  assert.match(ui.frame(), /digest123/); assert.match(ui.frame(), /Missing required check/);
+  await ui.key("\x1b"); await ui.choose(/Review plan approval separately/);
+  assert.equal(approvals[0][1].review.model, "offline");
+  assert.equal(mock.calls.some(c => c.request.operation === "apply"), false);
+});

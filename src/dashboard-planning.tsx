@@ -15,7 +15,7 @@ import { runDashboardPlanning } from "./dashboard-action-runner.js";
 import { conflictRevision } from "./dashboard-planning-reader.js";
 import { conflictLines } from "./conflicts-cli.js";
 import { planningScopes, type PlanningScope, type PlanningRequest } from "./dashboard-planning-transport.js";
-import { emptyPlanningHarness, planningHarnessForForms, planningSections, planningPolicyFields, planningProfilePatch, planningChoiceAllowed, planningExplain, planningCapabilitySnapshot, planningDecisionKey, planningCatalogInputs } from "./dashboard-planning-forms.js";
+import { executionTemplateView, emptyPlanningHarness, planningHarnessForForms, planningSections, planningPolicyFields, planningProfilePatch, planningChoiceAllowed, planningExplain, planningCapabilitySnapshot, planningDecisionKey, planningCatalogInputs } from "./dashboard-planning-forms.js";
 
 type Row = { label: string; field?: SettingsField; value?: unknown; run?: () => void; readonly?: boolean };
 type Choice = { harness: string; model: string; effort?: string; contextWindowTokens?: number; contextTier?: "default" | "long_context" };
@@ -64,13 +64,16 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
   const taskDraft = drafts[taskIdentity] ?? { changed: [], execution: [] };
   const roleDraftState = drafts[roleIdentity];
   const updateTaskDraft = (fn: (d: ScopedDraft) => ScopedDraft) => setDrafts(previous => ({ ...previous, [taskIdentity]: fn(previous[taskIdentity] ?? { changed: [], execution: [] }) }));
-  const updateRoleDraft = (roles: FeatureSettings) => setDrafts(previous => ({ ...previous, [roleIdentity]: { changed: [], execution: [], roles } }));
+  const updateRoleDraft = (roles: FeatureSettings, role: string) => setDrafts(previous => ({
+    ...previous, [roleIdentity]: { changed: [...new Set([...(previous[roleIdentity]?.changed ?? []), role])], execution: [], roles },
+  }));
   const [canonicalDocuments, setCanonicalDocuments] = useState<Record<string, any>>({});
   const [selectedTasks, setSelectedTasks] = useState<string[]>([]), [filter, setFilter] = useState("");
   const [editor, setEditor] = useState<{ label: string; text: string; multiline?: boolean; choices?: string[]; commit(text: string): void }>();
   const [text, setText] = useState(""), [cursor, setCursor] = useState(0);
   const [notice, setNotice] = useState(""), [evidence, setEvidence] = useState<string[]>();
   const [preview, setPreview] = useState<{ result: SettingsPreview<PlanningProjectSelection>; request: PlanningRequest }>();
+  const [template, setTemplate] = useState<{ lines: string[]; next?: string; proceed(): void }>();
   const [busy, setBusy] = useState(false), busyRef = useRef(false), generation = useRef(0);
   const decisions = useRef(new Map<string, PolicyDecision>());
   const sourceDigests = useRef(new Map<string, string>());
@@ -157,7 +160,17 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
     try {
       const result = await runPlanning(snapshot.repository.root, scope, requestHarness, request, signal);
       if (generation.current !== own || signal.aborted) return;
-      if (scanRevision) {
+      if (request.resource === "template") {
+        const view = executionTemplateView(result, roleBaseline, Object.fromEntries(tasks.map(row => [row.task.id, row.assignment])));
+        const lines = view.lines.map(line => safeText(line));
+        setTemplate({ lines, next: view.next, proceed() {
+          if (result.projectPatch.changes.length) void perform({ resource: "project", operation: "preview", patch: result.projectPatch });
+          else if (result.manifestPatch?.changes.length) void perform({ resource: "coordination", operation: "preview", featureId: request.featureId, patch: result.manifestPatch });
+          else if (view.canApprove && feature?.state && onReviewApproval) onReviewApproval(feature.id, result.settings);
+          else setNotice("Manage this feature before requesting approval");
+        } });
+        setEvidence(lines); setOffset(0);
+      } else if (scanRevision) {
         const lines = conflictLines(result).map(line => safeText(line));
         setScan({ revision: scanRevision, signal, lines });
         setEvidence(lines); setOffset(0);
@@ -346,9 +359,9 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
         const next = structuredClone(roleDraft) as any; if (!value) delete next[role][key]; else next[role][key] = key === "contextWindowTokens" ? Number(value) : value;
         if (key === "model" && value !== roleDraft[role].model) { delete next[role].effort; delete next[role].contextWindowTokens; delete next[role].contextTier; }
         if (key === "harness" && value !== roleDraft[role].harness) { next[role].model = ""; delete next[role].effort; delete next[role].contextWindowTokens; delete next[role].contextTier; }
-        updateRoleDraft(next);
+        updateRoleDraft(next, role);
       }, false, key === "effort" && evidenceFor(roleHarness)?.catalog.entries.find(entry => entry.selector === roleDraft[role].model)?.efforts !== undefined ? ["", ...evidenceFor(roleHarness)!.catalog.entries.find(entry => entry.selector === roleDraft[role].model)!.efforts!] : key === "contextTier" ? ["", "default", "long_context"] : key === "harness" ? ["codex", "claude", "copilot"] : key === "model" ? [...new Set([...(futurePolicy.harnesses[roleHarness]?.models ?? []).map(m => m.selector), ...(evidenceFor(roleHarness)?.catalog.entries ?? []).map(e => e.selector)])].filter(selector => planningChoiceAllowed(futurePolicy, roleHarness, selector)) : undefined), active || !editable);
-      action(`${role} · apply complete profile tuple to future role draft`, () => begin(`${role} profile ID`, "", id => { const p = roleProfiles.find(p => p.id === id); if (!p || !planningChoiceAllowed(futurePolicy, roleHarness, p.model)) throw new Error("Choose an allowed profile for the selected role harness"); if (p.contextWindowTokens && contextReason(roleHarness)) throw new Error(contextReason(roleHarness)); const next = structuredClone(roleDraft); next[role] = { harness: roleDraft[role].harness, model: p.model, ...(p.effort ? { effort: p.effort } : {}), ...(p.contextWindowTokens ? { contextWindowTokens: p.contextWindowTokens } : {}), ...(p.contextTier !== undefined ? { contextTier: p.contextTier } : {}) }; updateRoleDraft(next); }, false, roleProfiles.map(p => p.id)), active || !editable);
+      action(`${role} · apply complete profile tuple to future role draft`, () => begin(`${role} profile ID`, "", id => { const p = roleProfiles.find(p => p.id === id); if (!p || !planningChoiceAllowed(futurePolicy, roleHarness, p.model)) throw new Error("Choose an allowed profile for the selected role harness"); if (p.contextWindowTokens && contextReason(roleHarness)) throw new Error(contextReason(roleHarness)); const next = structuredClone(roleDraft); next[role] = { harness: roleDraft[role].harness, model: p.model, ...(p.effort ? { effort: p.effort } : {}), ...(p.contextWindowTokens ? { contextWindowTokens: p.contextWindowTokens } : {}), ...(p.contextTier !== undefined ? { contextTier: p.contextTier } : {}) }; updateRoleDraft(next, role); }, false, roleProfiles.map(p => p.id)), active || !editable);
     }
     if (scope.selection.kind === "local") action("Review plan approval separately (persists local role draft; explicitly approves)", () => { if (!feature?.state || !onReviewApproval) { setNotice("Adopt/set up a managed local Feature before reviewing plan approval"); return; } onReviewApproval(feature.id, roleDraft); }, active);
     if (scope.selection.kind === "store") {
@@ -362,6 +375,20 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
     }
     for (const row of [...recommendations?.tasks ?? [], ...recommendations?.roles ?? []]) action(`${row.task ? `Task ${row.task}` : `Role ${row.role}`} · ${sourceLabel(row.source)} · ${row.allowed ? "allowed" : "blocked"} · ${row.verification}`, () => inspect([sourceLabel(row.source), ...decisionLines(row)]));
     action("Planning role recommendation · ADVICE ONLY, does not control current session", () => inspect(["Planning recommendation is advice only; does not control the current session.", ...decisionLines(recommendations?.planning)]));
+    if (change && !pinned) action("Select execution template · preview only", () => {
+      if (assignmentContext?.templateError) { setNotice(safeText(assignmentContext.templateError)); return; }
+      if (taskDraft.execution.length || ["codex", "claude", "copilot"].some(agent => drafts[JSON.stringify([scope.selection, scope.pinned, agent])]?.policy)) {
+        setNotice("Resolve unsaved policy and task edits before selecting a template"); return;
+      }
+      const ref = selectedRoleSource && JSON.parse(selectedRoleSource);
+      if (scope.selection.kind === "store" && !ref?.featureId) { setNotice("Choose a canonical role source first"); return; }
+      begin("Execution template ID", "", profile => {
+        const settings = Object.fromEntries((["implementation", "review", "repair"] as const)
+          .filter(role => roleDraftState?.changed.includes(role))
+          .map(role => [role, roleDraft[role]]));
+        void perform({ resource: "template", profile, change, settings, featureId: ref?.featureId });
+      }, false, assignmentContext?.templates);
+    });
     action("Preview task assignment changes (save does not approve/launch)", () => { void perform({ resource: "execution", operation: "preview", change, patch: { changes: taskDraft.execution } }); }, active || !editable || !taskDraft.execution.length);
   }
   if (scope.selection.kind === "local")
@@ -396,7 +423,10 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
       if (added) { setText(t => t.slice(0, cursor) + added + t.slice(cursor)); setCursor(c => c + added.length); } return;
     }
     if (preview || evidence) {
-      if (key.escape) { setPreview(undefined); setEvidence(undefined); setOffset(0); return; }
+      if (template && template.lines === evidence && key.return && template.next) {
+        setEvidence(undefined); setTemplate(undefined); setOffset(0); template.proceed(); return;
+      }
+      if (key.escape) { setTemplate(undefined); setPreview(undefined); setEvidence(undefined); setOffset(0); return; }
       if (key.upArrow || key.downArrow) { setOffset(n => Math.max(0, n + (key.upArrow ? -1 : 1))); return; }
       if (preview && key.return && preview.result.token && preview.result.changes?.length && !preview.result.impacts?.some(i => i.blockers.length)) void perform({ ...preview.request, operation: "apply", token: preview.result.token }, true);
       return;
@@ -424,7 +454,7 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
     const selectedStart = wrapped.slice(0, index).reduce((n, r) => n + r.length, 0);
     content = wrapped.flat().slice(Math.max(0, selectedStart - Math.floor(capacity / 3)), Math.max(0, selectedStart - Math.floor(capacity / 3)) + capacity);
   }
-  return <Text>{dashboardFrame({ columns, rows: height, title: "[Planning] Planning & Models", status: `${scope.label} · ${harness} · ${pinned ? "PINNED inspect-only" : "current"}${busy ? " · saving/loading…" : ""}`, filters: editor ? editor.label : selectedSection, lines: notice ? [notice, ...content].slice(0, capacity) : content, footer: [editor ? editor.multiline ? "Type · Ctrl+S stage · Esc cancel" : "Type · ↑↓ choose · Enter stage · Esc" : preview ? "↑↓ scroll · Enter save · Esc cancel" : evidence ? "↑↓ scroll · Esc back" : "↑↓ Enter · 1–5 sections · s scope · h harness", "←→ tabs · r persisted refresh · Esc back · q quit"] }).join("\n")}</Text>;
+  return <Text>{dashboardFrame({ columns, rows: height, title: "[Planning] Planning & Models", status: `${scope.label} · ${harness} · ${pinned ? "PINNED inspect-only" : "current"}${busy ? " · saving/loading…" : ""}`, filters: editor ? editor.label : selectedSection, lines: notice ? [notice, ...content].slice(0, capacity) : content, footer: [editor ? editor.multiline ? "Type · Ctrl+S stage · Esc cancel" : "Type · ↑↓ choose · Enter stage · Esc" : preview ? "↑↓ scroll · Enter save · Esc cancel" : evidence ? template?.lines === evidence && template.next ? "Enter review · Esc cancel" : "↑↓ scroll · Esc back" : "↑↓ Enter · 1–5 sections · s scope · h harness", "←→ tabs · r persisted refresh · Esc back · q quit"] }).join("\n")}</Text>;
 }
 function sourceLabel(source: any): string { return source?.featureId ? `${source.kind} · ${source.featureId}/${source.componentId}${source.assignmentId ? `/${source.assignmentId}` : ""}` : source?.kind ?? "unconfigured"; }
 function roleSeed(approval: any, harness: string): FeatureSettings {
