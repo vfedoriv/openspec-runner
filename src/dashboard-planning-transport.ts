@@ -4,7 +4,7 @@ import type { DashboardSnapshot } from "./dashboard-types.js";
 export type PlanningScope = { selection: PlanningProjectSelection; label: string; pinned?: { feature: string; component: string; assignment: string; change: string } };
 export type PlanningRequest = {
   head?: string; updatePreview?: boolean;
-  map?: string; profile?: string; settings?: Partial<import("./feature.js").FeatureSettings>;
+  map?: string; componentId?: string; profile?: string; settings?: Partial<import("./feature.js").FeatureSettings>;
   resource: "template" | "project" | "conflicts" | "health" | "history" | "policy" | "guidance" | "supplement" | "catalog" | "recommendations" | "execution" | "coordination" | "assignments";
   operation?: "read" | "preview" | "apply"; patch?: SettingsPatch; token?: string;
   create?: string; pointer?: string | null; change?: string; featureId?: string;
@@ -35,8 +35,9 @@ export function planningCommand(scope: PlanningScope, harness: PolicyHarness, re
     case "template": {
       if (scope.pinned || operation !== "read" || !request.profile || !request.change ||
           selection.kind === "store" && (!selection.componentId || !request.featureId)) throw Error("Choose a current change and template");
-      const feature = selection.kind === "store" ? ["--feature", request.featureId!] : [];
-      return { argv: ["execution-profile", "preview", request.change, "--profile", request.profile, ...scopeArgs, ...feature, "--file", "-", "--dry-run", "--json"],
+      const source = selection.kind === "store" ? ["--store", selection.storeRoot,
+        "--component", request.componentId ?? selection.componentId!, "--feature", request.featureId!] : [];
+      return { argv: ["execution-profile", "preview", request.change, "--profile", request.profile, ...source, "--file", "-", "--dry-run", "--json"],
         stdin: Buffer.from(JSON.stringify(request.settings ?? {})), mutation: false, cwd: selection.kind === "local" ? selection.root : selection.storeRoot };
     }
     case "project":

@@ -386,7 +386,7 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
         const settings = Object.fromEntries((["implementation", "review", "repair"] as const)
           .filter(role => roleDraftState?.changed.includes(role))
           .map(role => [role, roleDraft[role]]));
-        void perform({ resource: "template", profile, change, settings, featureId: ref?.featureId });
+        void perform({ resource: "template", profile, change, settings, featureId: ref?.featureId, componentId: ref?.componentId });
       }, false, assignmentContext?.templates);
     });
     action("Preview task assignment changes (save does not approve/launch)", () => { void perform({ resource: "execution", operation: "preview", change, patch: { changes: taskDraft.execution } }); }, active || !editable || !taskDraft.execution.length);

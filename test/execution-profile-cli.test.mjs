@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { writeFileSync, mkdirSync } from "node:fs";
+import { writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { featureFixture, featureSettings, git } from "./helpers/feature-fixture.mjs";
 import { storePlanningFixture } from "./helpers/store-planning-fixture.mjs";
@@ -109,4 +109,55 @@ test("mapped v1 component retains checks", t => {
   assert.equal(draft.canApply, false);
   assert.match(draft.diagnostics.join(), /Preserve existing manifest checks/);
   assert.equal(draft.manifestPatch, undefined);
+});
+
+test("linked concurrency review includes peer features and survives a change of working directory", t => {
+  const { storeRoot, write, dir } = storePlanningFixture(t);
+  const { root } = featureFixture(t);
+  git(root, "config", "openspec-runner.repository", "api");
+  writeFileSync(join(root, "openspec/execution-profiles.yaml"), catalog);
+  writeFileSync(join(dir, "map.json"), JSON.stringify({ api: root }));
+  for (const featureId of ["product", "other-feature"]) {
+    write("runner/features/" + featureId + "/manifest.yaml", JSON.stringify({
+      version: 1, featureId, storeId: "team", sharedChange: "shared", coordinationBranch: "main",
+      components: { api: { repository: "api", change: "demo", deliveryBranch: "main", dependencies: [],
+        settings: { ...featureSettings, tasks: {}, verifyIntegration: [] } } },
+      taskMapping: { "1.1": [{ type: "merged", componentId: "api" }] }, verification: [], completion: { requireAllMerged: true },
+    }));
+  }
+  git(storeRoot, "add", "."); git(storeRoot, "commit", "-m", "Shared project");
+  const result = preview(dir, "--store", "store", "--feature", "product", "--component", "api", "--map", "map.json");
+  assert.ok(result.projectImpact.includes("other-feature"));
+  const patch = join(dir, "project.json");
+  writeFileSync(patch, JSON.stringify(result.projectPatch));
+  const edit = (...args) => cli(root, "runner-settings", "--file", patch, ...args);
+  const review = edit("--dry-run");
+  assert.ok(review.impacts.some(i => i.featureId === "other-feature"));
+  assert.ok(edit("--confirm", review.token).applied);
+});
+
+test("review and commit missing checks without running them", t => {
+  const original = ["echo", "baseline"];
+  const {root, dir, f} = featureFixture(t, { checks: [original] });
+  f.start("demo");
+  const path = join(root, "openspec/execution-profiles.yaml");
+  const marker = join(dir, "executed");
+  const extra = [process.execPath, "-e", "require('node:fs').writeFileSync(process.argv[1], 'ran')", marker];
+  writeFileSync(path, JSON.stringify({ version: 1, profiles: { careful: { requiredChecks: [original, extra] } } }));
+  const file = join(dir, "settings.json");
+  writeFileSync(file, JSON.stringify(featureSettings));
+  const select = () => preview(root, "--file", file);
+  const first = select();
+  assert.equal(first.canApply, false);
+  assert.deepEqual(first.projectPatch.changes, [{path: ["verifyIntegration"], value: [original, extra]}]);
+  const patch = join(dir, "patch.json");
+  writeFileSync(patch, JSON.stringify(first.projectPatch));
+  const edit = (...args) => cli(root, "runner-settings", "--file", patch, ...args);
+  assert.ok(edit("--confirm", edit("--dry-run").token).applied);
+  assert.equal(select().canApply, false);
+  git(root, "add", "."); git(root, "commit", "-m", "Checks");
+  const ready = select();
+  assert.equal(ready.canApply, true);
+  assert.deepEqual(f.planPreview("demo", ready.settings).verifyIntegration, [original, extra]);
+  assert.equal(existsSync(marker), false);
 });

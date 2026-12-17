@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { isAlias, isScalar, parseDocument, visit } from "yaml";
 import type { FeatureSettings } from "./feature.js";
 import type { Plan } from "./plan.js";
+import { validateClaudeModelSettings } from "./harnesses/claude.js";
 import type { HarnessSettings } from "./harnesses/types.js";
 import { materializeProfile, type PolicyHarness } from "./model-policy.js";
 import { assertSettingsPolicy } from "./model-policy-enforcement.js";
@@ -78,7 +79,7 @@ export function readExecutionProfiles(root: string): ExecutionCatalog {
 export type ExecutionProposal = ReturnType<typeof proposeExecutionProfile>;
 export function proposeExecutionProfile({ catalog, id, plan, settings, managed, defaults = {} }: {
   catalog: ExecutionCatalog; id: string; plan: Plan; settings: Partial<FeatureSettings>; managed: boolean;
-  defaults?: Partial<FeatureSettings>;
+  defaults?: Partial<Record<Role, HarnessSettings>> & { maxFixRounds?: number };
 }) {
   const template = catalog.profiles.find(p => p.id === id);
   if (!template) throw new Error("Unknown execution profile: " + id);
@@ -92,9 +93,14 @@ export function proposeExecutionProfile({ catalog, id, plan, settings, managed, 
     try {
       if (ref && !plan.modelPolicy) throw new Error("Model policy required for " + ref.modelProfile);
       const suggestion = ref && { harness: ref.harness, ...materializeProfile(plan.modelPolicy!.policy, ref.harness, ref.modelProfile) };
-      const choice = settings[role] ?? suggestion ?? defaults[role];
+      const previous = defaults[role];
+      const choice = settings[role] ?? suggestion ?? previous;
       if (!choice?.harness || !choice.model || choice.model === "session") throw new Error("Supply an explicit harness and model");
-      roles[role] = choice;
+      // A model tuple never grants tools. Retain the adapter options from the
+      // previous approval, including an explicitly empty tool allowlist.
+      const options = previous?.harness === choice.harness ? previous.options : undefined;
+      roles[role] = { ...choice, harness: choice.harness, ...(options ? { options } : {}) };
+      if (choice.harness === "claude") validateClaudeModelSettings(choice);
       sources[role] = settings[role] ? "explicit" : ref ? ref.harness + "/" + ref.modelProfile : "existing";
       if (role === "implementation" && choice.harness !== plan.agent) throw new Error("Must match the plan implementation harness");
       assertSettingsPolicy({ settings: choice, role, subject: "role", modelPolicy: plan.modelPolicy });
@@ -108,8 +114,9 @@ export function proposeExecutionProfile({ catalog, id, plan, settings, managed, 
     try {
       const assignment = plan.assignments[task.id];
       const result = resolvePlanningTaskChoice({ harness, assignment, implementation: roles.implementation,
-        implementationSource: sources.implementation, defaultModel: plan.config.agents[harness]?.defaultModel });
+        implementationSource: sources.implementation, config: plan.config.agents[harness], defaultModel: plan.config.agents[harness]?.defaultModel });
       if (!result.choice) throw new Error("Unresolved task model");
+      if (harness === "claude") validateClaudeModelSettings(result.choice);
       tasks[task.id] = result.choice;
       sources["task/" + task.id] = result.requestedSource;
       assertSettingsPolicy({ settings: result.choice, role: "implementation", subject: "task", taskType: assignment.taskType, modelPolicy: plan.modelPolicy });

@@ -54,3 +54,31 @@ test("catalog is closed and rejects aliases, duplicates and unsafe values", t =>
     assert.throws(() => read("version: 1\nprofiles:\n  careful: " + value));
   }
 });
+
+test("model changes retain narrower Copilot tool permissions and expose effective task options", t => {
+  const read = fixture(t);
+  const ref = { harness: "copilot", modelProfile: "next" };
+  const catalog = read(JSON.stringify({ version: 1, profiles: { next: { roles: { implementation: ref, review: ref, repair: ref } } } }));
+  const plan = { agent: "copilot", tasks: [{ id: "a" }], assignments: { a: {} },
+    config: { agents: { copilot: { defaultModel: "old", allowedTools: ["read", "write"] } }, verifyIntegration: [] },
+    modelPolicy: createModelPolicySnapshot({ version: 1, harnesses: { copilot: { profiles: [{ id: "next", model: "new" }] } } }) };
+  const previous = { harness: "copilot", model: "old", effort: "high", options: { allowedTools: ["read"] } };
+  const input = { plan, id: "next", managed: true, settings: {}, catalog };
+  const draft = proposeExecutionProfile({ ...input, defaults: { implementation: previous } });
+  assert.equal(draft.canApply, true, draft.diagnostics.join());
+  assert.equal(draft.roles.implementation.effort, undefined);
+  assert.deepEqual(draft.roles.implementation.options.allowedTools, ["read"]);
+  assert.deepEqual(draft.tasks.a.options.allowedTools, ["read"]);
+  assert.deepEqual(proposeExecutionProfile(input).tasks.a.options.allowedTools, ["read", "write"]);
+});
+
+test("unsupported Claude context blocks offline profile preview", t => {
+  const read = fixture(t);
+  const ref = { harness: "claude", modelProfile: "big" };
+  const catalog = read(JSON.stringify({ version: 1, profiles: { big: { roles: { implementation: ref, review: ref, repair: ref } } } }));
+  const plan = { agent: "claude", tasks: [], config: { agents: {}, verifyIntegration: [] },
+    modelPolicy: createModelPolicySnapshot({ version: 1, harnesses: { claude: { profiles: [{ id: "big", model: "a", contextWindowTokens: 100 }] } } }) };
+  const draft = proposeExecutionProfile({ catalog, plan, id: "big", settings: {}, managed: true });
+  assert.equal(draft.canApply, false);
+  assert.match(draft.diagnostics.join(), /context override/i);
+});

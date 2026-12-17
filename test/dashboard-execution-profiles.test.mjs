@@ -17,3 +17,12 @@ test("selection previews source and conflicts without saving or running checks",
   assert.equal(view.canApprove, false);
   assert.match(view.lines.join(), /abc.*other-feature.*Missing required check/);
 });
+
+test("templates address the manifest component while runner edits address its project", () => {
+  const scope = { selection: { kind: "store", storeRoot: "/store", componentId: "shared-project" } };
+  const request = { resource: "template", profile: "careful", change: "demo", featureId: "product", componentId: "api" };
+  const command = planningCommand(scope, "codex", request);
+  assert.equal(command.argv[command.argv.indexOf("--component") + 1], "api");
+  const project = planningCommand(scope, "codex", { resource: "project", operation: "preview", patch: { changes: [] } });
+  assert.equal(project.argv[project.argv.indexOf("--component") + 1], "shared-project");
+});

@@ -9,6 +9,7 @@ import { Runner } from "./runner.js";
 import { git, repository, assertRepositoryIdentity } from "./system.js";
 import { observePlanningSettings, planningDigest, planningTarget, publishPlanningSettings } from "./planning-settings-guards.js";
 import { discoverStoreSettings, readCanonicalStoreSettingsManifests } from "./store-settings.js";
+import { observeStoreSettings } from "./store-settings-guards.js";
 import { runnerSettingsPatch } from "./settings-document.js";
 import { readMachineMap } from "./repository-map.js";
 import type { PlanningProjectSelection, SettingsPatch } from "./settings-types.js";
@@ -22,23 +23,29 @@ function project(request: Request, cwd: string) {
   const target = discoverStoreSettings({ storeRoot: store, featureId: feature }).find(t => t.kind === "coordination");
   if (!target?.editable || !component || !feature) throw Error("Choose a canonical Store feature and component");
   const storeRoot = target.selection.storeRoot;
-  const manifest = readCanonicalStoreSettingsManifests(storeRoot).find(m => m.featureId === feature);
+  const manifests = readCanonicalStoreSettingsManifests(storeRoot);
+  const manifest = manifests.find(m => m.featureId === feature);
   const definition = manifest?.components[component];
   if (!manifest || !definition || definition.change !== change) throw Error("Component does not match selected change");
   if (git(storeRoot, "branch", "--show-current") !== manifest.coordinationBranch ||
       git(storeRoot, "status", "--porcelain", "--", target.path)) throw Error("Commit the manifest on its coordination branch before selection");
   let selection: PlanningProjectSelection;
+  let linked: ReturnType<typeof observeStoreSettings> | undefined;
   if (manifest.version === 1) {
     const root = map && readMachineMap(map)[definition.repository];
     if (!root) throw Error("Linked component requires --map FILE");
     assertRepositoryIdentity({ root, repository: definition.repository });
     selection = { kind: "local", root };
+    const references = manifests.flatMap(peer => peer.version !== 1 ? [] :
+      Object.entries(peer.components).filter(([, c]) => c.repository === definition.repository)
+        .map(([componentId, c]) => ({ featureId: peer.featureId, componentId, change: c.change })));
+    linked = observeStoreSettings({ ...target, references });
   } else {
     const match = /^components\/([^/]+)\/openspec$/.exec(manifest.components[component].planning.openspecRoot);
     if (!match) throw Error("Expected a canonical component project");
     selection = { kind: "store", storeRoot, componentId: match[1] };
   }
-  return { selection, storeRoot, current: definition.settings, manifestPath: target.path };
+  return { selection, storeRoot, linked, current: definition.settings, manifestPath: target.path };
 }
 
 function manifestChanges(component: string, before: ComponentSettings, after: FeatureSettings, checks: string[][]) {
@@ -54,24 +61,29 @@ function manifestChanges(component: string, before: ComponentSettings, after: Fe
 }
 
 export function previewExecutionProfile(request: Request, cwd: string) {
+  // A linked runner patch is reviewed from the mapped repository, which
+  // can be a different working directory from the original selection.
+  request = { ...request, ...(request.store ? { store: resolve(cwd, request.store) } : {}),
+    ...(request.map ? { map: resolve(cwd, request.map) } : {}) };
   const { change, id, settings } = request;
   if (!settings || Object.getPrototypeOf(settings) !== Object.prototype ||
       Object.keys(settings).some(k => ![...executionRoles, "maxFixRounds"].includes(k)) ||
       executionRoles.some(role => role in settings && (!settings[role] || Object.keys(settings[role]!).some(k => !fields.some(f => f === k)))))
     throw Error("Supply only explicit role tuples and maxFixRounds");
-  const { selection, current, storeRoot, manifestPath } = project(request, cwd);
+  const { selection, current, storeRoot, manifestPath, linked } = project(request, cwd);
   const target = planningTarget(selection, "runner", "openspec/runner.yaml");
   const root = resolve(target.path, "../.."), runner = new Runner(root);
   const plan = loadPlan(root, change), gitHead = git(root, "rev-parse", "HEAD");
   const catalog = readExecutionProfiles(root);
   const feature = current ? undefined : readFeature(runner.repo.stateDir, change);
   const defaults = current ?? feature?.approval;
-  const proposal = proposeExecutionProfile({ catalog, id, plan, settings, managed: !!current || !!feature, defaults: defaults as Partial<FeatureSettings> });
+  const proposal = proposeExecutionProfile({ catalog, id, plan, settings, managed: !!current || !!feature, defaults });
   const { diagnostics, projectPatch } = proposal;
   const observed = observePlanningSettings(target);
-  const projectImpact = [...new Set([...observed.impacts.map(i => i.featureId),
+  const impacts = [...observed.impacts, ...linked?.impacts ?? []];
+  const projectImpact = [...new Set([...impacts.map(i => i.featureId),
     ...readdirSync(resolve(root, "openspec/changes"), { withFileTypes: true }).filter(e => e.isDirectory() && e.name !== "archive").map(e => e.name)])].sort();
-  if (observed.pending.length || observed.impacts.some(i => i.blockers.length) ||
+  if (observed.pending.length || linked?.pending.length || impacts.some(i => i.blockers.length) ||
       selection.kind === "local" && (activeFeatureJobs(runner.repo.stateDir).length || runner.runningAttempts().length || feature?.transaction))
     diagnostics.push("Active work or pending operations block settings edits");
   if (feature && proposal.maxFixRounds < feature.fixRounds) diagnostics.push("maxFixRounds is below historical rounds");
@@ -87,18 +99,25 @@ export function previewExecutionProfile(request: Request, cwd: string) {
     }
     if (index < current.verifyIntegration.length) diagnostics.push("Preserve existing manifest checks and their order in runner.yaml first");
   }
-  if (checksConflict) diagnostics.push("Manifest verification checks or order differ from runner.yaml");
-  if (!diagnostics.length || checksConflict && diagnostics.length === 1) {
-    try { resolveFeatureApprovalSettings({ plan, input: { ...concrete, tasks: current?.tasks } }); }
+  if (current && executionRoles.some(role => current[role].options && current[role].harness !== concrete[role]?.harness))
+    diagnostics.push("Review incompatible manifest harness options separately before switching harness");
+  if (!diagnostics.length) {
+    try {
+      const { tasks, ...roles } = resolveFeatureApprovalSettings({ plan, input: { ...concrete, tasks: current?.tasks } });
+      proposal.roles = roles;
+      for (const task of Object.keys(proposal.tasks)) proposal.tasks[task] = tasks[task];
+    }
     catch (error) { diagnostics.push(String(error)); }
   }
+  const canEditManifest = current && !diagnostics.length;
+  if (checksConflict) diagnostics.push("Manifest verification checks or order differ from runner.yaml");
   const digest = executionDraftDigest(root, plan, gitHead, catalog.sourceDigest, defaults, concrete);
   const provenance = { id, sourceDigest: catalog.sourceDigest, digest };
-  const token = planningDigest([request, selection, digest, projectImpact, observed, diagnostics, storeRoot && git(storeRoot, "rev-parse", "HEAD")]);
+  const token = planningDigest([request, selection, digest, projectImpact, observed, linked, diagnostics, storeRoot && git(storeRoot, "rev-parse", "HEAD")]);
   const executionProfile = { request, token };
-  const manifestPatch = current && !projectPatch.changes.length && diagnostics.length === (checksConflict ? 1 : 0)
+  const manifestPatch = canEditManifest
     ? { ...manifestChanges(request.component!, current, concrete, plan.config.verifyIntegration), executionProfile } : undefined;
-  return { ...proposal, selection, gitHead, projectImpact, token, provenance, canApply: !diagnostics.length,
+  return { ...proposal, selection, gitHead, projectImpact, impacts, token, provenance, canApply: !diagnostics.length,
     projectPath: target.path, projectPatch: { ...projectPatch, executionProfile }, manifestPath, manifestPatch,
     settings: !current && !diagnostics.length ? { ...concrete, executionProfile: provenance } : undefined };
 }
@@ -111,7 +130,7 @@ export function profilePatch(input: SettingsPatch & { executionProfile?: { reque
     const expected = path === fresh.projectPath ? fresh.projectPatch : path === fresh.manifestPath ? fresh.manifestPatch : undefined;
     if (fresh.token !== token || !expected || JSON.stringify(expected.changes) !== JSON.stringify(patch.changes) ||
         fresh.diagnostics.some(d => d.startsWith("Active work"))) throw Error("Execution profile draft is stale or blocked; select again");
-    return token;
+    return { token, impacts: fresh.impacts };
   };
   return { patch, evidence };
 }
@@ -127,8 +146,10 @@ export function executionProfileCommand(args: string[], cwd: string, read: (file
       throw Error("Use runner-settings --file PATCH (--dry-run | --confirm TOKEN) --json");
     const target = planningTarget({ kind: "local", root: repository(cwd).root }, "runner", "openspec/runner.yaml");
     const { patch, evidence } = profilePatch(read(v.file) as SettingsPatch, target.path, cwd);
-    if (!evidence()) throw Error("Supply the projectPatch from execution-profile preview");
-    return publishPlanningSettings(target, patch, bytes => runnerSettingsPatch(bytes!, patch), v.confirm, false, evidence);
+    const reviewed = evidence();
+    if (!reviewed) throw Error("Supply the projectPatch from execution-profile preview");
+    const result = publishPlanningSettings(target, patch, bytes => runnerSettingsPatch(bytes!, patch), v.confirm, false, evidence);
+    return { ...result, impacts: reviewed.impacts };
   }
   if (positionals.length !== 2 || positionals[0] !== "preview" || !v.profile || !v["dry-run"] || v.confirm !== undefined ||
       (v.store ? !v.component || !v.feature : v.component || v.feature || v.map)) throw Error("Use execution-profile preview CHANGE --profile ID [--store PATH --feature ID --component ID] --dry-run --json");
