@@ -12,6 +12,8 @@ import { resolvePlanningTaskChoice } from "./planning-choice.js";
 import { dashboardFrame, dashboardLayout, wrapDashboardText } from "./dashboard-layout.js";
 import { safeText } from "./dashboard-view.js";
 import { runDashboardPlanning } from "./dashboard-action-runner.js";
+import { conflictRevision } from "./dashboard-planning-reader.js";
+import { conflictLines } from "./conflicts-cli.js";
 import { planningScopes, type PlanningScope, type PlanningRequest } from "./dashboard-planning-transport.js";
 import { emptyPlanningHarness, planningHarnessForForms, planningSections, planningPolicyFields, planningProfilePatch, planningChoiceAllowed, planningExplain, planningCapabilitySnapshot, planningDecisionKey, planningCatalogInputs } from "./dashboard-planning-forms.js";
 
@@ -144,13 +146,20 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
   const contextReason = (agent: string) => evidenceFor(agent)?.capabilities?.contextWindow?.status === "unsupported" ? evidenceFor(agent)!.capabilities.contextWindow.reason || `${agent} does not support runtime context overrides` : undefined;
   const active = pinned || !!feature?.state?.delegated || feature?.phase === "completed" || snapshot.sessions.some(s => s.featureId === feature?.id && ["preparing", "running", "launching", "manual"].includes(s.phase));
   const begin = (label: string, initial: unknown, commit: (text: string) => void, multiline = false, choices?: string[]) => { const value = initial === undefined ? "" : Array.isArray(initial) ? initial.join("\n") : String(initial); setEditor({ label, text: value, commit, multiline, choices }); setText(value); setCursor(value.length); setNotice(""); };
+  const [scan, setScan] = useState<{ revision: string; signal: AbortSignal; lines: string[] }>();
+  const revision = () => conflictRevision(snapshot, scope.selection, change);
   const perform = async (request: PlanningRequest, save = false, requestHarness = harness) => {
     if (busyRef.current || signal.aborted) return;
+    const scanRevision = request.resource === "conflicts" ? revision() : undefined;
     busyRef.current = true; setBusy(true); const own = generation.current;
     try {
       const result = await runPlanning(snapshot.repository.root, scope, requestHarness, request, signal);
       if (generation.current !== own || signal.aborted) return;
-      if (request.operation === "preview") { setPreview({ result, request }); setOffset(0); }
+      if (scanRevision) {
+        const lines = conflictLines(result).map(line => safeText(line));
+        setScan({ revision: scanRevision, signal, lines });
+        setEvidence(lines); setOffset(0);
+      } else if (request.operation === "preview") { setPreview({ result, request }); setOffset(0); }
       else if (save) {
         setPreview(undefined); setEvidence(undefined);
         if (request.resource === "policy") updateDraft(d => ({ ...d, policy: undefined, changed: [] }));
@@ -353,6 +362,15 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
     action("Planning role recommendation · ADVICE ONLY, does not control current session", () => inspect(["Planning recommendation is advice only; does not control the current session.", ...decisionLines(recommendations?.planning)]));
     action("Preview task assignment changes (save does not approve/launch)", () => { void perform({ resource: "execution", operation: "preview", change, patch: { changes: taskDraft.execution } }); }, active || !editable || !taskDraft.execution.length);
   }
+  if (scope.selection.kind === "local")
+    action("Scan planning conflicts", () => void perform({ resource: "conflicts", change }), !change);
+  else if (!scope.pinned && !scope.selection.componentId && snapshot.storeContext && samePath(scope.selection.storeRoot, snapshot.storeContext.store)) {
+    const map = snapshot.storeContext.map;
+    for (const feature of snapshot.features) if (feature.coordination) {
+      const featureId = feature.coordination.featureId;
+      action("Scan planning conflicts · " + featureId, () => void perform({ resource: "conflicts", featureId, map }));
+    }
+  }
   action("Check policy against discovered change · affected tasks and roles", () => change ? void perform({ resource: "recommendations", change }) : begin("Choose change for policy check", "", value => { if (!changes.includes(value)) throw new Error("Choose a discovered change"); setChange(value); void perform({ resource: "recommendations", change: value }); }, false, changes));
   action(`Preview policy draft (${draft.changed.length} changed sections)`, () => {
     const explicit = policyEnvelope?.document?.explicit?.harnesses?.[harness];
@@ -396,6 +414,8 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
   let content: string[];
   if (editor) content = [`${editor.label}`, "Ctrl+U clear · arrows choose/move · literal input (shortcuts disabled)", ...wrapDashboardText(text.slice(0, cursor) + "▌" + text.slice(cursor), Math.max(1, columns - 4))].slice(-capacity);
   else if (preview) content = ["REVIEW ONE FILE · Enter saves; no approval or launch", preview.result.target?.path ?? "", ...wrapDashboardText(preview.result.diff ?? "", Math.max(1, columns - 4)), ...preview.result.impacts?.flatMap(i => [`${i.featureId}/${i.componentId ?? ""} ${i.change} · commit/reapproval required`, ...i.blockers]) ?? [], ...preview.result.nextSteps ?? []].slice(offset, offset + capacity);
+  else if (evidence && scan?.lines === evidence && (scan.signal !== signal || scan.revision !== revision()))
+    content = ["Stale conflict scan. Close and scan again to review current evidence."];
   else if (evidence) content = evidence.flatMap(line => wrapDashboardText(line, Math.max(1, columns - 4))).slice(offset, offset + capacity);
   else {
     const wrapped = rows.map((r, i) => wrapDashboardText(`${i === index ? ">" : " "} ${r.label}${r.field ? `: ${display(r.value)}` : ""}${r.readonly ? " [read-only]" : ""}`, Math.max(1, columns - 4)));

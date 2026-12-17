@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { repository } from "./system.js";
 import type { ChangeSignals, Signal } from "./change-conflicts.js";
 
 export const scanBudget = () => ({ changes: 200, bytes: 32 * 1024 * 1024 });
@@ -82,13 +83,30 @@ export function collectChangeSignals(root: string, change: string, repositoryId:
   return out;
 }
 
+function completed(root: string, name: string, budget: Budget) {
+  const git = checkedPath(root, [".git"], true);
+  if (!git) return false;
+  const common = lstatSync(git).isDirectory() ? git : repository(root).common;
+  const state = checkedPath(common, ["openspec-runner", "features", name + ".json"], true);
+  if (!state) return false;
+  const stat = lstatSync(state);
+  if (!stat.isFile() || stat.size > Math.min(budget.bytes, 1048576)) throw Error("Unsafe or oversized feature state");
+  budget.bytes -= stat.size;
+  const value = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(readFileSync(state)));
+  return value.change === name && value.phase === "completed";
+}
+
 export function localPeers(root: string, target: ChangeSignals, budget: Budget) {
   const peers: ChangeSignals[] = [];
   try {
     for (const name of readdirSync(checkedPath(root, ["openspec", "changes"])!).sort()) {
       if (name === target.change || name === "archive") continue;
       if (!budget.changes) { target.gaps.push("200 change limit reached"); break; }
-      try { peers.push(collectChangeSignals(root, name, target.repositoryId, budget)); }
+      try {
+        if (!safeName(name)) throw Error("Invalid change name");
+        if (completed(root, name, budget)) { budget.changes--; continue; }
+        peers.push(collectChangeSignals(root, name, target.repositoryId, budget));
+      }
       catch (error) { target.gaps.push(name + ": " + error); }
     }
   } catch (error) { target.gaps.push(String(error)); }

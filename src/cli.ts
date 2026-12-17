@@ -1,4 +1,5 @@
 import { lifecycleCommand } from "./lifecycle-cli.js";
+import { conflictsCommand } from "./conflicts-cli.js";
 import { planDiffCommand } from "./plan-diff-cli.js";
 import { readMachineMap } from "./repository-map.js";
 import { inspectPreset, resolveInstructionSnapshot } from "./openspec-presets.js";
@@ -45,6 +46,8 @@ lifecycle start CHANGE --kind create|apply [--preset NAME | --schema NAME] --ope
 lifecycle advance CHANGE --operation ID [--outcome created|failed] (--dry-run | --confirm TOKEN) --json
 lifecycle list|history CHANGE --json
 lifecycle decide|claim|report|recover CHANGE --operation ID --file INPUT (--dry-run | --confirm TOKEN) --json
+conflicts CHANGE [--json]   Inspect advisory planning overlaps offline
+conflicts --feature ID --store PATH --map FILE [--json]
 plan diff CHANGE [--refresh] [--json]   Explain planning drift. Refresh may use OpenSpec caches and credentials.
 presets inspect CHANGE [--store PATH --component ID] [--preset-map FILE] --json
 store-connections [--file INPUT (--dry-run | --confirm TOKEN)] --json
@@ -201,6 +204,12 @@ function publicJson(value: unknown): string {
 export async function main(args = process.argv.slice(2)) {
   let jsonOutput = args.includes("--json");
   try {
+    if (args[0] === "conflicts") {
+      if (args.includes("--help")) { console.log(help); return; }
+      const report = conflictsCommand(args.slice(1), process.cwd());
+      console.log(jsonOutput ? publicJson(report) : report);
+      return;
+    }
     if (args[0] === "lifecycle") {
       if (args.includes("--help")) { console.log(help); return; }
       return lifecycleCommand(args.slice(1), process.cwd());

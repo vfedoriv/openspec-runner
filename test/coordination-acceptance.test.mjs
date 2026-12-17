@@ -437,3 +437,45 @@ test("approved custom directory selectors detect additions while unrelated specs
   assert.throws(() => f.c.acceptancePreview({ submissionId: "receipt" }), /drift|scope|selection/i);
   assert.throws(() => f.c.acceptancePreview({ submissionId: "receipt", inputs: { contract: f.contract } }), /drift|scope|selection/i);
 });
+
+test("incomplete mapped scans warn without changing approvals", async t => {
+  const { readConflicts } = await import("../dist/conflicts-cli.js");
+  const f = coordinationFixture(t);
+  await f.approve();
+  const before = f.c.snapshot(), token = f.c.assignmentPreview({ componentId: "api", owner: "alice", contract: f.contract }).token;
+  const map = join(f.dir, "map.json");
+  const selection = { feature: "feature", store: f.storeRoot, map };
+  writeFileSync(map, JSON.stringify(f.c.repositories));
+  assert.deepEqual(readConflicts(selection).gaps, []);
+  writeFileSync(map, JSON.stringify({ contracts: f.storeRoot }));
+  const partial = readConflicts(selection);
+  assert.ok(partial.gaps.some(gap => gap.includes("api")));
+  assert.deepEqual(partial.matches, []);
+  assert.deepEqual(f.c.snapshot(), before);
+  assert.equal(f.c.assignmentPreview({ componentId: "api", owner: "alice", contract: f.contract }).token, token);
+  assert.deepEqual(f.c.snapshot().manifest.components.api.dependencies, []);
+});
+
+test("shared conflicts compare approved peers and discard evidence after map changes", async t => {
+  const { readConflicts } = await import("../dist/conflicts-cli.js");
+  const f = coordinationFixture(t);
+  await f.approve();
+  const peer = new Coordination({ root: f.storeRoot, featureId: "peer", repositories: f.c.repositories });
+  const head = () => git(f.storeRoot, "rev-parse", "HEAD");
+  peer.init({ manifest: { ...f.manifest, featureId: "peer" }, contract: f.contract, expectedHead: head(), operationId: "init-peer" });
+  const preview = peer.approvalPreview({ contract: f.contract });
+  await peer.approve({ contract: f.contract, token: preview.token, approvedBy: "user", id: "peer-approval", operationId: "approve-peer", expectedHead: head() });
+  const map = join(f.dir, "map.json");
+  writeFileSync(map, JSON.stringify(f.c.repositories));
+  const run = () => execFileSync(process.execPath, [join(process.cwd(), "bin/openspec-runner.js"), "conflicts", "--feature", "feature", "--store", f.storeRoot, "--map", map, "--json"], { encoding: "utf8" });
+  const before = head(), first = run();
+  assert.equal(first, run());
+  const report = JSON.parse(first);
+  assert.deepEqual(report.gaps, []);
+  assert.ok(report.matches.some(m => m.signal === "component" && m.other === "peer/api"));
+  writeFileSync(map, JSON.stringify({ contracts: f.storeRoot, api: join(f.dir, "missing") }));
+  const after = readConflicts({ feature: "feature", store: f.storeRoot, map });
+  assert.ok(after.gaps.some(g => g.includes("peer/api")));
+  assert.deepEqual(after.matches, []);
+  assert.equal(head(), before);
+});

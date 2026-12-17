@@ -184,6 +184,14 @@ export class Coordination {
   snapshot(options: { revision?: string } = {}) {
     return this.store.readSnapshot({ revision: coordinationRevision({ store: this.store, revision: options.revision }) });
   }
+  conflictSnapshot(snapshot: CoordinationSnapshot, approval: ApprovalRecord | undefined) {
+    const status = replayStatus({ snapshot, approvalId: approval?.id });
+    if (status.phase === "completed") return;
+    if (!approval || approval.manifestFingerprint !== digest(snapshot.manifest) ||
+        digest(approvalConsentPayload(approval)) !== approval.consent.token)
+      return { gap: "Unapproved or stale feature manifest" };
+    return { snapshot, approval, contractCurrent: this.matchesApprovedContract({ approval, snapshot, completed: false }) };
+  }
   status(options: { revision?: string } = {}) {
     const snapshot = this.snapshot(options);
     const approval = currentApproval({ store: this.store, snapshot });
