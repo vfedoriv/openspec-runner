@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import { planningSource } from "./settings-files.js";
 import { resolve } from "node:path";
 import { isAlias, isScalar, parseDocument, visit } from "yaml";
 import type { FeatureSettings } from "./feature.js";
@@ -37,10 +37,8 @@ function identifier(value: unknown) {
 export function readExecutionProfiles(root: string): ExecutionCatalog {
   const path = resolve(root, "openspec/execution-profiles.yaml");
   if (!unredirectedPath(path) || !containedPath(root, path)) throw new Error("Redirected execution catalog");
-  const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat) return { profiles: [], sourceDigest: "" };
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) throw new Error("Expected ordinary execution catalog up to 1 MiB");
-  const bytes = readFileSync(path);
+  const bytes = planningSource(path);
+  if (!bytes) return { profiles: [], sourceDigest: "" };
   const doc = parseDocument(new TextDecoder("utf8", { fatal: true }).decode(bytes), { uniqueKeys: true });
   if (doc.errors.length || doc.warnings.length) throw doc.errors[0] ?? doc.warnings[0];
   visit(doc, {
@@ -133,4 +131,9 @@ export function proposeExecutionProfile({ catalog, id, plan, settings, managed, 
   if (checks.length !== plan.config.verifyIntegration.length) projectPatch.changes.push({ path: ["verifyIntegration"], value: checks });
   return { id, roles, tasks, sources, maxFixRounds, projectPatch, diagnostics,
     canApply: !diagnostics.length && !projectPatch.changes.length, sourceDigest: catalog.sourceDigest };
+}
+
+export function executionDraftDigest(root: string, plan: Plan, head: string, sourceDigest: string, current: unknown, settings: unknown) {
+  return createHash("sha256").update(JSON.stringify([root, plan.change, head, plan.fingerprint, plan.fileDigests,
+    plan.modelPolicy?.digest, sourceDigest, current, settings])).digest("hex");
 }

@@ -545,7 +545,7 @@ export class Runner {
         : undefined,
     };
   }
-  private runningAttempts() {
+  runningAttempts() {
     return this.storedAttempts().filter(active);
   }
   private storedAttempts() {

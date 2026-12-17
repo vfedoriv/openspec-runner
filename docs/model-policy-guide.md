@@ -75,3 +75,7 @@ and renewed approval; retain old evidence without automatic deletion. Current
 snapshots explicitly pin modelPolicy (snapshot or null) and satisfiedTasks.
 Never hand-edit/omit pins to bypass validation. Completed exemptions use pinned
 authoritative evidence rather than live defaults.
+
+## Execution templates
+
+Use `openspec-runner execution-profile preview demo --profile careful --dry-run --json` to inspect a project template. The output includes `"canApply": false` when project changes are pending. Preview never executes checks. A separate `runner-settings --file project.json --dry-run --json` reviews the local project patch.

@@ -96,7 +96,7 @@ export function coordinationSettingsPatch(bytes: Buffer, input: SettingsPatch, r
 }
 
 /** Preparation may discover OpenSpec paths; all subprocess discovery precedes the mutation guard. */
-export function editCoordinationSettings(selection: SettingsSelection, patch: SettingsPatch, confirm?: string): SettingsPreview {
+export function editCoordinationSettings(selection: SettingsSelection, patch: SettingsPatch, confirm?: string, publicationEvidence: () => unknown = () => null): SettingsPreview {
   if (!selection.featureId) throw new Error("Coordination settings require --feature ID");
   const target = discoverStoreSettings(selection).find(t => t.kind === "coordination" && t.selection.featureId === selection.featureId);
   if (!target?.editable) throw new Error(target?.reason ?? "Missing manifest; use coordination init --file");
@@ -166,11 +166,13 @@ export function editCoordinationSettings(selection: SettingsSelection, patch: Se
     const fresh = discoverStoreSettings(selection).find(t => t.id === target.id);
     if (!fresh || !equal(fresh, target)) throw new Error("Settings preview is stale; selected target changed");
     const observed = observeStoreSettings(target);
-    const token = digest([target, bytes.toString("base64"), prepared.next, patch, before, snapshot, contract, pins, mapBytes, mappedIdentities, observed]);
+    const extra = publicationEvidence();
+    const token = digest([target, bytes.toString("base64"), prepared.next, patch, before, snapshot, contract, pins, mapBytes, mappedIdentities, observed, ...(extra === null ? [] : [extra])]);
     if (confirm !== undefined) {
       if (confirm !== token) throw new Error("Settings preview is stale; review again");
       if (observed.pending.length || observed.impacts.some(i => i.blockers.length)) throw new Error("Settings save blocked by active assignments or pending operations; revoke/retire or recover them first");
       recheck();
+      if (!equal(extra, publicationEvidence())) throw Error("Stale settings evidence");
       if (!readFileSync(unredirectedStorePath(root, relative(root, target.path))).equals(bytes)) throw new Error("Settings preview is stale; source bytes changed");
       if (prepared.changes.length) replaceBytes(target.path, prepared.nextBytes);
     }

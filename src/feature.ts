@@ -1,3 +1,4 @@
+import { executionDraftDigest, readExecutionProfiles } from "./execution-profiles.js";
 import { localRunnerReferences, localRunnerGate, localRunnerFollowup } from "./runner-hooks.js";
 import { localOwner } from "./lifecycle-journal.js";
 import { requireClear, archiveGate, assertArchiveDestination, hasActions, workflowStatus } from "./lifecycle-workflow.js";
@@ -31,6 +32,7 @@ import {
 } from "./feature-state.js";
 
 export interface FeatureSettings {
+  executionProfile?: { id: string; sourceDigest: string; digest: string };
   implementation: { harness: string; model: string; effort?: string; contextWindowTokens?: number; contextTier?: CopilotContextTier };
   review: { harness: string; model: string; effort?: string; contextWindowTokens?: number; contextTier?: CopilotContextTier };
   repair: { harness: string; model: string; effort?: string; contextWindowTokens?: number; contextTier?: CopilotContextTier };
@@ -329,6 +331,13 @@ export class Feature {
     const r = this.runner.read(change);
     if (r && r.fingerprint !== p.fingerprint) throw new Error("Reconcile committed planning edits before approval");
     if (r && existsSync(r.integration.path)) this.runner.checkInstructions(change, instructions, r.integration.path);
+    if (input?.executionProfile) {
+      const { executionProfile, ...settings } = input;
+      const root = s.planningRoot;
+      const source = readExecutionProfiles(root).sourceDigest;
+      if (executionProfile.digest !== executionDraftDigest(root, p, git(root, "rev-parse", "HEAD"), source, s.approval, settings))
+        throw Error("Execution profile draft is stale; select again");
+    }
     const maxFixRounds = input?.maxFixRounds ?? 2;
     if (!Number.isSafeInteger(maxFixRounds) || maxFixRounds < s.fixRounds || maxFixRounds < 0)
       throw new Error("maxFixRounds must be an integer no smaller than rounds already used");

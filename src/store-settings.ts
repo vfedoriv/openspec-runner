@@ -299,7 +299,7 @@ export function editStoreSettings(target: SettingsTarget, patch: SettingsPatch, 
     return { ...result, target: resolved };
   }
   if (target.kind === "metadata" || target.kind === "machine-map") return editConnectionSettings(target, patch, confirm);
-  if (target.kind === "coordination") return editCoordinationSettings(target.selection, patch, confirm);
+  if (target.kind === "coordination") return editCoordinationSettings(target.selection, patch, confirm, publicationEvidence);
   if (target.kind === "execution") {
     const resolved = discoverStoreSettings(target.selection).find(candidate => candidate.id === target.id && candidate.kind === "execution");
     if (!resolved?.editable) throw new Error("Execution settings unavailable");

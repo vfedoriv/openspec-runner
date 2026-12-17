@@ -1,3 +1,4 @@
+import { executionProfileCommand, profilePatch } from "./execution-profile-cli.js";
 import { lifecycleCommand } from "./lifecycle-cli.js";
 import { conflictsCommand } from "./conflicts-cli.js";
 import { planDiffCommand } from "./plan-diff-cli.js";
@@ -38,6 +39,8 @@ init [--agent ID|all]          Create runner.yaml and install selected project s
 init --store CHECKOUT --file MANIFEST   Create configuration only in declared v2 Store projects
 init-execution <change> [--dry-run] [--json]   Generate starter execution.yaml
 models [--agent ID] [--catalog] [--json]   Query the selected harness model capabilities
+execution-profile preview CHANGE --profile ID [--file SETTINGS] [--store PATH --feature ID --component ID [--map FILE]] --dry-run --json
+runner-settings --file PROJECT_PATCH (--dry-run | --confirm TOKEN) --json
 execution-settings <change> --file PATCH [--dry-run | --confirm TOKEN]
 model-policy [--store PATH [--component ID]] [--file PATCH (--dry-run | --confirm TOKEN) | --change CHANGE --check] --json
 recommend-models CHANGE [--store PATH [--component ID]] --json
@@ -204,6 +207,11 @@ function publicJson(value: unknown): string {
 export async function main(args = process.argv.slice(2)) {
   let jsonOutput = args.includes("--json");
   try {
+    if (["execution-profile", "runner-settings"].includes(args[0])) {
+      if (args.includes("--help")) { console.log(help); return; }
+      console.log(publicJson(executionProfileCommand(args, process.cwd(), readSettingsInput)));
+      return;
+    }
     if (args[0] === "conflicts") {
       if (args.includes("--help")) { console.log(help); return; }
       const report = conflictsCommand(args.slice(1), process.cwd());
@@ -268,6 +276,11 @@ export async function main(args = process.argv.slice(2)) {
         .find(target => target.kind === values.kind);
       if (!target) throw new Error("Selected settings target is unavailable; planning-rules requires a configured supplement and --agent ID");
       if (values["connection-check"] && (target.kind !== "machine-map" || values.file)) throw new Error("Connection check requires a saved map and no patch");
+      if (values.file && ["runner", "coordination"].includes(target.kind)) {
+        const { patch, evidence } = profilePatch(readSettingsInput(values.file) as SettingsPatch, target.path, process.cwd());
+        console.log(publicJson(editStoreSettings(target, patch, values.confirm, evidence)));
+        return;
+      }
       const result = values["connection-check"] ? checkStoreSettingsConnection(target) : ["runner", "execution", "coordination", "metadata", "machine-map"].includes(target.kind)
           ? values.file ? editStoreSettings(target, readSettingsInput(values.file) as SettingsPatch, values.confirm) : readStoreSettings(target)
           : values.file ? await editUpstreamStoreSettings(target, readSettingsInput(values.file) as SettingsPatch, values.confirm, values["preset-map"] ? readMachineMap(values["preset-map"]) : undefined) : await readUpstreamStoreSettings(target);

@@ -2,7 +2,7 @@ import { relative, resolve } from "node:path";
 import { safeContextPath } from "./openspec-context.js";
 import { canonicalPath, containedPath, unredirectedPath } from "./platform-paths.js";
 
-const protectedPath = /^(?:openspec\/(?:runner\.ya?ml|model-policy\.yaml|config\.ya?ml|changes(?:\/|$)|specs(?:\/|$))|\.openspec-runner(?:\/|$)|\.openspec-store(?:\/|$)|runner(?:\/|$)|harnesses(?:\/|$)|\.agents(?:\/|$)|skills(?:\/|$)|\.git(?:\/|$))/i;
+const protectedPath = /^(?:openspec\/(?:runner\.ya?ml|model-policy\.yaml|execution-profiles\.yaml|config\.ya?ml|changes(?:\/|$)|specs(?:\/|$))|\.openspec-runner(?:\/|$)|\.openspec-store(?:\/|$)|runner(?:\/|$)|harnesses(?:\/|$)|\.agents(?:\/|$)|skills(?:\/|$)|\.git(?:\/|$))/i;
 
 /** Apply to both configured guidance and pointer edits, before reading or publishing. */
 export function validatePlanningSupplementPath(path: string, projectRoot?: string): string {
