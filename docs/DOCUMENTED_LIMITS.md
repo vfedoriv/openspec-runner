@@ -10,6 +10,14 @@ Shared recovery notes reflect `a826c6b` plus the retirement and nested-archive
 changes recorded in [shared recovery verification](SHARED_RECOVERY_VERIFICATION.md).
 See the [maintenance priorities](maintenance-priorities.md) for recommended next work.
 
+## Runner hooks — 2026-12-17
+
+[Runner hooks](team-workflow-reference.md#optional-runner-hooks) require a
+configured trigger and a verified instruction snapshot. Older approvals
+do not acquire actions retroactively. Only a recorded final component merge
+for a dependency-complete shared tuple supplies delivery evidence. Local
+archive and branch publication remain separate operator responsibilities.
+
 ## Lifecycle receipts — 2026-12-16
 
 The [receipt commands](team-workflow-reference.md#lifecycle-decisions-and-recovery)

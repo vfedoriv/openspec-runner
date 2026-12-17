@@ -9,6 +9,13 @@ unknown or incomplete observation is BLOCKED and cannot satisfy acceptance.
 Reviewed deterministic driver focus passes28/28, including exact-identity cleanup,
 late-fork forced-deadline regression and unrelated sentinel survival.
 
+## Runner hooks — 2026-12-17
+
+Linux x86_64, Git/manual, fake review provider. PASS for ordered suggestions,
+inert list and status, recovery and one evidence chain on OpenSpec 2.3.0 and
+2.4.0. See [runner hook verification](verification/2026-12-17-runner-hooks.md)
+for the commands, shared delivery checks and platform limits.
+
 ## Dedicated Store checkouts — 2026-12-16
 
 Linux x86_64, Git/manual, disposable repositories. OpenSpec 2.4.0 passed the
