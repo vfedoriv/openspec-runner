@@ -1,6 +1,6 @@
 import { delegatedContextTest as test } from "./helpers/native-support.mjs";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, existsSync, mkdirSync, symlinkSync, realpathSync } from "node:fs";
+import { renameSync, readFileSync, writeFileSync, existsSync, mkdirSync, symlinkSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { coordinationFixture } from "./helpers/coordination-fixture.mjs";
@@ -477,5 +477,9 @@ test("shared conflicts compare approved peers and discard evidence after map cha
   const after = readConflicts({ feature: "feature", store: f.storeRoot, map });
   assert.ok(after.gaps.some(g => g.includes("peer/api")));
   assert.deepEqual(after.matches, []);
+  writeFileSync(map, JSON.stringify(f.c.repositories));
+  renameSync(join(f.storeRoot, "runner/features/peer"), join(f.dir, "hidden-peer"));
+  const sparse = JSON.parse(run());
+  assert.ok(sparse.gaps.some(g => g.includes("peer")));
   assert.equal(head(), before);
 });

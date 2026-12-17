@@ -16,7 +16,7 @@ export function extractSignals(out: ChangeSignals, file: string, text: string, c
   if (capability) add("capability", capability, 1);
   let fence = "";
   for (const [index, line] of text.split(/\r\n?|\n/).entries()) {
-    const trimmed = line.trim();
+    const trimmed = line.trim().replace(/^(?:>\s*)+/, "");
     if (fence) {
       if (trimmed.startsWith(fence) && !trimmed.split("").some(c => c !== fence[0])) fence = "";
       continue;

@@ -59,4 +59,8 @@ test("Store v2 scans use approved deltas and flag changed planning content", asy
   const stale = scan();
   assert.ok(!stale.scanned.includes("product/api"));
   assert.ok(stale.gaps.some(g => g.includes("product/api") && g.includes("stale")));
+  f.write(path, "x".repeat(1048577));
+  git(f.storeRoot, "add", path);
+  git(f.storeRoot, "commit", "-m", "Oversized delta");
+  assert.ok(scan().gaps.some(g => g.includes("size limit")));
 });

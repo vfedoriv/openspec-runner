@@ -24,6 +24,7 @@ test("explicit overlaps exclude unrelated repositories and fenced examples", t =
   assert.equal(scan(fixture("unrelated", body, "two")).length, 0);
   assert.equal(scan(fixture("fenced", "~~~md\n" + body + "\n~~~", "one", "other")).length, 0);
   assert.ok(matches.every(m => m.refs.length >= 2));
+  assert.equal(scan(fixture("quoted", "> ~~~md\n> `src/User.ts`\n> ~~~", "one", "other")).length, 0);
   const wider = scan(fixture("wide", "`db/migrations/1_more.sql` `src/user.ts` `../src/User.ts`", "one", "other"));
   assert.deepEqual(wider.map(m => m.strength), ["possible"]);
 });

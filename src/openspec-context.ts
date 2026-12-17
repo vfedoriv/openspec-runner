@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { inspectBinding } from "./store-bindings.js";
 import { execFileSync } from "node:child_process";
 import { readOpenSpecJson } from "./openspec-instructions.js";
@@ -142,11 +143,19 @@ function rememberBlob(root: string, object: string, bytes: Buffer) {
   blobCache.set(key, Buffer.from(bytes)); blobCacheBytes += bytes.length;
 }
 
+// Apply optional read limits through nested Store and approval readers, including cache hits.
+type BlobGuard = (root: string, object: string) => void;
+const blobGuard = new AsyncLocalStorage<BlobGuard>();
+export function withBlobGuard<T>(guard: BlobGuard, read: () => T): T {
+  return blobGuard.run(guard, read);
+}
+
 /** Batch exact immutable objects; lengths delimit binary payloads rather than line splitting. */
 export function committedBlobs(options: { root: string; objects: string[] }): Buffer[] {
   const values = new Map<string, Buffer>();
   for (const object of options.objects) {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(object)) throw new Error("Batched Git reads require full object hashes");
+    blobGuard.getStore()?.(options.root, object);
     const cached = blobCache.get(JSON.stringify([resolve(options.root), object]));
     if (cached) values.set(object, cached);
   }
@@ -173,6 +182,7 @@ export function committedBlobs(options: { root: string; objects: string[] }): Bu
 
 /** Read exact Git blob bytes; system.git deliberately trims command output. */
 export function committedBlob(options: { root: string; object: string }): Buffer {
+  blobGuard.getStore()?.(options.root, options.object);
   // Refs and abbreviated IDs can resolve differently later and must stay uncached.
   const key = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(options.object) ? JSON.stringify([resolve(options.root), options.object]) : undefined;
   const cached = key ? blobCache.get(key) : undefined;

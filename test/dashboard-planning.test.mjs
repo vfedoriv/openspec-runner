@@ -101,3 +101,28 @@ test("conflict evidence survives unchanged polls and expires on map or plan revi
   snapshot.features[0].coordination.head = "2";
   assert.notEqual(second, key());
 });
+
+test("unregistered sibling edits and mapped checkout commits expire scan evidence", async t => {
+  const { conflictRevision } = await import("../dist/dashboard-planning-reader.js");
+  const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { git } = await import("./helpers/feature-fixture.mjs");
+  const root = mkdtempSync(join(tmpdir(), "scan-key-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, "openspec/changes/peer");
+  mkdirSync(dir, { recursive: true });
+  const map = join(root, "map.json");
+  writeFileSync(map, JSON.stringify({ api: root }));
+  const snapshot = { features: [], storeContext: { store: root, map } };
+  const local = () => conflictRevision(snapshot, { kind: "local", root }, "demo");
+  const shared = () => conflictRevision(snapshot, { kind: "store", storeRoot: root }, "");
+  writeFileSync(join(dir, "proposal.md"), "first");
+  const key = local();
+  writeFileSync(join(dir, "proposal.md"), "second");
+  assert.notEqual(local(), key);
+  git(root, "init", "-q");
+  const before = shared();
+  git(root, "-c", "user.email=test@example.test", "-c", "user.name=Test", "commit", "--allow-empty", "-m", "base");
+  assert.notEqual(shared(), before);
+});

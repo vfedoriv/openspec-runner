@@ -3,11 +3,11 @@ import { dirname, resolve } from "node:path";
 import { combineReports, compareSignals, type ChangeSignals, type ConflictReport } from "./change-conflicts.js";
 import { checkedPath, collectChangeSignals, extractSignals, localPeers, safeName, scanBudget, type Budget } from "./conflict-sources.js";
 import { Coordination } from "./coordination.js";
-import { committedBlob, type ContextFile } from "./openspec-context.js";
+import { committedBlob, withBlobGuard, type ContextFile } from "./openspec-context.js";
 import { historicalInventory } from "./plan-diff.js";
 import { readStorePlanRevision } from "./planning-source.js";
 import { machineMapSource, parseMachineMap, resolveMachineMap } from "./repository-map.js";
-import { git, repository } from "./system.js";
+import { git, gitRaw, repository } from "./system.js";
 
 export type ConflictSelection = { cwd: string; change: string } | { feature: string; store: string; map: string };
 
@@ -16,7 +16,7 @@ function charge(budget: Budget, size: number) {
   budget.bytes -= size;
 }
 
-function pinnedSignals(files: ContextFile[], prefix: string, label: string, repositoryId: string, budget?: Budget) {
+function pinnedSignals(files: ContextFile[], prefix: string, label: string, repositoryId: string) {
   const out: ChangeSignals = { change: label, repositoryId, signals: [], gaps: [] };
   let count = 0;
   for (const { path, content } of files) {
@@ -24,7 +24,6 @@ function pinnedSignals(files: ContextFile[], prefix: string, label: string, repo
     const part = path.slice(prefix.length);
     const delta = /^specs\/[^/]+\/spec\.md$/.test(part);
     if (!delta && !["tasks.md", "proposal.md", "design.md"].includes(part)) continue;
-    if (budget) charge(budget, Buffer.byteLength(content));
     if (!content.trim() || content.includes("\0")) throw Error("Malformed " + path);
     extractSignals(out, label + "/" + path, content, delta ? part : undefined);
     count++;
@@ -42,6 +41,12 @@ function mappedScan({ feature, store, map }: Extract<ConflictSelection, { featur
   const root = resolve(store);
   if (repository(root).root !== root) throw Error("Select the exact Store checkout root");
   const directory = checkedPath(root, ["runner", "features"])!;
+  const candidates = new Set(readdirSync(directory));
+  function includeCommitted(revision: string) {
+    const entries = gitRaw(root, "ls-tree", "-z", "--name-only", revision + ":runner/features");
+    for (const name of entries.split("\0")) if (name) candidates.add(name);
+  }
+  includeCommitted("HEAD");
   function mapped(id: string) {
     if (!Object.hasOwn(raw, id)) throw Error("Missing mapping for " + id);
     if (!Object.hasOwn(repositories, id)) {
@@ -53,11 +58,12 @@ function mappedScan({ feature, store, map }: Extract<ConflictSelection, { featur
     return repositories[id];
   }
   function inspect(id: string) {
+    budget.changes--;
     if (!safeName(id)) throw Error("Invalid feature ID");
     checkedPath(directory, [id, "manifest.yaml"]);
     const c = new Coordination({ root, featureId: id, repositories });
-    budget.changes--;
     const snapshot = c.snapshot();
+    if (id === feature) includeCommitted(snapshot.head);
     const approval = c.store.authoritativeApproval({ snapshot });
     if (approval) {
       for (const context of [approval.contract, ...approval.contract.references ?? []]) {
@@ -74,7 +80,7 @@ function mappedScan({ feature, store, map }: Extract<ConflictSelection, { featur
     try {
       if (mapped(contract.repository) !== root || !current.contractCurrent) throw Error("Stale or unmapped shared contract");
       groups.push(pinnedSignals(contract.files, "openspec/changes/" + contract.change + "/", id + "/shared",
-        "contract:" + snapshot.manifest.storeId, budget));
+        "contract:" + snapshot.manifest.storeId));
     } catch (error) { gaps.push(id + "/shared: " + error); }
     for (const [name, component] of Object.entries(components)) {
       const label = id + "/" + name;
@@ -91,14 +97,13 @@ function mappedScan({ feature, store, map }: Extract<ConflictSelection, { featur
         } else {
           const head = git(checkout, "rev-parse", "HEAD");
           historicalInventory(checkout, component.change, head, component.planFingerprint, component.instructions, (options, path) => {
-            charge(budget, Number(git(checkout, "cat-file", "-s", options.object)));
             const data = committedBlob(options);
             files.push({ path, content: new TextDecoder("utf8", { fatal: true }).decode(data) });
             return data;
           });
         }
         const prefix = (source?.openspecRoot ?? "openspec") + "/changes/" + component.change + "/";
-        const out = pinnedSignals(files, prefix, label, "code:" + component.repository, source ? budget : undefined);
+        const out = pinnedSignals(files, prefix, label, "code:" + component.repository);
         out.signals.push({ signal: "component", key: name, ref: "runner/features/" + id + "/manifest.yaml#components." + name });
         groups.push(out);
       } catch (error) { gaps.push(label + ": stale or unavailable component: " + error); }
@@ -110,7 +115,7 @@ function mappedScan({ feature, store, map }: Extract<ConflictSelection, { featur
   catch (error) { throw Error("Unreadable target " + feature + ": " + error); }
   const peers: ChangeSignals[] = [];
   const scanned = targets.map(t => t.change);
-  for (const id of readdirSync(directory).sort()) {
+  for (const id of [...candidates].sort()) {
     if (id === feature) continue;
     if (budget.changes <= 0) { gaps.push("200 change limit reached"); break; }
     try { peers.push(...inspect(id)); }
@@ -124,7 +129,13 @@ export function readConflicts(selection: ConflictSelection): ConflictReport {
   const budget = scanBudget();
   if ("feature" in selection) {
     if ("change" in selection) throw Error("Ambiguous conflict scope");
-    return mappedScan(selection, budget);
+    const sizes = new Map<string, number>();
+    return withBlobGuard((root, object) => {
+      const key = JSON.stringify([root, object]);
+      const size = sizes.get(key) ?? Number(git(root, "cat-file", "-s", object));
+      charge(budget, size);
+      sizes.set(key, size);
+    }, () => mappedScan(selection, budget));
   }
   if ("store" in selection || "map" in selection) throw Error("Ambiguous conflict scope");
   const { cwd, change } = selection;

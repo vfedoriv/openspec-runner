@@ -10,6 +10,10 @@ Shared recovery notes reflect `a826c6b` plus the retirement and nested-archive
 changes recorded in [shared recovery verification](SHARED_RECOVERY_VERIFICATION.md).
 See the [maintenance priorities](maintenance-priorities.md) for recommended next work.
 
+## Advisory planning conflicts
+
+[Conflict scans](team-workflow.md#review-overlapping-changes) only compare explicit evidence. They cannot establish mergeability or detect semantic contradictions in differently worded requirements. Scans stop at 200 changes, 1 MiB per file or 32 MiB overall. Store reads include approval and freshness evidence in this budget. Legacy plans whose committed fingerprints cannot be reconstructed appear as gaps. Check coverage and rerun after changes to the plans, machine map or checkouts.
+
 ## Runner hooks — 2026-12-17
 
 [Runner hooks](team-workflow-reference.md#optional-runner-hooks) require a

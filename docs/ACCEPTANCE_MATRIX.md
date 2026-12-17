@@ -9,6 +9,10 @@ unknown or incomplete observation is BLOCKED and cannot satisfy acceptance.
 Reviewed deterministic driver focus passes28/28, including exact-identity cleanup,
 late-fork forced-deadline regression and unrelated sentinel survival.
 
+## Advisory conflict scans — 2026-12-17
+
+Linux x86_64, disposable Git repositories, no terminal or worker required. PASS for local and mapped JSON scans, repository isolation, missing mappings, stale Store v2 deltas and dashboard evidence invalidation. See [verification and exclusions](verification/2026-12-17-change-conflicts.md).
+
 ## Runner hooks — 2026-12-17
 
 Linux x86_64, Git/manual, fake review provider. PASS for ordered suggestions,

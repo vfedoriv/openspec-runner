@@ -148,6 +148,8 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
   const begin = (label: string, initial: unknown, commit: (text: string) => void, multiline = false, choices?: string[]) => { const value = initial === undefined ? "" : Array.isArray(initial) ? initial.join("\n") : String(initial); setEditor({ label, text: value, commit, multiline, choices }); setText(value); setCursor(value.length); setNotice(""); };
   const [scan, setScan] = useState<{ revision: string; signal: AbortSignal; lines: string[] }>();
   const revision = () => conflictRevision(snapshot, scope.selection, change);
+  const visibleRevision = React.useMemo(() => evidence && evidence === scan?.lines ? revision() : undefined,
+    [snapshot, projectIdentity, change, evidence, scan]);
   const perform = async (request: PlanningRequest, save = false, requestHarness = harness) => {
     if (busyRef.current || signal.aborted) return;
     const scanRevision = request.resource === "conflicts" ? revision() : undefined;
@@ -414,7 +416,7 @@ export function DashboardPlanningPage({ snapshot, selection, source, onNavigate,
   let content: string[];
   if (editor) content = [`${editor.label}`, "Ctrl+U clear · arrows choose/move · literal input (shortcuts disabled)", ...wrapDashboardText(text.slice(0, cursor) + "▌" + text.slice(cursor), Math.max(1, columns - 4))].slice(-capacity);
   else if (preview) content = ["REVIEW ONE FILE · Enter saves; no approval or launch", preview.result.target?.path ?? "", ...wrapDashboardText(preview.result.diff ?? "", Math.max(1, columns - 4)), ...preview.result.impacts?.flatMap(i => [`${i.featureId}/${i.componentId ?? ""} ${i.change} · commit/reapproval required`, ...i.blockers]) ?? [], ...preview.result.nextSteps ?? []].slice(offset, offset + capacity);
-  else if (evidence && scan?.lines === evidence && (scan.signal !== signal || scan.revision !== revision()))
+  else if (evidence && scan?.lines === evidence && (scan.signal !== signal || scan.revision !== visibleRevision))
     content = ["Stale conflict scan. Close and scan again to review current evidence."];
   else if (evidence) content = evidence.flatMap(line => wrapDashboardText(line, Math.max(1, columns - 4))).slice(offset, offset + capacity);
   else {
