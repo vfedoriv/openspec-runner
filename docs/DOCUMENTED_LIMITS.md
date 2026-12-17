@@ -400,3 +400,7 @@ See [the Linux verification scope](verification/2026-12-13-openspec-presets.md).
 ## OpenSpec dashboard health
 
 Only explicit inspections contact OpenSpec. The cached report cannot authorize edits. Skill detection checks the project and home under `.agents`, `.claude` and `.codex`. Custom locations may require manual verification. Git-linked settings writes need a verified local source via CLI `--preset-map`. Preset handoffs show possible effects and known paths, with no prediction of the exact upstream diff. Review the real checkout after running a command.
+
+## Execution profiles
+
+[Execution templates](model-policy-guide.md#execution-templates) expand only during explicit planning. Model references are scoped to Codex, Claude and Copilot CLI. Concurrency is project-wide. Applying a template cannot relax managed review or replace a pinned worker's settings.

@@ -64,3 +64,49 @@ test("Store preview selects component project and emits scoped manifest edits", 
   assert.deepEqual(draft.manifestPatch.changes, [{ path: ["components", "api", "settings", "maxFixRounds"], value: 3 }]);
   assert.equal(git(storeRoot, "status", "--porcelain"), "");
 });
+
+import { previewExecutionProfile } from "../dist/execution-profile-cli.js";
+import { Runner } from "../dist/runner.js";
+
+test("launch and resume stay pinned when a template changes", async t => {
+  const { root, r, f } = featureFixture(t, { unchecked: true });
+  const path = join(root, "openspec/execution-profiles.yaml");
+  const ref = { harness: "codex", modelProfile: "careful" };
+  writeFileSync(path, JSON.stringify({ version: 1, profiles: { careful: { roles: { implementation: ref, review: ref, repair: ref } } } }));
+  writeFileSync(join(root, "openspec/model-policy.yaml"), JSON.stringify({ version: 1, harnesses: { codex: {
+    profiles: [{ id: "careful", model: "test-model", effort: "high" }] } } }));
+  git(root, "add", "."); git(root, "commit", "-m", "Profiles");
+  f.start("demo");
+  const draft = previewExecutionProfile({ id: "careful", change: "demo", settings: {} }, root);
+  assert.equal(draft.canApply, true, draft.diagnostics.join());
+  await f.approve("demo", draft.settings, f.planPreview("demo", draft.settings).token);
+  writeFileSync(path, "invalid");
+  const [attempt] = await r.launch("demo", ["1.1"]);
+  assert.equal(attempt.settings.model, "test-model");
+  new Runner(attempt.path).begin("demo", attempt.task, attempt.id, "test-task");
+  const original = r.attach("demo", attempt.task).command;
+  assert.match(JSON.stringify(original), /test-model/);
+  writeFileSync(path, "version: 1\nprofiles: {careful: {maxFixRounds: 0}}");
+  assert.deepEqual(new Runner(root).attach("demo", attempt.task).command, original);
+});
+
+test("mapped v1 component retains checks", t => {
+  const { storeRoot, write, dir } = storePlanningFixture(t);
+  const { root } = featureFixture(t, { unchecked: true, checks: [["node","--test"]] });
+  git(root, "config", "openspec-runner.repository", "api");
+  writeFileSync(join(root,"openspec/execution-profiles.yaml"), JSON.stringify({ version: 1, profiles: { careful: { maxFixRounds: 3 } } }));
+  const map = join(dir, "map.json");
+  writeFileSync(map, JSON.stringify({api: root}));
+  write("runner/features/product/manifest.yaml", JSON.stringify({
+    version: 1, featureId: "product", storeId: "team", sharedChange: "shared", coordinationBranch: "main",
+    components: { api: { repository: "api", change: "demo", deliveryBranch: "main", dependencies: [],
+      settings: { ...featureSettings, tasks: {}, verifyIntegration: [["pnpm", "test"]] } } },
+    taskMapping: { "1.1": [{ type: "merged", componentId: "api" }] }, verification: [], completion: { requireAllMerged: true },
+  }));
+  git(storeRoot, "add", "."); git(storeRoot, "commit", "-m", "Manifest");
+  const draft = previewExecutionProfile({ change: "demo", id: "careful", store: storeRoot, component: "api", feature: "product", settings: {}, map }, root);
+  assert.equal(draft.selection.root, root);
+  assert.equal(draft.canApply, false);
+  assert.match(draft.diagnostics.join(), /Preserve existing manifest checks/);
+  assert.equal(draft.manifestPatch, undefined);
+});

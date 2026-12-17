@@ -239,3 +239,7 @@ native 2.1.1/2.3.0 preset scenarios were not verified in this run.
 ## OpenSpec health and settings (2026-12-16)
 
 Linux diagnostic and update preview passed on OpenSpec 2.1.1, 2.3.0 and 2.4.0. Dedicated checkout parity and a local lifecycle save passed on 2.4.0. See the [verification scope](verification/2026-12-16-openspec-dashboard.md).
+
+## Execution profiles — 2026-12-17
+
+Linux x86_64, Git and manual terminal, fake discovery. Local and Store preview, approval, linked check conflicts and pinned resume command generation passed. See [scope and exclusions](verification/2026-12-17-execution-profiles.md).
