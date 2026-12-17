@@ -397,6 +397,12 @@ nativeTest("shared runner actions follow approval, review and only the recorded 
   decline(f, hooks[1]);
   f.merge(f.a.base);
   assert.deepEqual(starts().map(r => r.start.hook), hooks);
+  const partial = structuredClone(f.c.snapshot());
+  partial.manifest.components.ui = { ...partial.manifest.components.api, repository: "ui", change: "ui",
+    dependencies: [{ componentId: "api", milestone: "merged" }] };
+  const { runnerEvents } = await import("../dist/runner-hooks.js");
+  const observed = runnerEvents({ snapshot: partial, approvalId: f.a.approvalId, scope: "shared" });
+  assert.deepEqual(observed.map(e => e.hook), hooks.slice(0, 2));
   decline(f, hooks[2]);
   f.review("final");
   assert.deepEqual(starts().map(r => r.start.hook), [...hooks, hooks[1]]);

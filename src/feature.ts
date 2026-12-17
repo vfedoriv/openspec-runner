@@ -422,7 +422,7 @@ export class Feature {
     if (previous && previous.base === r.head && previous.role === role && previous.approvalToken === s.approval!.token) {
       if (!retry) throw new Error("Job already exists; inspect it and explicitly use --retry for an unsuccessful attempt");
       if (previous.phase === "integrated") throw new Error("Integrated repair cannot be retried");
-      if (previous.report?.outcome === "completed" && previous.worker?.exitCode === 0 &&
+      if (previous.phase === "completed" && previous.report?.outcome === "completed" && previous.worker?.exitCode === 0 &&
           (previous.role !== "review" || clean(previous.path) && git(previous.path, "rev-parse", "HEAD") === previous.base))
         throw new Error("Successful job cannot be retried at the same commit");
     }
@@ -596,6 +596,14 @@ export class Feature {
         current.phase = current.report?.outcome === "blocked" ? "blocked" : "failed";
         s.error = current.error = String(failure ?? current.report?.summary ?? "Feature worker exited without an accepted report");
       } else if (current.role === "review") {
+        // A successful report precedes process exit. Persist late checkout
+        // changes as failure so offline replay never offers a rejected review.
+        if (!attempt(() => clean(current.path) && git(current.path, "rev-parse", "HEAD") === current.base &&
+            git(current.path, "symbolic-ref", "--short", "HEAD") === current.branch)) {
+          current.phase = "failed";
+          s.error = current.error = "Reviewer changed its checkout after reporting or the checkout is unavailable";
+          return;
+        }
         s.phase = current.report!.findings!.some(blocking) ? "fixing" : "awaiting-final-approval";
         delete s.error;
       }

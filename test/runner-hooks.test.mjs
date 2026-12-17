@@ -1,12 +1,14 @@
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { runnerEvents, offerRunnerEvent } from "../dist/runner-hooks.js";
 import { runnerHooks } from "../dist/runner-hook-source.js";
 import { createInstructionSnapshot } from "../dist/openspec-snapshot.js";
-import { mkdtempSync, rmSync, readdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { blocker } from "./helpers/feature-fixture.mjs";
+import { blocker, featureFixture, git } from "./helpers/feature-fixture.mjs";
 import { appendAction, previewAction, readQueue } from "../dist/lifecycle-journal.js";
 
 const input = { before: [], completed: [], guidance: [] };
@@ -48,13 +50,18 @@ test("event replay, interrupted integration and review retries preserve action i
   assert.equal(readQueue(owner, gate.operationId).revision, 1);
 });
 
-import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { featureFixture, git } from "./helpers/feature-fixture.mjs";
-
 test("review worker leaves two suggestions for explicit coordinator recovery", async t => {
   const f = featureFixture(t);
+  const upstream = process.env.OPENSPEC_TEST_RUNNER_HOOKS_CLI;
+  if (upstream) {
+    unlinkSync(join(f.bin, "openspec"));
+    symlinkSync(upstream, join(f.bin, "openspec"));
+    const root = join(f.root, "openspec/changes/demo");
+    mkdirSync(join(root, "specs/demo"), { recursive: true });
+    for (const file of ["proposal.md", "design.md"]) writeFileSync(join(root, file), "# Demo\n");
+    writeFileSync(join(root, ".openspec.yaml"), "schema: spec-driven\n");
+    writeFileSync(join(root, "specs/demo/spec.md"), "## ADDED Requirements\n### Requirement: Demo\nThe runner SHALL summarize reviews.\n\n#### Scenario: Complete\n- **WHEN** approved\n- **THEN** summarize\n");
+  }
   const hook = "custom.runner.review.completed";
   const actions = ["one", "two"].map(id => ({ id, mode: "suggest", title: id, instructions: "PRIVATE" }));
   writeFileSync(join(f.root, "openspec/config.yaml"), JSON.stringify({ schema: "spec-driven", lifecycle: {
@@ -69,6 +76,8 @@ test("review worker leaves two suggestions for explicit coordinator recovery", a
   const run = (verb, ...args) => JSON.parse(execFileSync(process.execPath,
     [cli, "lifecycle", verb, "demo", "--json", ...args], { cwd: f.root, encoding: "utf8" }));
   const list = run("list");
+  const listing = JSON.parse(execFileSync("openspec", ["lifecycle", "actions", "--at", hook, "--json"], { cwd: f.root }));
+  assert.deepEqual(listing.actions.map(a => a.id), list.runnerEvents[0].actions.map(a => a.id));
   assert.deepEqual(list.operations, []);
   assert.equal(list.runnerEvents[0].evidenceId, job.id);
   assert.deepEqual(list.runnerEvents[0].actions.map(a => a.id), ["one", "two"]);
@@ -95,4 +104,49 @@ test("review worker leaves two suggestions for explicit coordinator recovery", a
   commit("report", { outcome: "done", evidence: "summary-1" });
   assert.deepEqual(run("history").operations[0].events.map(e => e.to), ["declined", "ready", "claimed", "done"]);
   assert.equal(run("list").runnerEvents[0].next, false);
+});
+
+function hookFixture(t, hook, unchecked = false) {
+  const f = featureFixture(t, { unchecked });
+  const action = { id: "inspect", title: "Inspect", instructions: "Inspect", mode: "suggest" };
+  writeFileSync(join(f.root, "openspec/config.yaml"), JSON.stringify({ schema: "spec-driven", lifecycle: {
+    actions: { inspect: { instructions: action.instructions } },
+    triggers: [{ action: action.id, on: hook, mode: action.mode }],
+  } }));
+  git(f.root, "add", "."); git(f.root, "commit", "-m", "Configure hook");
+  f.control({ lifecycle: {}, runnerActions: [action], state: unchecked ? "ready" : "all_done" });
+  return f;
+}
+
+test("a late reviewer edit invalidates completion before any observation", async t => {
+  const f = hookFixture(t, "custom.runner.review.completed");
+  await f.approve();
+  f.control({ editAfterReport: true });
+  await f.review();
+  const status = f.f.status("demo");
+  assert.equal(status.runnerEvents, undefined);
+  assert.equal(status.jobs[0].phase, "failed");
+});
+
+test("reconciling a new task preserves a settled integration receipt", async t => {
+  const { Runner } = await import("../dist/runner.js");
+  const { localOwner, histories } = await import("../dist/lifecycle-journal.js");
+  const f = hookFixture(t, "custom.runner.integration.completed", true);
+  const [a] = await f.r.launch("demo", ["1.1"], { model: "test-model", effort: "high" });
+  const worker = new Runner(a.path);
+  worker.begin("demo", a.task, a.id, "session");
+  writeFileSync(join(a.path, "output.txt"), "Implemented");
+  git(a.path, "add", "."); git(a.path, "commit", "-m", "Implement");
+  worker.report("demo", a.task, a.id, { attempt: a.id, task: a.task, session: "session", outcome: "completed",
+    commit: git(a.path, "rev-parse", "HEAD"), summary: "Implemented", verification: ["Checked"] });
+  const { lifecycle } = f.r.integrate("demo", [a.task]);
+  const owner = localOwner(f.root, "demo");
+  const event = { key: lifecycle.key, revision: 0, actor: "alice", from: "offered", to: "declined" };
+  appendAction(owner, event, previewAction(owner, event));
+  writeFileSync(join(f.root, "openspec/changes/demo/tasks.md"), "- [ ] 1.1 Produce output\n- [ ] 1.2 Next\n");
+  writeFileSync(join(f.root, "openspec/changes/demo/execution.yaml"), 'version: 2\ntasks:\n  "1.1": {}\n  "1.2": {}\n');
+  git(f.root, "add", "."); git(f.root, "commit", "-m", "Add a task");
+  f.r.reconcile("demo");
+  assert.equal(f.r.status("demo").runnerEvents[0].operationId, lifecycle.operationId);
+  assert.equal(histories(localOwner(f.root, "demo"))[0].queue.revision, 1);
 });

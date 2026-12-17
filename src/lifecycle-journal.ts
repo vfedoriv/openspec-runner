@@ -37,7 +37,10 @@ function localScope(stateDir: string, change: string) {
   const state = existsSync(path) ? decodeState(json(path)) : undefined;
   // Before creation the reserved operation ID distinguishes creation attempts.
   if (!feature && state?.instructions && (state.instructions.apply.before.length || state.instructions.apply.completed.length)) return hashParts(stateDir, change, undefined, undefined, undefined);
-  return hashParts(stateDir, change, feature?.approval?.token, state?.fingerprint, state?.instructions?.digest);
+  // Reconciliation can add tasks while retaining the same integrated attempts.
+  // Bind hook receipts to approval and pinned instructions across those edits.
+  const fingerprint = state?.instructions?.runnerHooks ? undefined : state?.fingerprint;
+  return hashParts(stateDir, change, feature?.approval?.token, fingerprint, state?.instructions?.digest);
 }
 
 export function sharedOwner(store: CoordinationStore, expectedHead: string, component?: string, assignment?: string): Shared {

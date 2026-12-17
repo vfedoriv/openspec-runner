@@ -97,6 +97,7 @@ if (process.argv[2] === 'app-server') {
     report.commit = cp.execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   }
   f.report('demo', job.id, report);
+  if (control.editAfterReport) fs.writeFileSync("output.txt", "Late edit");
   if (job.agent === 'claude') {
     console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: session }));
     console.log(JSON.stringify({ type: 'result', subtype: 'success', session_id: session, is_error: false }));
