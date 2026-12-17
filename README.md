@@ -66,7 +66,7 @@ use the `$skill-name` mention syntax.
 
 ## Documentation
 
-See [Store dashboard screen examples](docs/dashboard-guide.md#store-settings-screen-examples) for the six-view tab strip, framed Store scope/editor/preview and THIS MACHINE connection form.
+See [Store dashboard screen examples](docs/dashboard-guide.md#store-settings-screen-examples) for the seven-view tab strip, framed Store scope/editor/preview and THIS MACHINE connection form.
 
 The [documentation index](docs/README.md) links the user guides, references, and
 workflow diagrams. Start with the [user guide](docs/user-guide.md) for the current
@@ -1792,11 +1792,12 @@ change and associated imported assignments. Supply `--store` and `--map` togethe
 paths resolve from the current directory and retain existing identity/map checks.
 
 The interactive dashboard refreshes every two seconds through one asynchronous
-collector, keeping keyboard input available while it reads. Its six views are
+collector, keeping keyboard input available while it reads. Its seven views are
 Overview (counts and current work), Attention (blockers and data errors), Features
 (tasks, dependencies, settings and lifecycle evidence), Sessions (attempts,
 reports, identities, saved terminals and activity), Assignments (component
 owners, coordination revisions and assignment/submission/acceptance/delivery),
+Planning (model policy, guidance, task and role assignments),
 and Store (explicit scopes, typed editors, exact previews and THIS MACHINE connections).
 Completed, integrated, accepted and delivered states remain distinct.
 
