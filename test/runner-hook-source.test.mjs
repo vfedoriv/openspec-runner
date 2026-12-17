@@ -20,3 +20,14 @@ test("an empty ordered hook is distinct from a discovery failure", () => {
   assert.deepEqual(read(input).map(a => a.id), ["project-action"]);
   assert.throws(() => read({ presets, actions: [action("preset-action")] }, "selected"), /duplicate/i);
 });
+
+test("an action listing cannot replace configured consent or trigger sequence", async () => {
+  const { resolveRunnerHooks } = await import("../dist/runner-hook-source.js");
+  const hook = "custom.runner.plan.approved";
+  const project = { lifecycle: { triggers: ["first", "last"].map(action => ({ action, on: hook, mode: "suggest" })) } };
+  const read = actions => resolveRunnerHooks(process.cwd(), project, {}, undefined, ({ cwd, args }) => args[0] === "--version"
+    ? "2.4.0" : JSON.stringify({ root: { path: cwd }, hook, actions }));
+  const actions = ["first", "last"].map(id => ({ id, title: id, instructions: "Check", mode: "suggest" }));
+  assert.throws(() => read([...actions].reverse()), /trigger/);
+  assert.throws(() => read([{ ...actions[0], mode: "auto" }, actions[1]]), /trigger/);
+});

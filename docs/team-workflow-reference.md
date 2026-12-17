@@ -819,6 +819,55 @@ requires inspection. If a move was interrupted at running, inspect the retained
 checkout and use archive-recover only for verified moved output. Keep all
 approved files unchanged. Preparation and delivery require separate evidence.
 
+### Optional runner hooks
+
+In the selected project's `openspec/config.yaml`, a suggestion can ask the
+coordinator to summarize a completed review, including any blockers.
+
+```yaml
+lifecycle:
+  actions:
+    review-summary:
+      title: Summarize this review
+      description: Draft a short summary for the team
+      instructions: Summarize the findings and verification evidence for the operator. Do not publish.
+  triggers:
+    - on: custom.runner.review.completed
+      action: review-summary
+      mode: suggest
+```
+
+OpenSpec 2.3.0 and 2.4.0 support project hooks. On 2.4.0 the selected
+preset's triggers come first. Explicit schema selection uses project actions
+alone. Review changed instructions and renew approval before new work.
+Only configured events from the approved snapshot can produce a queue.
+
+| Hook | Evidence |
+|---|---|
+| `custom.runner.plan.approved` | Confirmed managed plan token or shared approval ID |
+| `custom.runner.task.failed` | Failed attempt with a confirmed worker exit, including a late failure after a success report |
+| `custom.runner.integration.completed` | Task attempt and canonical integration commit after checks |
+| `custom.runner.review.completed` | Completed review job with a successful exit or a recorded tuple review |
+| `custom.runner.repair.exhausted` | Approval token and blocking review at the repair limit |
+| `custom.runner.delivery.completed` | Shared feature, approval and digest of the complete dependency-valid delivery tuple at the last recorded merge |
+
+Status, list and history only observe evidence. In `lifecycle list demo --json`,
+`runnerEvents` describes observations and ordered actions. Match the
+`operationId` to `operations` for decisions and claims. If the event with
+`next: true` has no operation yet, reserve it with the following commands.
+Use the operation ID from the event and the token from the preview.
+
+```sh
+node bin/openspec-runner.js lifecycle advance demo --operation "$ID" --dry-run --json
+node bin/openspec-runner.js lifecycle advance demo --operation "$ID" --confirm "$TOKEN" --json
+```
+
+Finish built-in actions for the transition first. For shared hooks select
+the shared change and pass the Store, feature and current HEAD on every call.
+Follow the decision steps below in trigger order. A failed notification
+leaves the original integration, review and delivery evidence intact.
+Local completion, archive and shared final approval never imply a merge.
+
 ### Recording decisions
 
 ```sh

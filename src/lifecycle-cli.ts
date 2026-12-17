@@ -1,3 +1,4 @@
+import { runnerOperation, eventQueue, observedEvents, offerRunnerEvent, nextRunnerEvent } from "./runner-hooks.js";
 import { Runner } from "./runner.js";
 import { creation, localApply, isApply, recoverCompletion } from "./lifecycle-workflow.js";
 import { parseArgs } from "node:util";
@@ -81,6 +82,16 @@ export function lifecycleCommand(args: string[], cwd: string): void {
   if (verb === "start" || verb === "advance") {
     if (v.file || !v.operation || !!v.confirm === !!v["dry-run"] || (verb === "start" ? !["create", "apply"].includes(v.kind ?? "") : v.kind))
       throw new Error("Expected workflow kind at start, --operation and either --dry-run or --confirm");
+    if (verb === "advance" && /^runner-[a-f0-9]{64}$/.test(v.operation)) {
+      if (v.preset || v.schema || v.outcome) throw new Error("Unexpected runner event option");
+      const event = nextRunnerEvent(owner, observedEvents(owner, cwd));
+      if (!event || runnerOperation(event) !== v.operation) throw new Error("Stale or out-of-order runner event");
+      const queue = histories(owner).find(h => h.queue.operationId === v.operation)?.queue ?? eventQueue(event);
+      const token = stableDigest({ value: [owner.scope, queue.operationId, queue.revision, v["expected-head"] ?? null] });
+      if (!v.confirm) return print({ ...describe(queue), evidenceId: event.evidenceId, token });
+      if (v.confirm !== token) throw new Error("Stale runner event preview");
+      return print({ ...offerRunnerEvent(owner, event), head: head() });
+    }
     if (owner.kind === "shared") {
       if (verb !== "advance" || v.preset || v.schema || v.outcome) throw new Error("Shared Apply starts with assignment");
       return print({ ...recoverCompletion(owner, v.operation, v.confirm), head: head() });
@@ -95,10 +106,17 @@ export function lifecycleCommand(args: string[], cwd: string): void {
   if (v.kind || v.outcome || v.schema || v.preset) throw new Error("Unexpected workflow option");
   if (verb === "list" || verb === "history") {
     if (v.file || v.operation || v.confirm || v["dry-run"]) throw new Error("Unexpected lifecycle read option");
+    const observations = observedEvents(owner, cwd);
+    const next = nextRunnerEvent(owner, observations);
+    const runnerEvents = observations.map(event => {
+      const { hook, evidenceId, digest, task } = event;
+      return { hook, evidenceId, digest, task, operationId: runnerOperation(event), next: event === next,
+        actions: event.actions.map(({ id, title, description, mode }) => ({ id, title, description, mode })) };
+    });
     const operations = histories(owner).map(({ queue, events }) => ({
       ...describe(queue, v["expected-head"]), ...(verb === "history" ? { events } : {}),
     }));
-    return print({ change, head: v["expected-head"], operations });
+    return print({ change, head: v["expected-head"], operations, ...(runnerEvents.length ? { runnerEvents } : {}) });
   }
   if (!v.operation || !v.file || !!v.confirm === !!v["dry-run"]) throw new Error("Expected --operation, --file and either --dry-run or --confirm");
   const queue = readQueue(owner, v.operation);

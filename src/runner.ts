@@ -1,3 +1,4 @@
+import { localRunnerReferences, localRunnerGate, localRunnerFollowup } from "./runner-hooks.js";
 import { applyGate, hasActions, requireClear, workflowStatus } from "./lifecycle-workflow.js";
 import { localOwner } from "./lifecycle-journal.js";
 import { hashParts } from "./lifecycle-actions.js";
@@ -112,6 +113,8 @@ export interface TaskAttempt extends Workspace {
   cleaned?: boolean;
   setupDone?: boolean;
   integrationCommit?: string;
+  runnerSequence?: number;
+  runnerApproval?: string;
   gitDir?: string;
   worker?: WorkerReceipt;
 }
@@ -418,6 +421,11 @@ export class Runner {
         // The decoder remains the authority for reporting malformed state.
       }
     }
+    if (s.instructions?.runnerHooks) {
+      let sequence = Math.max(0, ...s.attempts.map(a => a.runnerSequence ?? 0));
+      for (const a of s.attempts) if (a.instructionDigest === s.instructions.digest && a.runnerSequence === undefined &&
+          (a.integrationCommit || a.worker?.exitedAt && (a.phase === "failed" || a.worker.exitCode !== 0))) a.runnerSequence = ++sequence;
+    }
     const normalized = decodeState({ ...s, version: s.version });
     atomic(path, { ...normalized, version: 2 });
   }
@@ -519,6 +527,7 @@ export class Runner {
     return {
       change,
       feature,
+      runnerEvents: localRunnerReferences(this.repo.root, change, s, feature).runnerEvents,
       lifecycle: feature?.delegated ? undefined : workflowStatus(this.repo.root, change, record?.instructions, !!s && p.tasks.every(t => this.satisfied(s, t.id))).lifecycle,
       agent: p.agent,
       harness: p.agent,
@@ -720,6 +729,7 @@ export class Runner {
     agent?: string,
     expectedLaunch?: string,
   ) {
+    requireClear(localRunnerGate(this, change));
     defaults = new Map(defaults);
     const checked = this.preview(change, ids, settings, base, retry, agent);
     const checkedPlan = this.plan(change), checkedFeature = readFeature(this.repo.stateDir, change);
@@ -781,6 +791,7 @@ export class Runner {
           branch = `openspec-runner/${change}/${item.task}/${id}`;
         return {
           id,
+          ...(state.instructions?.runnerHooks && approval ? { runnerApproval: approval.token } : {}),
           ...(state.instructions ? { instructionDigest: state.instructions.digest } : {}),
           modelPolicy: structuredClone(approval ? approval.modelPolicy : p.modelPolicy),
           ...(p.assignments[item.task].taskType !== undefined ? { taskType: p.assignments[item.task].taskType } : {}),
@@ -1308,7 +1319,8 @@ export class Runner {
       complete = !!(!feature && state && this.plan(change, undefined, state.integration.path).tasks.every(t => this.satisfied(state, t.id)));
     } catch { /* Post-transition summary assessment is observational and best-effort. */ }
     const summary = complete ? safeSummary({ cwd: this.repo.root, change, execution: this.execution }) : undefined;
-    return { ...result, summaries, ...(summary ? { summary } : {}) };
+    const followup = "lifecycle" in result ? {} : localRunnerFollowup(this, change);
+    return { ...result, ...followup, summaries, ...(summary ? { summary } : {}) };
   }
   private integrationReport(s: State, task: string, managed: boolean) {
     for (const attempt of s.attempts) assertObservedModelPolicy(attempt);
@@ -1460,7 +1472,7 @@ export class Runner {
         if (this.plan(change, undefined, path).fingerprint !== s.fingerprint) throw new Error("Recovered merge changed planning or preset sources");
         s.head = git(path, "rev-parse", "HEAD");
         a.phase = "integrated";
-        if (this.execution) a.integrationCommit = s.head;
+        if (this.execution || s.instructions?.runnerHooks) a.integrationCommit = s.head;
         delete s.transaction;
         this.save(s);
       }
@@ -1561,6 +1573,7 @@ export class Runner {
     });
   }
   reconcile(change: string) {
+    requireClear(localRunnerGate(this, change));
     const instructions = this.resolveInstructions(change);
     if (this.execution) throw new Error("Store plan changes require renewed approval and a replacement assignment");
     return this.lock(() => {

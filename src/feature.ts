@@ -1,5 +1,6 @@
+import { localRunnerReferences, localRunnerGate, localRunnerFollowup } from "./runner-hooks.js";
 import { localOwner } from "./lifecycle-journal.js";
-import { archiveGate, assertArchiveDestination, hasActions, workflowStatus } from "./lifecycle-workflow.js";
+import { requireClear, archiveGate, assertArchiveDestination, hasActions, workflowStatus } from "./lifecycle-workflow.js";
 import { saveInventory } from "./plan-diff.js";
 import { scopedInstructionPrompt } from "./openspec-snapshot.js";
 import { readOperation } from "./openspec-instructions.js";
@@ -303,7 +304,7 @@ export class Feature {
     if (s.delegated && s.phase === "awaiting-final-approval") next[s.phase] = "Export the reviewed component receipt to the coordinator";
     const implementationAction = s.phase === "implementing" ? nextAction
       : s.phase === "awaiting-plan-approval" && nextAction?.blocker ? { blocker: nextAction.blocker } : undefined;
-    return { ...s, ...(!s.delegated && workflowStatus(this.repo.root, change, s.approval?.instructions, !!r && Object.keys(s.approval?.tasks ?? {}).every(id => this.runner.satisfied(r, id)))), blocker, tasks, ...(planDiff ? { planDiff } : {}), nextAction: implementationAction, recovery: this.recovery(change),
+    return { ...s, ...localRunnerReferences(this.repo.root, change, r, s), ...(!s.delegated && workflowStatus(this.repo.root, change, s.approval?.instructions, !!r && Object.keys(s.approval?.tasks ?? {}).every(id => this.runner.satisfied(r, id)))), blocker, tasks, ...(planDiff ? { planDiff } : {}), nextAction: implementationAction, recovery: this.recovery(change),
       next: s.jobs.some(featureActive) ? "Inspect the active job and its saved worker command" : next[s.phase], integration: r?.integration, head: r?.head,
       findings: s.jobs.filter(j => j.role === "review").at(-1)?.report?.findings ?? [], cleanup: r?.cleanupResults };
   }
@@ -354,6 +355,7 @@ export class Feature {
     return preview;
   }
   async approve(change: string, input: FeatureSettings, token: string) {
+    requireClear(localRunnerGate(this.runner, change));
     const checked = await this.verifiedPlanPreview(change, input);
     const approved = this.runner.lock(() => {
       this.runner.assertActionIdentity(change);
@@ -397,7 +399,8 @@ export class Feature {
     if (!text.split(/\r?\n/).includes(".openspec-runner/")) writeFileSync(exclude, `${text}\n.openspec-runner/\n`);
     if (!existsSync(r.integration.path)) createWorktree(this.repo.root, { ...r.integration, base: r.head }, "git");
     this.runner.checkInstructions(change, approved.approval?.instructions, r.integration.path);
-    return this.status(change);
+    const followup = localRunnerFollowup(this.runner, change);
+    return { ...this.status(change), ...followup };
   }
   jobPreview(change: string, role: "review" | "repair", retry = false) {
     const saved = this.read(change);
@@ -441,6 +444,7 @@ export class Feature {
     return checked;
   }
   async launch(change: string, role: "review" | "repair", retry = false) {
+    requireClear(localRunnerGate(this.runner, change));
     const { checked, approval } = await this.preflightJobPreview(change, role, retry);
     const reserved = withOptionalStoreSettingsMutation(this.runner.execution?.store?.storeRoot, () => this.runner.lock(() => {
       this.runner.assertActionIdentity(change);
@@ -742,6 +746,7 @@ export class Feature {
           .map(file => `openspec/specs/${file.slice(specPrefix.length)}`) } };
   }
   approveFinal(change: string, token: string) {
+    requireClear(localRunnerGate(this.runner, change));
     this.finalPreview(change);
     return this.runner.lock(() => {
       this.runner.assertActionIdentity(change);
@@ -761,6 +766,7 @@ export class Feature {
     return { ...preview, approved: s.finalApproval?.token === preview.token };
   }
   archive(change: string) {
+    requireClear(localRunnerGate(this.runner, change));
     const result = this.archiveCore(change);
     return { ...result, summary: safeSummary({ cwd: this.repo.root, change, execution: this.runner.execution }) };
   }

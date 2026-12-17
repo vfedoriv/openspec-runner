@@ -155,7 +155,7 @@ function active(owner: LifecycleOwner) {
 export function workflowStatus(cwd: string, change: string, snapshot?: InstructionSnapshot, done = false): {
   lifecycle?: { operationId?: string; pending: ActionKey[]; next?: string };
 } {
-  if (!hasActions(snapshot?.apply) && !hasActions(snapshot?.archive)) return {};
+  if (!snapshot?.runnerHooks && !hasActions(snapshot?.apply) && !hasActions(snapshot?.archive)) return {};
   const owner = localOwner(cwd, change);
   const operation = active(owner);
   const queues = histories(owner).map(history => history.queue);

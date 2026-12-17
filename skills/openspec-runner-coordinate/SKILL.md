@@ -10,6 +10,18 @@ Identify the mode first. A shared feature has an explicit Store checkout, featur
 
 First run `openspec-runner status <change> --json`. If it returns a feature lifecycle phase and approval history, use the managed lifecycle below. Otherwise preserve the explicit batch-approval workflow in the remaining instructions.
 
+## Runner hooks
+
+After a milestone or interrupted worker, inspect `lifecycle list CHANGE --json`.
+Use the shared change and current Store HEAD for coordinated events. Finish
+built-in checkpoints first. Match the next runner event to its operation ID.
+If no queue exists, preview `lifecycle advance CHANGE --operation ID --dry-run --json`
+and confirm that exact preview. Follow the approved trigger order. Ask for
+each suggestion, claim only authorized work, and record evidence. Inspect
+interrupted claims before retrying. Never pass actions to a worker or treat
+a notification as approval, successful verification or delivery. See
+`docs/team-workflow-reference.md` under Optional runner hooks.
+
 ## Shared Store coordination
 
 After successful shared completion, local managed archival, or satisfaction of an unmanaged batch, automatically follow `openspec-runner-summarize` to enrich the generated basic summary and show its saved path. Do not run a presentation workflow unless the user requests slides. Summary failures do not change feature completion or authorize another implementation/archive attempt.

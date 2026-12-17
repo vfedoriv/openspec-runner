@@ -365,3 +365,40 @@ test("archive commit recovery binds produced blob tree rather than only changed 
   writeFileSync(join(receipt.targets.api.path, "openspec/specs/demo/spec.md"), "Synchronized specification\n");
   f.c.prepareArchive(args); assert.equal(f.c.status().archive, "prepared"); assert.equal(f.getControl().archiveCalls, 1);
 });
+
+nativeTest("shared runner actions follow approval, review and only the recorded last merge", async t => {
+  const { sharedOwner, histories, appendAction, previewAction } = await import("../dist/lifecycle-journal.js");
+  const { pending } = await import("../dist/lifecycle-actions.js");
+  const hooks = ["custom.runner.plan.approved", "custom.runner.review.completed", "custom.runner.delivery.completed"];
+  const decline = (fixture, hook) => {
+    const store = fixture.c.store;
+    const owner = sharedOwner(store, fixture.c.snapshot().head);
+    const [current] = histories(owner).map(h => pending(h.queue)).filter(Boolean);
+    assert.equal(current?.key.hook, hook);
+    const event = { key: current.key, actor: "coordinator", revision: 0, from: "offered", to: "declined" };
+    appendAction(owner, event, previewAction(owner, event));
+  };
+  const f = await delivery(t, false, {
+    beforeApprove(f) {
+      const action = { id: "summary", title: "Summary", mode: "suggest", instructions: "PRIVATE" };
+      writeFileSync(join(f.storeRoot, "openspec/config.yaml"), JSON.stringify({ schema: "spec-driven", lifecycle: {
+        actions: { summary: { title: action.title, instructions: action.instructions } },
+        triggers: hooks.map(on => ({ on, action: action.id, mode: action.mode })),
+      } }));
+      git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Configure shared summaries");
+      f.control({ lifecycle: {}, runnerActions: [action] });
+    },
+    beforeAssign(f) { decline(f, hooks[0]); },
+  });
+  const starts = () => f.c.snapshot().records.filter(r => r.type === "lifecycle-started").sort((a,b) => a.sequence - b.sequence);
+  f.submit(f.a.base);
+  f.review("combined");
+  assert.deepEqual(starts().map(r => r.start.hook), hooks.slice(0, 2));
+  decline(f, hooks[1]);
+  f.merge(f.a.base);
+  assert.deepEqual(starts().map(r => r.start.hook), hooks);
+  decline(f, hooks[2]);
+  f.review("final");
+  assert.deepEqual(starts().map(r => r.start.hook), [...hooks, hooks[1]]);
+  assert.ok(!JSON.stringify(starts()).includes("PRIVATE"));
+});

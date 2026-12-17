@@ -42,23 +42,26 @@ export function readRunnerHook(cwd: string, hook: RunnerHook,
 
 export function resolveRunnerHooks(cwd: string, project: Record<string, any>, inherited: Record<string, any>,
   preset?: string, execute?: OpenSpecExecutor): RunnerActions | undefined {
-  const configured = new Map<RunnerHook, string[]>();
+  const configured = new Map<RunnerHook, [string, Action["mode"]][]>();
   for (const source of [inherited, project]) {
     const triggers = source.lifecycle?.triggers;
     if (triggers === undefined) continue;
     if (!Array.isArray(triggers)) throw new Error("Invalid lifecycle triggers");
-    for (const { on, action } of triggers) {
+    for (const { on, action, mode } of triggers) {
       if (typeof on !== "string" || !on.startsWith("custom.runner.")) continue;
       const hook = runnerHooks.find(name => name === on);
       if (!hook) throw new Error("Unknown runner hook " + on);
-      configured.set(hook, [...configured.get(hook) ?? [], action]);
+      const entries = configured.get(hook) ?? [];
+      entries.push([action, mode]);
+      configured.set(hook, entries);
     }
   }
   if (!configured.size) return;
   const result: RunnerActions = {};
-  for (const [hook, ids] of configured) {
+  for (const [hook, triggers] of configured) {
     const actions = readRunnerHook(cwd, hook, execute, preset);
-    if (JSON.stringify(actions.map(a => a.id)) !== JSON.stringify(ids)) throw new Error("Runner hook differs from configured trigger order");
+    if (actions.length !== triggers.length || actions.some((a, i) => a.id !== triggers[i][0] || a.mode !== triggers[i][1]))
+      throw new Error("Runner hook differs from configured trigger order or mode");
     result[hook] = actions;
   }
   return result;
