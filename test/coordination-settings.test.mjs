@@ -197,6 +197,9 @@ test("native imported pin blocks launch authority after committed defaults until
     return { execution, path };
   };
   const imported = importBinding(original), bytes = readFileSync(imported.path);
+  f.write("components/api/openspec/execution-profiles.yaml", "version: 1\nprofiles: {careful: {maxFixRounds: 8}}\n");
+  git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Catalog only");
+  assert.deepEqual(readFileSync(imported.path), bytes);
   assert.equal(assertStoreBindingAuthority(imported.execution, "demo").assignmentId, original.id);
   f.write("components/api/openspec/runner.yaml", JSON.stringify({ version: 2, defaultAgent: "codex", agents: { codex: { defaultModel: "revised", planningRules: "guidance.md" } } }));
   git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Revised committed defaults");
@@ -216,3 +219,22 @@ test("native imported pin blocks launch authority after committed defaults until
   assert.equal(original.planningSource.files.find(file => file.path.endsWith("runner.yaml")).content.includes("revised"), false);
 });
 
+
+import { previewExecutionProfile, profilePatch } from "../dist/execution-profile-cli.js";
+test("Store execution template commits concrete settings through the coordination editor", async t => {
+  const f = coordinated(t);
+  f.write("components/api/openspec/execution-profiles.yaml", "version: 1\nprofiles:\n  careful: {maxFixRounds: 4}\n");
+  git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Catalog");
+  const draft = previewExecutionProfile({ id: "careful", store: f.storeRoot, feature: "product", component: "api", change: "demo", settings: {} }, f.storeRoot);
+  const { patch, evidence } = profilePatch(draft.manifestPatch, draft.manifestPath, f.storeRoot);
+  const edit = token => editCoordinationSettings(f.selection, patch, token, evidence);
+  const token = edit().token;
+  assert.ok(edit(token).applied);
+  git(f.storeRoot, "add", "."); git(f.storeRoot, "commit", "-m", "Reviewed manifest");
+  const { approval } = await addApproval(f, t);
+  assert.equal(approval.components.api.settings.maxFixRounds, 4);
+  f.write("components/api/openspec/execution-profiles.yaml", "invalid");
+  const manifest = new CoordinationStore({ root: f.storeRoot, featureId: "product" }).readManifest();
+  assert.equal(manifest.components.api.settings.maxFixRounds, 4);
+  assert.equal(manifest.components.web.settings.maxFixRounds, 2);
+});

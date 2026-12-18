@@ -1,3 +1,7 @@
+import { runnerReferences, observedEvents, nextRunnerEvent, offerRunnerEvent } from "./runner-hooks.js";
+import { sharedOwner } from "./lifecycle-journal.js";
+import { coordinatedApply, hasActions, missingCompletions, portableWorkflows, requireClear } from "./lifecycle-workflow.js";
+import { hashParts, pending } from "./lifecycle-actions.js";
 import { resolveInstructionSnapshot, portablePresetPaths, instructionInputsIdentity, selectedPresetFiles } from "./openspec-presets.js";
 import { coordinationJournalPath, coordinationRuntimePath } from "./coordination-runtime.js";
 import { createPolicyPreflight } from "./model-policy-enforcement.js";
@@ -180,6 +184,14 @@ export class Coordination {
   snapshot(options: { revision?: string } = {}) {
     return this.store.readSnapshot({ revision: coordinationRevision({ store: this.store, revision: options.revision }) });
   }
+  conflictSnapshot(snapshot: CoordinationSnapshot, approval: ApprovalRecord | undefined) {
+    const status = replayStatus({ snapshot, approvalId: approval?.id });
+    if (status.phase === "completed") return;
+    if (!approval || approval.manifestFingerprint !== digest(snapshot.manifest) ||
+        digest(approvalConsentPayload(approval)) !== approval.consent.token)
+      return { gap: "Unapproved or stale feature manifest" };
+    return { snapshot, approval, contractCurrent: this.matchesApprovedContract({ approval, snapshot, completed: false }) };
+  }
   status(options: { revision?: string } = {}) {
     const snapshot = this.snapshot(options);
     const approval = currentApproval({ store: this.store, snapshot });
@@ -211,6 +223,17 @@ export class Coordination {
       }
     } catch (error: any) {
       result.phase = "awaiting-approval"; result.blocker = error.message; result.nextAction = "Preview and approve current committed inputs";
+    }
+    const lifecycle = [...portableWorkflows(snapshot).values()].flatMap(({queue}) => pending(queue)?.key ?? []);
+    if (lifecycle.length) Object.assign(result, { lifecycle });
+    if (approval?.instructions?.runnerHooks) {
+      const { storeId, featureId, sharedChange } = snapshot.manifest;
+      const scope = hashParts(storeId, featureId, sharedChange, approval.id, undefined, undefined);
+      Object.assign(result, runnerReferences({ scope, snapshot, approvalId: approval.id }));
+    }
+    if (approval) {
+      const lifecycleRecovery = missingCompletions(this.store, snapshot, approval);
+      if (lifecycleRecovery.length) Object.assign(result, { lifecycleRecovery });
     }
     return result;
   }
@@ -274,11 +297,34 @@ export class Coordination {
     if (this.approvalPreview(options).token !== preview.token) throw new Error("Shared approval inputs changed during provider preflight; preview again");
     return preview;
   }
+  private runnerGate(expectedHead: string) {
+    const snapshot = this.snapshot();
+    const approval = currentApproval({ store: this.store, snapshot });
+    if (!approval?.instructions?.runnerHooks) return;
+    const owner = sharedOwner(this.store, expectedHead);
+    const event = nextRunnerEvent(owner, observedEvents(owner, this.store.root));
+    if (event) return offerRunnerEvent(owner, event);
+  }
+  private runnerFollowup<T extends { head: string }>(result: T) {
+    if ("lifecycle" in result) return result;
+    try {
+      const lifecycle = this.runnerGate(result.head);
+      if (lifecycle) return Object.assign(result, { lifecycle, head: this.snapshot().head });
+    } catch (error) {
+      return Object.assign(result, { lifecycle: { status: "inspect", reason: String(error) } });
+    }
+    return result;
+  }
+  private requireRunnerClear(expectedHead: string) {
+    const gate = this.runnerGate(expectedHead);
+    if (gate) requireClear(gate);
+  }
   async approve(options: ApprovalInputs & MutationIdentity & { token: string; approvedBy: string }) {
     const checked = this.store.readRecord({ kind: "approval", id: options.id }) ? undefined : await this.verifiedApprovalPreview(options);
     const prepared = this.preparedSettings(options, () => this.store.readRecord({ kind: "approval", id: options.id }) ? undefined : this.approvalPreview(options));
     if (checked && checked.token !== prepared.prepared?.token) throw new Error("Shared approval inputs changed during provider preflight; preview again");
-    return storeOperationTransaction(this.store, "", () => {
+    if (prepared.prepared) this.requireRunnerClear(options.expectedHead);
+    const result = storeOperationTransaction(this.store, "", () => {
       this.assertPreparedSettings(options, prepared.observation);
       label(options.approvedBy, "consent approvedBy");
       const existing = this.store.readRecord({ kind: "approval", id: options.id });
@@ -293,6 +339,7 @@ export class Coordination {
       const record = decodeRecord({ value: { ...this.identity(options), kind: "approval", ...payload, consent: { token, approvedBy: options.approvedBy } } });
       return this.store.writeRecord({ record, expectedHead: options.expectedHead });
     });
+    return result.created ? this.runnerFollowup(result) : result;
   }
   private identity(options: MutationIdentity) {
     return { version: this.store.readManifest().version, id: options.id, featureId: this.store.featureId, operationId: options.operationId, createdAt: options.createdAt ?? new Date().toISOString() };
@@ -341,6 +388,21 @@ export class Coordination {
   }
   assign(options: ApprovalInputs & MutationIdentity & { componentId: string; owner: string; token: string }) {
     const prepared = this.preparedSettings(options, () => this.store.readRecord({ kind: "assignment", id: options.id }) ? undefined : this.assignmentPreview(options));
+    if (prepared.prepared) {
+      const preview = prepared.prepared;
+      const approval = storeOperationTransaction(this.store, "", () => {
+        this.assertPreparedSettings(options, prepared.observation);
+        if (preview.token !== options.token || preview.head !== options.expectedHead) throw new Error("Assignment token or expected head is stale");
+        const record = this.store.readRecord({ kind: "approval", id: preview.approvalId });
+        if (record?.kind !== "approval") throw new Error("Missing assignment approval");
+        return record;
+      });
+      this.requireRunnerClear(options.expectedHead);
+      // Each receipt has its own publication lock. Recheck the original
+      // observation below before granting the assignment.
+      for (const component of [undefined, options.componentId])
+        requireClear(coordinatedApply(this.store, options.expectedHead, approval, component));
+    }
     return storeOperationTransaction(this.store, "", () => {
       this.assertPreparedSettings(options, prepared.observation);
       const existing = this.store.readRecord({ kind: "assignment", id: options.id });
@@ -450,7 +512,22 @@ export class Coordination {
       approvalId: approval.id, contractFingerprint: contract.fingerprint };
     return { ...payload, head: snapshot.head, token: digest(payload) };
   }
-  accept(options: MutationIdentity & { submissionId: string; token: string; inputs?: ApprovalInputs }) { return this.instructionOperation(() => this.acceptWithInstructions(options), !!this.store.readRecord({ kind: "event", id: options.id })); }
+  private applyFollowup<T extends { head: string }>(result: T, acceptanceId?: string) {
+    const snapshot = this.snapshot(), approval = currentApproval({ store: this.store, snapshot });
+    if (!approval) return result;
+    const event = snapshot.records.find(r => r.kind === "event" && r.id === acceptanceId);
+    const component = event?.kind === "event" && event.type === "accepted" ? event.componentId : undefined;
+    if (acceptanceId && !component || !hasActions((component ? approval.components[component] : approval).instructions?.apply)) return result;
+    try {
+      const missing = missingCompletions(this.store, snapshot, approval).find(item => item.component === component);
+      if (!missing) return result;
+      const gate = coordinatedApply(this.store, result.head, approval, component, true);
+      return Object.assign(result, { head: this.snapshot().head, lifecycle: gate });
+    } catch (error) {
+      return Object.assign(result, { lifecycle: { status: "inspect", reason: String(error) } });
+    }
+  }
+  accept(options: MutationIdentity & { submissionId: string; token: string; inputs?: ApprovalInputs }) { return this.applyFollowup(this.instructionOperation(() => this.acceptWithInstructions(options), !!this.store.readRecord({ kind: "event", id: options.id })), options.id); }
   private acceptWithInstructions(options: MutationIdentity & { submissionId: string; token: string; inputs?: ApprovalInputs }) {
     const { version } = this.store.readManifest();
     validateId({ value: options.id, version }); validateId({ value: options.operationId, version });
@@ -616,7 +693,12 @@ export class Coordination {
     const payload = { stage: options.stage, tuple, approvalId: approval.id, contractFingerprint: contract.fingerprint, components, verification: approval.verification };
     return { ...payload, head: snapshot.head, token: digest({ ...payload, milestones }) };
   }
-  recordReview(options: TupleReviewMutation & { inputs?: ApprovalInputs }) { return this.instructionOperation(() => this.recordReviewWithInstructions(options), !!this.store.readRecord({ kind: "event", id: options.id })); }
+  recordReview(options: TupleReviewMutation & { inputs?: ApprovalInputs }) {
+    const replay = !!this.store.readRecord({ kind: "event", id: options.id });
+    if (!replay) this.requireRunnerClear(options.expectedHead);
+    const result = this.applyFollowup(this.instructionOperation(() => this.recordReviewWithInstructions(options), replay));
+    return replay ? result : this.runnerFollowup(result);
+  }
   private recordReviewWithInstructions(options: TupleReviewMutation & { inputs?: ApprovalInputs }) {
     const { inputs, ...input } = options;
     const roots = Object.fromEntries(Object.entries(this.snapshot().manifest.components).map(([id, component]) => [id, this.mapped(component.repository)]));
@@ -643,7 +725,12 @@ export class Coordination {
     if (!definition) throw new Error("Unknown delivery component");
     return acceptDeliveredSnapshot({ store: this.store, root: this.mapped(definition.repository), input: options, preview: () => this.deliveryAcceptancePreview(options) });
   }
-  recordMerge(options: MutationIdentity & MergeInput & { token: string }) { return this.instructionOperation(() => this.recordMergeWithInstructions(options), !!this.store.readRecord({ kind: "event", id: options.id })); }
+  recordMerge(options: MutationIdentity & MergeInput & { token: string }) {
+    const replay = !!this.store.readRecord({ kind: "event", id: options.id });
+    if (!replay) this.requireRunnerClear(options.expectedHead);
+    const result = this.applyFollowup(this.instructionOperation(() => this.recordMergeWithInstructions(options), replay));
+    return replay ? result : this.runnerFollowup(result);
+  }
   private recordMergeWithInstructions(options: MutationIdentity & MergeInput & { token: string }) {
     return coordinationOperation({ store: this.store, input: options, action: "merge", initialize: () => {
       const preview = this.mergePreview(options);
@@ -667,7 +754,12 @@ export class Coordination {
     const payload = { tuple: preview.tuple, reviewEventId: review.id, approvalId: preview.approvalId, reviewToken: preview.token, ...(archive ? { archive: archive.scope, archiveToken: archive.token, archiveBases: this.archiveBases(archive) } : {}) };
     return { ...payload, token: digest(payload), head: snapshot.head };
   }
-  complete(options: MutationIdentity & { token: string; approvedBy: string; archive?: ArchiveScope }) { return this.instructionOperation(() => this.completeWithInstructions(options), !!this.store.readRecord({ kind: "event", id: options.id })); }
+  complete(options: MutationIdentity & { token: string; approvedBy: string; archive?: ArchiveScope }) {
+    const replay = !!this.store.readRecord({ kind: "event", id: options.id });
+    if (!replay) this.requireRunnerClear(options.expectedHead);
+    const result = this.instructionOperation(() => this.completeWithInstructions(options), replay);
+    return result;
+  }
   private completeWithInstructions(options: MutationIdentity & { token: string; approvedBy: string; archive?: ArchiveScope }) {
     if (!this.store.readRecord({ kind: "event", id: options.id })) this.completionPreview(options);
     const result = this.completeCore(options);
@@ -739,7 +831,12 @@ export class Coordination {
     const completed = this.completedEvent();
     return this.archiveInputs({ scope: options.scope, tuple: completed.tuple, reviewEventId: completed.reviewEventId });
   }
-  approveArchive(options: MutationIdentity & { scope: ArchiveScope; token: string; approvedBy: string }) { return this.instructionOperation(() => this.approveArchiveWithInstructions(options), !!this.store.readRecord({ kind: "event", id: options.id })); }
+  approveArchive(options: MutationIdentity & { scope: ArchiveScope; token: string; approvedBy: string }) {
+    const replay = !!this.store.readRecord({ kind: "event", id: options.id });
+    if (!replay) this.requireRunnerClear(options.expectedHead);
+    const result = this.instructionOperation(() => this.approveArchiveWithInstructions(options), replay);
+    return result;
+  }
   private approveArchiveWithInstructions(options: MutationIdentity & { scope: ArchiveScope; token: string; approvedBy: string }) {
     if (!this.store.readRecord({ kind: "event", id: options.id })) this.archivePreview(options);
     label(options.approvedBy, "explicit archive consent");

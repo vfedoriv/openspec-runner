@@ -45,7 +45,7 @@ test("unsupported active declarations have explicit diagnostics and legacy guida
 });
 test("non-Store capabilities remain explicitly unsupported without upstream calls", () => {
   const calls = [];
-  const result = api.probeOpenSpec(process.cwd(), ["presets", "lifecycle", "dedicated", "updateAsks"], request => { calls.push(request.args); return "2.4.0"; });
+  const result = api.probeOpenSpec(process.cwd(), ["presets", "lifecycle", "updateAsks"], request => { calls.push(request.args); return "2.4.0"; });
   assert.ok(Object.values(result.features).every(support => !support.available && /unsupported/.test(support.reason)));
   assert.deepEqual(calls, [["--version"]]);
 });
@@ -64,4 +64,13 @@ test("no-flag usage matching accepts native forms and whitespace without prefix 
   assert.equal(api.supportsOpenSpecCommand("Usage: openspec config unset-other [options] <key>", ["config", "unset"]), false);
   assert.equal(api.supportsOpenSpecCommand("Usage: openspec config unset other [options]", ["config", "unset"]), false);
   assert.equal(api.supportsOpenSpecCommand("", ["config", "unset"]), false);
+});
+
+test("dedicated capability needs both command-specific 2.4 contracts", () => {
+  const probe = (version, unbind = "unbind") => api.probeOpenSpec(process.cwd(), ["dedicated"], ({ args }) =>
+    args[0] === "--version" ? version : "Usage: openspec store " +
+      (args[1] === "bind" ? "bind [options] <path>" : unbind + " [options]") + "\n--json").features.dedicated.available;
+  assert.equal(probe("2.4.0"), true);
+  assert.equal(probe("2.4.0", "list"), false);
+  assert.equal(probe("2.3.0"), false);
 });

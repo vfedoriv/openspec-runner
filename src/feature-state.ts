@@ -81,6 +81,10 @@ export interface FeatureState {
     marker: string;
     phase: "started" | "produced" | "committing" | "committed";
     directories: string[];
+    operationId?: string;
+    targetId?: string;
+    approvalToken?: string;
+    running?: boolean;
     path?: string;
     tree?: string;
     commit?: string;

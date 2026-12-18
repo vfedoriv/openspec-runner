@@ -118,7 +118,8 @@ if(args[0]==='app-server') {
     token: coordinator.approvalPreview({ contract }).token, approvedBy: "user" });
   const request = { contract, componentId: "api", owner: "owner" };
   phase("initialize and approve");
-  coordinator.assign({ ...request, id: "assignment", operationId: "assign", expectedHead: head(), token: coordinator.assignmentPreview(request).token });
+  const assign = () => coordinator.assign({ ...request, id: "assignment", operationId: "assign", expectedHead: head(), token: coordinator.assignmentPreview(request).token });
+  if (options.assign) options.assign(coordinator, assign); else assign();
   const component = new Component({ root: f.code, repository: "api", execute });
   const selection = { storeRoot: f.storeRoot, featureId: "product", assignmentId: "assignment", owner: "owner" };
   execution = component.assignmentContext(selection).execution;

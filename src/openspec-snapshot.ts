@@ -1,3 +1,4 @@
+import { runnerHooks, type RunnerActions } from "./runner-hook-source.js";
 import { createHash } from "node:crypto";
 import type { OperationInstructions } from "./openspec-instructions.js";
 
@@ -9,6 +10,7 @@ export interface InstructionSnapshot {
   rules: Record<string, string[]>;
   apply: OperationInstructions;
   archive: OperationInstructions;
+  runnerHooks?: RunnerActions;
   digest: string;
 }
 function canonical(value: unknown): unknown {
@@ -48,11 +50,16 @@ function operation(value: unknown) {
   }
 }
 export function decodeInstructionSnapshot(value: unknown): InstructionSnapshot {
-  const s = mapping(value, ["version", "schema", "preset", "context", "rules", "apply", "archive", "digest"]);
+  const s = mapping(value, ["version", "schema", "preset", "context", "rules", "apply", "archive", "runnerHooks", "digest"]);
   if (s.version !== 1) throw new Error("Unsupported instruction snapshot version");
   nonempty(s.schema); list(s.context);
   for (const [key, rules] of Object.entries(mapping(s.rules))) { nonempty(key); list(rules); }
   operation(s.apply); operation(s.archive); hash(s.digest);
+  if (s.runnerHooks !== undefined) {
+    const hooks = mapping(s.runnerHooks, [...runnerHooks]);
+    if (!Object.keys(hooks).length) throw new Error("Empty runner hooks");
+    for (const before of Object.values(hooks)) operation({ before, completed: [], guidance: [] });
+  }
   if (s.preset !== undefined) {
     const preset = mapping(s.preset, ["name", "source", "sourceId", "sha", "contentDigest"]);
     nonempty(preset.name); nonempty(preset.sourceId); hash(preset.contentDigest);
@@ -70,11 +77,10 @@ export function createInstructionSnapshot(body: Omit<InstructionSnapshot, "diges
   return decodeInstructionSnapshot({ ...body, digest: instructionDigest(body) });
 }
 
-/** Readers retain future action evidence, but current executors must not silently skip hooks. */
+/** Validate the pinned payload before a worker reads its scoped guidance. */
 export function assertExecutableInstructions(snapshot?: InstructionSnapshot): void {
   if (!snapshot) return;
-  const decoded = decodeInstructionSnapshot(snapshot);
-  if (decoded.apply.before.length || decoded.apply.completed.length || decoded.archive.before.length || decoded.archive.completed.length) throw new Error("Lifecycle actions are unsupported until the lifecycle workflow rollout");
+  decodeInstructionSnapshot(snapshot);
 }
 
 /** Guidance is scoped data; upstream task-management instructions are never forwarded. */

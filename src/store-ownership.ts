@@ -12,7 +12,7 @@ function marker(context: ExecutionContext) {
   if (!context.store) throw new Error("Store ownership requires an explicit execution scope");
   return createHash("sha256").update(context.store.storeRoot).digest("hex");
 }
-function currentOwner(context: ExecutionContext) {
+function currentOwner(context: Pick<ExecutionContext, "implementation">) {
   const refs = git(context.implementation.root, "for-each-ref", "--format=%(refname)", ownerPrefix).split("\n").filter(Boolean);
   if (refs.length > 1 || refs.some(ref => !/^[a-f0-9]{64}$/.test(ref.slice(ownerPrefix.length))))
     throw new Error("Ambiguous code clone Store ownership; inspect its Git references");
@@ -22,7 +22,7 @@ function currentOwner(context: ExecutionContext) {
 export function assertStoreOwnership(context: ExecutionContext) {
   if (currentOwner(context) !== marker(context)) throw new Error("Code clone ownership belongs to another Store or requires recovery");
 }
-function ownershipLock<T>(context: ExecutionContext, action: () => T): T {
+function ownershipLock<T>(context: Pick<ExecutionContext, "implementation">, action: () => T): T {
   const lock = unredirectedStorePath(context.implementation.common, "refs", "openspec-runner", "store-ownership.lock");
   mkdirSync(dirname(lock), { recursive: true });
   const token = JSON.stringify({ pid: process.pid, host: hostname(), token: randomUUID() });
@@ -81,5 +81,16 @@ export function releaseStoreOwnership(context: ExecutionContext) {
       const head = git(context.implementation.root, "rev-parse", ownerRef);
       git(context.implementation.root, "update-ref", "-d", ownerRef, head);
     }
+  });
+}
+
+export function assertIdleClone(implementation: ExecutionContext["implementation"]) {
+  if (currentOwner({ implementation })) throw new Error("Active Store owner in this clone; retire its assignments first");
+}
+
+export function withIdleClone<T>(implementation: ExecutionContext["implementation"], action: () => T): T {
+  return ownershipLock({ implementation }, () => {
+    assertIdleClone(implementation);
+    return action();
   });
 }

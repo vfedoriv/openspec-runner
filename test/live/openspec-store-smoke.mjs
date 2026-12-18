@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+import { assertRemovablePlanningTree } from "../../dist/store-cleanup.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -75,6 +77,58 @@ check("archive collision preserves canonical specs", () => {
   assert.throws(() => call(["archive", "verify-store", "--store", "runner-live", "--yes", "--json"]), /already exists|already archived/i);
   assert.equal(readFileSync(mainSpec, "utf8"), before);
   assert.equal(existsSync(change), true);
+});
+const dedicated = "two dedicated planning checkouts retain independent roots and commits";
+if (evidence.version !== "2.4.0") {
+  evidence.checks.push({ name: dedicated, version: evidence.version, status: "UNSUPPORTED" });
+} else check(dedicated, () => {
+  const git = (cwd, ...args) => run("git", ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", ...args], cwd);
+  const cli = fileURLToPath(new URL("../../bin/openspec-runner.js", import.meta.url));
+  const edit = operation => {
+    const file = join(root, operation.kind + ".json");
+    writeFileSync(file, JSON.stringify(operation));
+    const runner = (...flags) => JSON.parse(run(process.execPath, [cli, "store-connections", "--file", file, ...flags, "--json"], root, 60000));
+    const preview = runner("--dry-run");
+    assert.equal(preview.applied, false);
+    const result = runner("--confirm", preview.token);
+    assert.equal(result.applied, true, JSON.stringify([result.outcomeError, result.observationError]));
+  };
+  git(store, "add", ".");
+  git(store, "commit", "-m", "Planning baseline");
+  const first = join(root, "first"), second = join(root, "second");
+  const nested = join(first, "openspec/.local/team"), external = join(root, "external");
+  for (const project of [first, second]) {
+    git(root, "init", project);
+    mkdirSync(join(project, "openspec"));
+    writeFileSync(join(project, "openspec/config.yaml"), "store: {id: runner-live, checkout: dedicated}\n");
+  }
+  git(root, "clone", store, nested);
+  git(store, "worktree", "add", "--detach", external);
+  const context = (cwd, ...selector) => JSON.parse(run("openspec", ["context", "--json", ...selector], cwd)).root;
+  assert.equal(context(external, "--store", "runner-live").path, external);
+  edit({ kind: "bind", project: first, path: nested });
+  edit({ kind: "bind", project: second, path: external });
+  assert.equal(context(first).path, nested);
+  assert.equal(context(second).path, external);
+  assert.equal(resolveContext({ cwd: first, change: "verify-store" }).planningRoot, nested);
+  assert.equal(resolveContext({ cwd: second, change: "verify-store" }).planningRoot, external);
+  const reference = join(root, "reference");
+  git(root, "init", reference);
+  mkdirSync(join(reference, "openspec"));
+  writeFileSync(join(reference, "openspec/config.yaml"), "references: [runner-live]\n");
+  const members = JSON.parse(run("openspec", ["context", "--json"], reference)).members;
+  assert.equal(members.find(member => member.role === "referenced_store" && member.id === "runner-live")?.path, store);
+  writeFileSync(join(nested, "draft"), "only copy");
+  git(nested, "add", "draft");
+  git(nested, "commit", "-m", "Unpushed planning");
+  const head = git(nested, "rev-parse", "HEAD");
+  edit({ kind: "unbind", project: first });
+  assert.equal(git(nested, "rev-parse", "HEAD"), head);
+  assert.equal(readFileSync(join(nested, "draft"), "utf8"), "only copy");
+  assert.equal(context(second).path, external);
+  assert.throws(() => assertRemovablePlanningTree(first), /nested|preservation/);
+  edit({ kind: "unbind", project: second });
+  assert.equal(git(external, "rev-parse", "HEAD"), git(store, "rev-parse", "HEAD"));
 });
 writeFileSync(join(root, "result.json"), JSON.stringify(evidence, null, 2));
 console.log(JSON.stringify(evidence, null, 2));

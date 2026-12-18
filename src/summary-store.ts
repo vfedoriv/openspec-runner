@@ -3,10 +3,10 @@ import { resolve, dirname, parse, basename } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { atomic, json, locked } from "./system.js";
 import { summaryDigest, summarySubjectKey } from "./summary-evidence.js";
-import { renderBasicSummary, renderNarrative } from "./summary-render.js";
+import { renderDeliveryReport, renderBasicSummary, renderNarrative } from "./summary-render.js";
 import type { SummaryBundle, SummaryHandle, SummaryNarrative, SummarySubject } from "./summary-types.js";
 import { portableVerificationEvidence } from "./submission.js";
-import { replaceBytes } from "./platform-files.js";
+import { publishExclusive, replaceBytes } from "./platform-files.js";
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 function safe(path: string): string {
@@ -99,4 +99,23 @@ export function exportSummary(options: { stateDir: string; bundle: SummaryBundle
   if (status.paths.narrative) { textFile(resolve(dir, "narrative.md"), portable(readFileSync(status.paths.narrative, "utf8"))); files.push("narrative.md"); }
   atomic(resolve(dir, "provenance.json"), { version: 1, sourceDigest: options.bundle.digest, exportedDigest: exportedBundle.digest });
   return { directory: dir, files };
+}
+
+export function exportDeliveryReport(options: {
+  report: import("./delivery-report.js").DeliveryReport; directory: string; currentSource: () => string;
+}) {
+  const { report } = options;
+  const directory = safe(options.directory);
+  if (lstatSync(directory, { throwIfNoEntry: false })) throw new Error("Export destination exists");
+  const provenance = { version: 1, sourceDigest: report.summaryDigest, exportedDigest: report.digest };
+  const contents = {
+    "delivery.md": renderDeliveryReport(report),
+    "delivery.json": JSON.stringify(report, null, 2) + "\n",
+    "provenance.json": JSON.stringify(provenance, null, 2) + "\n",
+  };
+  if (options.currentSource() !== report.digest) throw new Error("Delivery report source became stale");
+  mkdirSync(dirname(safe(directory)), { recursive: true });
+  mkdirSync(safe(directory));
+  for (const [file, bytes] of Object.entries(contents)) publishExclusive(safe(resolve(directory, file)), Buffer.from(bytes));
+  return { directory, files: Object.keys(contents), digest: report.digest, sourceDigest: report.summaryDigest };
 }

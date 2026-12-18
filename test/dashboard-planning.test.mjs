@@ -71,3 +71,58 @@ test("Copilot deployment tier evidence survives unavailable catalog and conditio
   assert.equal(conditional.contextTierOverrideSupported, true);
   assert.equal(planningExplain(undefined, "copilot", "implementation", { model: "offline", effort: "high", contextTier: "default" }, undefined, "task", conditional).verification, "verified");
 });
+
+test("conflict scans require explicit read-only planning scope", async () => {
+  const { planningCommand } = await import("../dist/dashboard-planning-transport.js");
+  const scan = (selection, request) => planningCommand({ selection }, "codex", { resource: "conflicts", ...request }).argv;
+  assert.deepEqual(scan({ kind: "local", root: "." }, { change: "demo" }), ["conflicts", "demo", "--json"]);
+  const store = { kind: "store", storeRoot: "/store" };
+  assert.throws(() => scan(store, { featureId: "demo" }));
+  assert.deepEqual(scan(store, { featureId: "demo", map: "/map" }), ["conflicts", "--feature", "demo", "--store", "/store", "--map", "/map", "--json"]);
+});
+
+test("conflict evidence survives unchanged polls and expires on map or plan revision", async t => {
+  const { conflictRevision } = await import("../dist/dashboard-planning-reader.js");
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const store = mkdtempSync(join(tmpdir(), "revision-"));
+  t.after(() => rmSync(store, { recursive: true, force: true }));
+  const map = join(store, "map.json");
+  writeFileSync(map, '{"api":"first"}');
+  const snapshot = { storeContext: { store, map }, collectedAt: "a", features: [{ id: "f", coordination: { head: "1" } }] };
+  const key = () => conflictRevision(snapshot, { kind: "store", storeRoot: store }, "");
+  const first = key();
+  snapshot.collectedAt = "b";
+  assert.equal(first, key());
+  writeFileSync(map, '{"api":"other"}');
+  const second = key();
+  assert.notEqual(first, second);
+  snapshot.features[0].coordination.head = "2";
+  assert.notEqual(second, key());
+});
+
+test("unregistered sibling edits and mapped checkout commits expire scan evidence", async t => {
+  const { conflictRevision } = await import("../dist/dashboard-planning-reader.js");
+  const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { git } = await import("./helpers/feature-fixture.mjs");
+  const root = mkdtempSync(join(tmpdir(), "scan-key-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, "openspec/changes/peer");
+  mkdirSync(dir, { recursive: true });
+  const map = join(root, "map.json");
+  writeFileSync(map, JSON.stringify({ api: root }));
+  const snapshot = { features: [], storeContext: { store: root, map } };
+  const local = () => conflictRevision(snapshot, { kind: "local", root }, "demo");
+  const shared = () => conflictRevision(snapshot, { kind: "store", storeRoot: root }, "");
+  writeFileSync(join(dir, "proposal.md"), "first");
+  const key = local();
+  writeFileSync(join(dir, "proposal.md"), "second");
+  assert.notEqual(local(), key);
+  git(root, "init", "-q");
+  const before = shared();
+  git(root, "-c", "user.email=test@example.test", "-c", "user.name=Test", "commit", "--allow-empty", "-m", "base");
+  assert.notEqual(shared(), before);
+});

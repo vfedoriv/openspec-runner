@@ -1,3 +1,4 @@
+import { assignmentEvidence } from "./lifecycle-workflow.js";
 import { assertPinnedInstructionDeclarations } from "./openspec-presets.js";
 import { withStoreSettingsMutation } from "./store-settings-mutation.js";
 import { createPolicyPreflight } from "./model-policy-enforcement.js";
@@ -106,10 +107,10 @@ export class Component {
     resolveFeatureApprovalSettings({ plan: { ...plan, modelPolicy: assignment.modelPolicy }, input: assignment.settings, historical: assignment.settings.tasks, satisfied: task => assignment.satisfiedTasks.some(done => done.task === task) });
     if (digest(plan.config.setup) !== digest(assignment.settings.setup ?? []) || digest(plan.config.verifyIntegration) !== digest(assignment.settings.verifyIntegration) ||
         digest(plan.tasks.map(task => task.id).sort()) !== digest(Object.keys(assignment.settings.tasks).sort())) throw new Error("Assignment task scope/setup/checks differ from committed component plan");
-    return { assignment, historyRevision, coordinationBranch: snapshot.manifest.coordinationBranch, execution, plan };
+    return { assignment, lifecycle: assignmentEvidence(snapshot, approval, assignment.componentId), historyRevision, coordinationBranch: snapshot.manifest.coordinationBranch, execution, plan };
   }
   async inspect(options: ComponentInspection) {
-    const { assignment, historyRevision, execution, plan } = this.assignmentContext(options);
+    const { assignment, historyRevision, execution, plan, lifecycle } = this.assignmentContext(options);
     const runner = new Runner(this.repo.root, undefined, execution), state = runner.read(assignment.change);
     const unfinished = plan.tasks.filter(task => !task.completed && !assignment.satisfiedTasks.some(done => done.task === task.id) && !(state && runner.satisfied(state, task.id)));
     const preflight = createPolicyPreflight();
@@ -144,7 +145,7 @@ export class Component {
     const old = readComponentBinding({ stateDir, change: assignment.change });
     if (old && old.phase !== "retired" && digest(old.assignment) !== digest(assignment)) throw new Error("A different assignment already reserves local component execution; explicitly retire it before replacement");
     const payload = { assignment, historyRevision, resources };
-    return { ...payload, token: digest(payload), change: assignment.change, repository: this.repository,
+    return { ...payload, ...(lifecycle.length ? { lifecycle } : {}), token: digest(payload), change: assignment.change, repository: this.repository,
       context: assignmentContexts(assignment).map(context => ({ repository: context.repository, revision: context.revision, fingerprint: context.fingerprint, paths: context.files.map(file => file.path) })) };
   }
   private materialize(context: { files: ContextFile[] }, root: string) {

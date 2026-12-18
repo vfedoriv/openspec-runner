@@ -1,3 +1,5 @@
+import { archiveGate, assertArchiveDestination, hasActions, type Gate } from "./lifecycle-workflow.js";
+import { sharedOwner } from "./lifecycle-journal.js";
 import { resolveInstructionSnapshot } from "./openspec-presets.js";
 import type { InstructionSnapshot } from "./openspec-snapshot.js";
 import type { OpenSpecExecutor } from "./openspec-context.js";
@@ -56,6 +58,8 @@ export function archiveTarget(options: { root: string; repository: string; chang
     allowedPaths: [paths.active, `${paths.archived}YYYY-MM-DD-${options.change}/`, paths.specs], ...(options.tasksContent === undefined ? {} : { tasksContent: options.tasksContent }), ...(options.openspecRoot ? { openspecRoot: options.openspecRoot } : {}) };
 }
 export interface TargetReceipt {
+  operationId?: string;
+  targetId?: string;
   stage: "reserved" | "running" | "produced" | "committing" | "prepared" | "failed";
   path: string;
   branch: string;
@@ -123,7 +127,7 @@ function archiveScopeEvidence(options: { target: ArchiveTarget; receipt: TargetR
 export function prepareApprovedArchive(options: { store: CoordinationStore; input: MutationIdentity & { scope: ArchiveScope; token: string }; roots: Record<string, string>; preview: () => ArchivePreview; completionEventId: string; authorized: (preview: ArchivePreview) => boolean; instructions?: (target: ArchiveTarget) => InstructionSnapshot | undefined; repositories?: Readonly<Record<string,string>>; execute?: OpenSpecExecutor }) {
   const { store, input } = options;
   const version = store.readManifest().version;
-  return coordinationOperation<ArchivePreparationReceipt, ReturnType<CoordinationStore["writeRecord"]>[]>({ store, input, action: "archive", initialize: () => {
+  return coordinationOperation<ArchivePreparationReceipt, ReturnType<CoordinationStore["writeRecord"]>[] | { lifecycle: Gate; head: string; targetId: string }>({ store, input, action: "archive", initialize: () => {
     const preview = options.preview();
     if (preview.token !== input.token) throw new Error("Archive scope/input token is stale");
     if (!options.authorized(preview)) throw new Error("Explicit archive scope approval/consent is required");
@@ -131,6 +135,20 @@ export function prepareApprovedArchive(options: { store: CoordinationStore; inpu
     return { preview, completionEventId: options.completionEventId, targets };
   }, execute: ({ journal, save, write }) => {
     const data = journal.data;
+    const gate = (id: string, at: "before" | "completed") => {
+      const actions = options.instructions?.(data.preview.targets[id])?.archive;
+      if (!hasActions(actions)) return;
+      const owner = { ...sharedOwner(store, journal.expectedHead), write };
+      const receipt = data.targets[id];
+      receipt.targetId = id;
+      receipt.operationId = input.operationId;
+      const lifecycle = archiveGate(owner, id, input.operationId, at, actions);
+      if (lifecycle.status === "pending") {
+        journal.paused = { scope: owner.scope, operationId: lifecycle.operationId, targetId: id, checkpoint: at };
+        return { lifecycle, head: journal.expectedHead, targetId: id };
+      }
+      delete journal.paused;
+    };
     if (Object.values(data.targets).every(target => target.stage === "prepared") && Object.keys(data.targets).every(id => store.readRecord({ kind: "event", id: `${input.id}-${id}` })) && store.readRecord({ kind: "event", id: `${input.id}-finished` })) return Object.keys(data.targets).map(id => {
       const record = store.readRecord({ kind: "event", id: `${input.id}-${id}` });
       if (!record) throw new Error("Archive receipt lacks committed prepared record");
@@ -146,6 +164,7 @@ export function prepareApprovedArchive(options: { store: CoordinationStore; inpu
       try {
         const cwd = resolve(path, dirname(target.openspecRoot ?? "openspec"));
         if (!containedPath(path, cwd) || !unredirectedPath(cwd)) throw new Error("Archive instruction project is redirected or outside checkout");
+        assertArchiveDestination(cwd, target.change);
         const approved = options.instructions?.(target);
         if (approved?.digest !== target.instructionDigest) throw new Error("Archive instruction digest differs from approved scope");
         const resolved = resolveInstructionSnapshot(cwd, target.change, options.execute, options.repositories);
@@ -171,6 +190,9 @@ export function prepareApprovedArchive(options: { store: CoordinationStore; inpu
         const resolved = resolveInstructionSnapshot(cwd, target.change, options.execute, options.repositories);
         if (resolved?.digest !== approved?.digest) throw new Error("Archive effective instructions changed; renew approval");
         if (!approved) readOperation(cwd, "archive", target.change);
+        assertArchiveDestination(cwd, target.change);
+        const pause = gate(id, "before");
+        if (pause) return pause;
         if (target.tasksContent !== undefined) writeFileSync(resolve(receipt.path, paths.tasks), target.tasksContent);
         receipt.stage = "running"; save();
         try {
@@ -187,6 +209,10 @@ export function prepareApprovedArchive(options: { store: CoordinationStore; inpu
       if (receipt.stage === "produced") {
         if (!receipt.tree) throw new Error("Produced archive receipt lacks saved tree identity; inspect and reconcile without rerunning OpenSpec");
         if (digest(archiveScopeEvidence({ target, receipt })) !== digest(receipt.paths)) throw new Error("Produced archive scope changed since receipt");
+        git(receipt.path, "add", "--all", "--force", "--", ".");
+        if (git(receipt.path, "write-tree") !== receipt.tree) throw new Error("Produced archive blob tree changed since durable receipt");
+        const pause = gate(id, "completed");
+        if (pause) return pause;
         receipt.stage = "committing"; save();
       }
       if (receipt.stage === "committing") {

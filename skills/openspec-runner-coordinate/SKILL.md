@@ -10,6 +10,18 @@ Identify the mode first. A shared feature has an explicit Store checkout, featur
 
 First run `openspec-runner status <change> --json`. If it returns a feature lifecycle phase and approval history, use the managed lifecycle below. Otherwise preserve the explicit batch-approval workflow in the remaining instructions.
 
+## Runner hooks
+
+After a milestone or interrupted worker, inspect `lifecycle list CHANGE --json`.
+Use the shared change and current Store HEAD for coordinated events. Finish
+built-in checkpoints first. Match the next runner event to its operation ID.
+If no queue exists, preview `lifecycle advance CHANGE --operation ID --dry-run --json`
+and confirm that exact preview. Follow the approved trigger order. Ask for
+each suggestion, claim only authorized work, and record evidence. Inspect
+interrupted claims before retrying. Never pass actions to a worker or treat
+a notification as approval, successful verification or delivery. See
+`docs/team-workflow-reference.md` under Optional runner hooks.
+
 ## Shared Store coordination
 
 After successful shared completion, local managed archival, or satisfaction of an unmanaged batch, automatically follow `openspec-runner-summarize` to enrich the generated basic summary and show its saved path. Do not run a presentation workflow unless the user requests slides. Summary failures do not change feature completion or authorize another implementation/archive attempt.
@@ -61,3 +73,7 @@ For skipped resources, resolve ownership or worker-exit uncertainty before retry
 For the `copilot` or `copilot-vscode` harness, use the runner-provided begin/report commands in the assigned worktree. `begin` resolves the actual hook-confirmed root session; use the returned session in the report and never use CODEX_THREAD_ID or invent a session ID. Require an explicit model recognized by the selected Copilot surface, omit effort, and do not translate model selectors between CLI and editor. A requested model is not observed model evidence. Invoke installed skills with `/openspec-runner-NAME`.
 
 Copilot completion requires matching native hook ownership and an accepted report followed by root stop evidence. CLI additionally requires successful supervised process exit. VS Code records agent-turn completion while the editor window may remain open; launcher exit alone never completes a worker. If hook delivery, supervisor recovery, or editor liveness is uncertain, retain resources and inspect the saved chat rather than redispatching. Editor attach identifies the worktree and saved chat without claiming exact chat resume. Existing approval, report, delegation, verification, and archival boundaries still apply.
+
+A pending Apply gate stops assignment. Inspect lifecycle history for the shared change with the Store path, feature ID and current expected HEAD. Handle each suggestion with explicit consent, then refresh the assignment preview and HEAD. Check follow-ups after canonical acceptance and shared milestone publication. Keep actions out of worker, review and repair prompts.
+
+For archive, wait for approved scope and check for collisions. On a pause inspect the target receipt with archive-inspect. Use the shared change and current HEAD for action decisions. Preserve archive bytes and resume archive-prepare with its original immutable arguments. Never rerun a move from a missing response. Inspect ambiguous running evidence before archive-recover. A prepared branch still needs separate delivery.

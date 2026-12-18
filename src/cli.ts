@@ -1,3 +1,6 @@
+import { executionProfileCommand, profilePatch } from "./execution-profile-cli.js";
+import { lifecycleCommand } from "./lifecycle-cli.js";
+import { conflictsCommand } from "./conflicts-cli.js";
 import { planDiffCommand } from "./plan-diff-cli.js";
 import { readMachineMap } from "./repository-map.js";
 import { inspectPreset, resolveInstructionSnapshot } from "./openspec-presets.js";
@@ -36,14 +39,25 @@ init [--agent ID|all]          Create runner.yaml and install selected project s
 init --store CHECKOUT --file MANIFEST   Create configuration only in declared v2 Store projects
 init-execution <change> [--dry-run] [--json]   Generate starter execution.yaml
 models [--agent ID] [--catalog] [--json]   Query the selected harness model capabilities
+execution-profile preview CHANGE --profile ID [--file SETTINGS] [--store PATH --feature ID --component ID [--map FILE]] --dry-run --json
+runner-settings --file PROJECT_PATCH (--dry-run | --confirm TOKEN) --json
 execution-settings <change> --file PATCH [--dry-run | --confirm TOKEN]
 model-policy [--store PATH [--component ID]] [--file PATCH (--dry-run | --confirm TOKEN) | --change CHANGE --check] --json
 recommend-models CHANGE [--store PATH [--component ID]] --json
 planning-supplement --agent ID [scope] [--file PATCH [--create] | --pointer PATH | --remove-pointer] [--dry-run | --confirm TOKEN] --json
+lifecycle start CHANGE --kind create|apply [--preset NAME | --schema NAME] --operation ID (--dry-run | --confirm TOKEN) --json
+lifecycle advance CHANGE --operation ID [--outcome created|failed] (--dry-run | --confirm TOKEN) --json
+lifecycle list|history CHANGE --json
+lifecycle decide|claim|report|recover CHANGE --operation ID --file INPUT (--dry-run | --confirm TOKEN) --json
+conflicts CHANGE [--json]   Inspect advisory planning overlaps offline
+conflicts --feature ID --store PATH --map FILE [--json]
 plan diff CHANGE [--refresh] [--json]   Explain planning drift. Refresh may use OpenSpec caches and credentials.
 presets inspect CHANGE [--store PATH --component ID] [--preset-map FILE] --json
-store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH --dry-run | --confirm TOKEN] --json
+store-connections [--file INPUT (--dry-run | --confirm TOKEN)] --json
+  Register, setup, unregister, default-store, or bind/unbind an explicit planning project
+store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--preset-map FILE] [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH --dry-run | --confirm TOKEN] --json
 doctor [--agent ID] [--json]   Check project configuration and local execution tools
+doctor --openspec [--change ID] [--update-preview] [--json]   Inspect planning health only
 planning-rules --agent ID      Show versioned model/effort/context planning guidance (codex, claude, copilot)
 feature <action> <change>      Manage an opt-in feature lifecycle
   start | adopt | status      Register or inspect a feature
@@ -58,10 +72,12 @@ feature <action> <change>      Manage an opt-in feature lifecycle
   recover --attempt ID        Record a provably stopped/interrupted job; never redispatch
 dashboard [--change NAME] [--store PATH --map FILE] [--once] [--json]
 summary CHANGE [--task ID] [--json]  Inspect a saved delivery summary
+summary CHANGE [--task ID] --delivery-report [--export DIRECTORY] [--json]
   --refresh | --export DIRECTORY     Generate basic output or export portable files
 summary publish CHANGE --source DIGEST --file NARRATIVE [--expected-revision HASH]
 summary CHANGE --presentation-brief DIRECTORY --audience TEXT [--provider-config FILE] [--assets FILE]
 coordination summary FEATURE --store PATH --map FILE [--json]
+coordination summary FEATURE --store PATH --map FILE --delivery-report [--export DIRECTORY] [--json]
 validate <change> [--json]      Validate task metadata and OpenSpec readiness
 status <change> [--json]        Inspect dependencies, attempts, and session locations
 launch <change> --tasks IDS     Launch exactly these comma-separated task numbers
@@ -193,6 +209,21 @@ function publicJson(value: unknown): string {
 export async function main(args = process.argv.slice(2)) {
   let jsonOutput = args.includes("--json");
   try {
+    if (["execution-profile", "runner-settings"].includes(args[0])) {
+      if (args.includes("--help")) { console.log(help); return; }
+      console.log(publicJson(executionProfileCommand(args, process.cwd(), readSettingsInput)));
+      return;
+    }
+    if (args[0] === "conflicts") {
+      if (args.includes("--help")) { console.log(help); return; }
+      const report = conflictsCommand(args.slice(1), process.cwd());
+      console.log(jsonOutput ? publicJson(report) : report);
+      return;
+    }
+    if (args[0] === "lifecycle") {
+      if (args.includes("--help")) { console.log(help); return; }
+      return lifecycleCommand(args.slice(1), process.cwd());
+    }
     if (args[0] === "plan") {
       if (args.includes("--help")) { console.log(help); return; }
       const diff = planDiffCommand(args.slice(1), process.cwd());
@@ -235,20 +266,26 @@ export async function main(args = process.argv.slice(2)) {
     if (args[0] === "store-settings") {
       const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: {
         change: { type: "string" }, feature: { type: "string" }, map: { type: "string" }, store: { type: "string" }, component: { type: "string" }, kind: { type: "string" }, agent: { type: "string" },
-        file: { type: "string" }, "connection-check": { type: "boolean" }, "dry-run": { type: "boolean" }, confirm: { type: "string" }, json: { type: "boolean" },
+        "preset-map": { type: "string" }, file: { type: "string" }, "connection-check": { type: "boolean" }, "dry-run": { type: "boolean" }, confirm: { type: "string" }, json: { type: "boolean" },
       } });
+      if (values["preset-map"] && values.kind !== "openspec") throw Error("--preset-map requires --kind openspec");
       if (positionals.length || !values.store || !["runner", "openspec", "planning-rules", "execution", "coordination", "metadata", "machine-map"].includes(values.kind ?? "") || (values.kind === "planning-rules" ? !values.agent : !!values.agent) ||
           (values.file ? !!values["dry-run"] === !!values.confirm : !!values["dry-run"] || values.confirm !== undefined))
-        throw new Error("Use store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH (--dry-run | --confirm TOKEN)] --json");
+        throw new Error("Use store-settings --store PATH [--component ID] --kind runner|openspec|planning-rules|execution|coordination|metadata|machine-map [--preset-map FILE] [--agent ID] [--change ID] [--feature ID --map FILE] [--file PATCH (--dry-run | --confirm TOKEN)] --json");
       if (values.kind === "execution" && !values.change || values.kind !== "execution" && values.change) throw new Error("Execution settings require --change ID");
       if (values.kind === "coordination" ? !values.feature || !!values.component : values.kind === "machine-map" ? !values.map || !!values.feature || !!values.component : !!values.feature || !!values.map) throw new Error("Coordination settings require --feature ID and optional --map FILE");
       const target = discoverStoreSettings({ storeRoot: values.store, ...(values.feature ? { featureId: values.feature } : {}), ...(values.map ? { mapPath: values.map } : {}), ...(values.change ? { change: values.change } : {}), ...(values.component ? { componentId: values.component } : {}), ...(values.agent ? { agent: values.agent } : {}) })
         .find(target => target.kind === values.kind);
       if (!target) throw new Error("Selected settings target is unavailable; planning-rules requires a configured supplement and --agent ID");
       if (values["connection-check"] && (target.kind !== "machine-map" || values.file)) throw new Error("Connection check requires a saved map and no patch");
+      if (values.file && ["runner", "coordination"].includes(target.kind)) {
+        const { patch, evidence } = profilePatch(readSettingsInput(values.file) as SettingsPatch, target.path, process.cwd());
+        console.log(publicJson(editStoreSettings(target, patch, values.confirm, evidence)));
+        return;
+      }
       const result = values["connection-check"] ? checkStoreSettingsConnection(target) : ["runner", "execution", "coordination", "metadata", "machine-map"].includes(target.kind)
           ? values.file ? editStoreSettings(target, readSettingsInput(values.file) as SettingsPatch, values.confirm) : readStoreSettings(target)
-          : values.file ? await editUpstreamStoreSettings(target, readSettingsInput(values.file) as SettingsPatch, values.confirm) : await readUpstreamStoreSettings(target);
+          : values.file ? await editUpstreamStoreSettings(target, readSettingsInput(values.file) as SettingsPatch, values.confirm, values["preset-map"] ? readMachineMap(values["preset-map"]) : undefined) : await readUpstreamStoreSettings(target);
       console.log(publicJson(result));
       return;
     }
@@ -390,7 +427,10 @@ export async function main(args = process.argv.slice(2)) {
           break;
         }
         case "integrate": result = feature.integrate(name, v.attempt, v.continue ? "continue" : v.abort ? "abort" : undefined); break;
-        case "archive": result = v["dry-run"] ? feature.archivePreview(name) : feature.archive(name); break;
+        case "archive":
+          result = v["dry-run"] ? feature.archivePreview(name) : feature.archive(name);
+          if ((result as any)?.lifecycle?.key?.hook === "change.archive.before") process.exitCode = 1;
+          break;
         case "worker": case "begin": case "report": case "recover":
           if (!v.attempt) throw new Error("Feature job protocol requires --attempt");
           if (action === "worker") result = await feature.worker(name, v.attempt);
@@ -687,7 +727,7 @@ export async function main(args = process.argv.slice(2)) {
   } catch (e: any) {
     const message = String(e.message).replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
     console.error(
-      jsonOutput ? JSON.stringify({ error: message, ...(e.code === "stale-preview" || /stale/i.test(message) && ["model-policy", "planning-supplement"].includes(args[0]) ? { code: "stale-preview" } : {}) }) : `Error: ${message}`,
+      jsonOutput ? JSON.stringify({ error: message, ...(e.gate ? { lifecycle: e.gate } : {}), ...(e.code === "stale-preview" || /stale/i.test(message) && ["model-policy", "planning-supplement"].includes(args[0]) ? { code: "stale-preview" } : {}) }) : `Error: ${message}`,
     );
     process.exitCode = e.exitCode === 130 || e.exitCode === 143 ? e.exitCode : 1;
   }

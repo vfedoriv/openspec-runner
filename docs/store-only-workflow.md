@@ -230,3 +230,58 @@ For rollback, pause new work, retain journals and Store branches, inspect or fin
 active transactions with a capable runner, restore compatible configuration in a
 reviewed commit, and renew affected approvals. Never remove snapshot evidence or
 rewrite historical approval hashes to make an older binary accept active state.
+
+## Dedicated planning checkouts
+
+Use a separate Git planning project with OpenSpec 2.4.0. Leave Store-only code
+clones free of planning files. A scalar pointer such as `store: team` uses the
+registered checkout. A project requesting its own checkout declares this in
+`openspec/config.yaml`:
+
+```yaml
+store:
+  id: team
+  checkout: dedicated
+```
+
+Keep the original registration. Prepare a separate clone or linked Git worktree
+of that Store yourself. Use its physical absolute root and the physical planning
+project directory in `bind.json`:
+
+```json
+{"kind":"bind","project":"/work/planning","path":"/work/team-session"}
+```
+
+```sh
+openspec-runner store-connections --file bind.json --dry-run --json
+openspec-runner store-connections --file bind.json --confirm TOKEN --json
+(cd /work/planning && openspec context --json)
+```
+
+Review the preview's `before.target`, `before.work` and `before.selected`. Use the
+returned token only for that preview. A healthy registration alone can still yield
+`"code": "store_checkout_unbound"`. After confirmation expect `"applied": true`
+and verify `root.path` from the project. Running with an explicit Store ID from
+inside another checkout can select that checkout. References can continue using
+their registered roots. Binding never switches coordinators, machine maps,
+approvals or worker snapshots. Linked code worktrees share one execution lease.
+
+Before switching or retiring, finish active work and retire assignments through
+their original coordinator. Inspect the dedicated checkout directly with
+`git status --short --branch` and `git log --oneline --branches --not --remotes`.
+Save dirty files and give detached commits a branch. Back up or publish the
+intended work separately and verify it is recoverable. Ahead counts use local
+tracking refs and can be stale or unknown.
+
+Preview and confirm again with a separate `unbind.json`:
+
+```json
+{"kind":"unbind","project":"/work/planning"}
+```
+
+Unbind leaves files and commits in place. A dedicated pointer now requires a
+new binding. Verify the retained checkout before moving it separately (use
+`git worktree move` for a linked worktree). Forced cleanup blocks on nested Git
+metadata or remaining local binding data. If `partialEffects` is true, inspect
+the project, binding file, registration and checkout before doing anything else.
+The runner performs no rollback or automatic retry.

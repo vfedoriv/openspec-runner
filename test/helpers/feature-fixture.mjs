@@ -51,6 +51,13 @@ if (args[0] === 'archive') {
 } else if (args[0] === 'validate') {
   if (control.failValidation) process.exit(1);
   console.log(JSON.stringify({ valid: true }));
+} else if (control.runnerActions && args[0] === "--version") {
+  console.log("2.4.0");
+} else if (control.runnerActions && args[0] === "lifecycle") {
+  console.log(JSON.stringify({ root: { path: process.cwd() }, hook: args[3], actions: control.runnerActions }));
+} else if (control.lifecycle) {
+  console.log(JSON.stringify({ root: {path: process.cwd()}, schemaName:"spec-driven", changeName:control.runnerActions ? args[args.indexOf("--change") + 1] : "demo",
+    artifacts:[{id:"tasks",outputPath:"tasks.md"}], state:control.state || "ready", lifecycle:control.lifecycle[args[1]] }));
 } else console.log(JSON.stringify(args[0] === 'status' ? { artifacts: [] } :
   control.notReady ? { state: 'blocked', instruction: 'Prepare missing artifacts' } : { state: 'ready' }));
 `);
@@ -90,6 +97,7 @@ if (process.argv[2] === 'app-server') {
     report.commit = cp.execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   }
   f.report('demo', job.id, report);
+  if (control.editAfterReport) fs.writeFileSync("output.txt", "Late edit");
   if (job.agent === 'claude') {
     console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: session }));
     console.log(JSON.stringify({ type: 'result', subtype: 'success', session_id: session, is_error: false }));

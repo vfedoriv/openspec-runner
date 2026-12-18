@@ -111,3 +111,38 @@ require separate requests; feature completion never performs them.
 
 Summary/prose/provider failures do not roll back integration, completion or receipt
 export. Inspect warnings and retry only the failed summary/presentation work.
+
+## Inspect delivery evidence
+
+Use the completed subject's normal selectors. These read-only commands work
+without a saved narrative or a summary refresh.
+
+```sh
+openspec-runner summary demo --delivery-report --json
+openspec-runner summary demo --task 1.1 --delivery-report
+openspec-runner coordination summary FEATURE --store PATH --map FILE --delivery-report --json
+openspec-runner summary demo --delivery-report --export ./handoff
+```
+
+For a Store component, keep the same `--store`, `--feature`, `--component`
+and `--assignment` selectors as the task run. Omit `--json` for Markdown.
+A local fixture produced this row in `rows`.
+
+```json
+{"section":"checks","claim":"Task 1.1 reported check 1","authority":"worker-report","refs":["attempt:attempt-1"]}
+```
+
+Look up each ID in `references`. A worker report records a claim. A process
+exit describes the worker itself. Only a recorded check result establishes
+that check's exit status. Commands, prompts and free-form messages are omitted.
+Under a `### Requirement: …` heading in a committed spec, a line such as
+`Tasks: 1.1, 1.2` explicitly links integrated tasks within that plan. Names
+alone leave coverage unknown. Baselines appear separately.
+
+Export writes `delivery.md`, `delivery.json` and `provenance.json` in a new
+directory after checking the report digest again. If the destination exists
+or the source changed, inspect the latest report and retry export to a new
+path. The report's `summaryDigest` identifies the source used for narratives.
+Its own `digest` identifies the expanded evidence. Reopen after archive delivery
+to see the updated record. A prepared archive still awaits delivery. Report
+inspection never publishes a narrative or creates a presentation.

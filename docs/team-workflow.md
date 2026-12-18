@@ -15,6 +15,55 @@ You use your agent to operate the runner.
 This guide explains the decisions and results that you must understand.
 For direct CLI operation, use the [operator reference](team-workflow-reference.md).
 
+## Review overlapping changes
+
+Run one of these commands from the selected project, or choose **Scan planning conflicts** in Planning for a local change or mapped shared feature.
+
+```sh
+openspec-runner conflicts demo --json
+openspec-runner conflicts --feature checkout --store ./contracts --map ./machine.json --json
+```
+
+For example, two active deltas with the same API requirement produced this report.
+
+```json
+{
+  "scanned": [
+    "demo",
+    "peer"
+  ],
+  "gaps": [],
+  "matches": [
+    {
+      "signal": "capability",
+      "key": "specs/api/spec.md",
+      "other": "peer",
+      "strength": "possible",
+      "refs": [
+        "openspec/changes/demo/specs/api/spec.md:1",
+        "openspec/changes/peer/specs/api/spec.md:1"
+      ]
+    },
+    {
+      "signal": "requirement",
+      "key": "specs/api/spec.md: API access",
+      "other": "peer",
+      "strength": "direct",
+      "refs": [
+        "openspec/changes/demo/specs/api/spec.md:1",
+        "openspec/changes/peer/specs/api/spec.md:1"
+      ]
+    }
+  ]
+}
+```
+
+Review both references with the owners. Direct evidence includes the same requirement heading within one capability, an identical repository-relative path in backticks, or the same migration number in the same directory. A common capability, component or migration directory suggests a possible overlap. Paths and migration numbers preserve case and leading zeros. Fenced examples, canonical specs and archives are outside the scan.
+
+Local scans read active sibling proposals, designs, tasks and delta specs. Shared scans use committed feature records from the selected Store and the explicit machine map. They compare approved shared contracts separately from implementation repositories. The scanner bounds planning inputs to 200 changes, 1 MiB per text file and 32 MiB total. Check `gaps` for skipped inputs, including unavailable mappings and stale approvals. Rerun after changing plans or mappings.
+
+A clear scan cannot guarantee mergeability. Scanning does not add dependencies, change scheduling or alter approvals.
+
 ## Start here
 
 1. Read [Roles and ownership](#roles-and-ownership).

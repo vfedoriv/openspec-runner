@@ -16,7 +16,7 @@ export function assertOpenSpecResponse(raw: unknown): asserts raw is Record<stri
   if (diagnostics.length) {
     const problem = diagnostics[0];
     const error = new Error(`OpenSpec structured error: ${[problem.message, problem.fix].filter(Boolean).join("\n")}`);
-    Object.assign(error, { code: problem.code ?? "openspec_error" });
+    Object.assign(error, { code: problem.code ?? "openspec_error", fix: problem.fix, upstream: true });
     throw error;
   }
   for (const key of ["error", "lifecycleError"]) if (raw[key] !== undefined) {
@@ -25,7 +25,7 @@ export function assertOpenSpecResponse(raw: unknown): asserts raw is Record<stri
         (problem.issues !== undefined && (!Array.isArray(problem.issues) || problem.issues.some((issue: unknown) => typeof issue !== "string"))) ||
         (problem.fix !== undefined && typeof problem.fix !== "string")) invalid(key);
     const error = new Error([problem.message, ...(problem.issues ?? []), problem.fix].filter(Boolean).join("\n"));
-    Object.assign(error, { code: typeof problem.code === "string" ? problem.code : "openspec_error" });
+    Object.assign(error, { code: typeof problem.code === "string" ? problem.code : "openspec_error", fix: problem.fix, upstream: true });
     throw error;
   }
 }
@@ -88,11 +88,25 @@ export function readInstructionResponse(cwd: string, kind: "apply" | "archive" |
   if (raw.changeName !== undefined && change !== undefined && raw.changeName !== change) throw new Error("OpenSpec instruction change does not match selected change");
   if (raw.preset !== undefined && raw.preset !== approved?.preset?.name) throw new Error("Configured presets are unsupported for new runner operations; renew approval after removing the preset");
   if (approved && (raw.preset !== approved.preset?.name || raw.schemaName !== undefined && raw.schemaName !== approved.schema || instructionDigest(decoded) !== instructionDigest(approved[kind === "create" ? "apply" : kind]))) throw new Error("OpenSpec instructions changed since approval; renew approval");
-  if (decoded.before.length || decoded.completed.length) throw new Error("Lifecycle actions are unsupported for new runner operations; resolve through upstream OpenSpec and renew approval");
+  if (!approved && (decoded.before.length || decoded.completed.length)) throw new Error("Lifecycle actions are unsupported for new runner operations; resolve through upstream OpenSpec and renew approval");
   if (kind === "apply" && raw.taskTrackingConfigured === false) throw Object.assign(new Error("Unsupported task source; use a schema with apply.tracks: tasks.md and numbered checkboxes"), { code: "unsupported-task-source" });
   if (kind === "apply" && !["ready", "all_done"].includes(raw.state)) throw new Error(`OpenSpec is not ready: ${raw.instruction ?? raw.state}`);
   return raw;
 }
 export function readOperation(cwd: string, kind: "apply" | "archive" | "create", change?: string, execute?: OpenSpecExecutor, approved?: InstructionSnapshot): OperationInstructions {
   return decodeInstructions(readInstructionResponse(cwd, kind, change, execute, approved));
+}
+
+/** 2.1.1 treats "create" as an artifact name and demands an existing change. */
+export function creationInstructions(cwd: string, preset?: string, schema?: string) {
+  const args = ["instructions", "create", ...(preset ? ["--preset", preset] : schema ? ["--schema", schema] : []), "--json"];
+  try {
+    return readOpenSpecJson(cwd, args);
+  } catch (error) {
+    if (preset || (error as { code?: string }).code !== "change_error" ||
+        !/Missing required option --change|No changes found/.test(String(error)) ||
+        run("openspec", ["--version"], cwd) !== "2.1.1") throw error;
+    assertSupportedOpenSpecDeclarations(cwd);
+    return {};
+  }
 }

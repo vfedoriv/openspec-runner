@@ -58,7 +58,7 @@ export function collectSharedSummary(request: { cwd: string; featureId: string; 
   return summaryBundle(evidence);
 }
 
-export function collectComponentSummary(options: { cwd: string; change: string; submissionId?: string; execution?: ExecutionContext }): SummaryBundle {
+export function collectComponentSummary(options: { cwd: string; change: string; submissionId?: string; execution?: ExecutionContext }, selected?: (record: SubmissionRecord) => void): SummaryBundle {
   const runner = new Runner(options.cwd, undefined, options.execution), repo = runner.repo, binding = readComponentBinding({ stateDir: repo.stateDir, change: options.change });
   if (!binding) throw new Error("Delegated component binding unavailable");
   const directory = resolve(repo.stateDir, "submissions");
@@ -75,6 +75,7 @@ export function collectComponentSummary(options: { cwd: string; change: string; 
   candidates.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
   if (!candidates.length) throw new Error("No completed submission matches current component result");
   const record = candidates[0];
+  selected?.(record);
   let local: SummaryEvidence | undefined;
   try { const candidate = collectLocalSummary({ cwd: options.cwd, change: options.change, execution: options.execution }, true).evidence; if (candidate.source.result === record.result!.commit) local = candidate; } catch { /* Portable receipt evidence remains usable without local history. */ }
   const ref = { id: `receipt:${record.id}`, repository: record.repository, commit: record.result!.commit, recordId: record.id };

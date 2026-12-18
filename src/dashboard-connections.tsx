@@ -9,6 +9,8 @@ import { dashboardFrame, dashboardLayout, wrapDashboardText } from "./dashboard-
 type Kind = StoreConnectionOperation["kind"];
 type Draft = { id: string; path: string; remote: string; consent: boolean };
 export function connectionFormOperation(kind: Kind, draft: Draft): StoreConnectionOperation {
+  if (kind === "bind") return { kind, project: draft.id, path: draft.path };
+  if (kind === "unbind") return { kind, project: draft.id };
   if (kind === "register") return { kind, path: draft.path, ...(draft.id ? { id: draft.id } : {}), createMetadata: draft.consent };
   if (kind === "setup") return { kind, id: draft.id, path: draft.path, ...(draft.remote ? { remote: draft.remote } : {}), initGit: draft.consent };
   return { kind, id: kind === "default-store" && !draft.id ? null : draft.id } as StoreConnectionOperation;
@@ -38,7 +40,7 @@ export function DashboardConnectionsPanel({ root, signal, onClose, onSaved, runC
     finally { if (mounted.current && current === generation.current) setBusy(false); }
   };
   useEffect(() => { setPreview(undefined); setResult(undefined); setState(undefined); setEditing(false); void request(); }, [root]);
-  const fields: Array<keyof Draft | "kind"> = ["kind", "id", ...(["register", "setup"].includes(kind) ? ["path" as const] : []), ...(kind === "setup" ? ["remote" as const] : []), ...(["register", "setup"].includes(kind) ? ["consent" as const] : [])];
+  const fields: Array<keyof Draft | "kind"> = ["kind", "id", ...(["register", "setup", "bind"].includes(kind) ? ["path" as const] : []), ...(kind === "setup" ? ["remote" as const] : []), ...(["register", "setup"].includes(kind) ? ["consent" as const] : [])];
   const change = () => { setPreview(undefined); setResult(undefined); setOffset(0); };
   useInput((input, key) => {
     if (busy) return;
@@ -61,7 +63,7 @@ export function DashboardConnectionsPanel({ root, signal, onClose, onSaved, runC
     if (key.upArrow || key.downArrow) setField(value => Math.max(0, Math.min(fields.length - 1, value + (key.upArrow ? -1 : 1))));
     if (key.return) {
       const name = fields[field]; change();
-      if (name === "kind") { const kinds: Kind[] = ["register", "setup", "unregister", "default-store"]; setKind(kinds[(kinds.indexOf(kind) + 1) % kinds.length]); setDraft(value => ({ ...value, consent: false })); setField(0); }
+      if (name === "kind") { const kinds: Kind[] = ["register", "setup", "unregister", "default-store", "bind", "unbind"]; setKind(kinds[(kinds.indexOf(kind) + 1) % kinds.length]); setDraft({ id: "", path: "", remote: "", consent: false }); setField(0); }
       else if (name === "consent") setDraft(value => ({ ...value, consent: !value.consent }));
       else setEditing(true);
     }
@@ -71,7 +73,7 @@ export function DashboardConnectionsPanel({ root, signal, onClose, onSaved, runC
     `Default Store: ${String(state?.config.defaultStore ?? "unset")}`,
     `Doctor: ${JSON.stringify(state?.doctor ?? {})}`,
     "Other global preferences: inspect only via openspec config list --json",
-    ...fields.map((name, index) => `${index === field ? ">" : " "} ${name === "consent" ? kind === "register" ? "Create identity metadata if missing" : "Initialize Git + initial commit" : name === "id" && kind === "default-store" ? "Store ID (blank clears default)" : name}: ${name === "kind" ? kind : String(draft[name])}${editing && index === field ? " ▏" : ""}`),
+    ...fields.map((name, index) => `${index === field ? ">" : " "} ${name === "consent" ? kind === "register" ? "Create identity metadata if missing" : "Initialize Git + initial commit" : name === "id" && ["bind", "unbind"].includes(kind) ? "Project absolute path" : name === "id" && kind === "default-store" ? "Store ID (blank clears default)" : name}: ${name === "kind" ? kind : String(draft[name])}${editing && index === field ? " ▏" : ""}`),
     ...(kind === "unregister" ? ["Files remain on disk; default/references will not be repaired"] : []),
   ];
   const wrapped = lines.flatMap(line => wrapDashboardText(safeText(line), Math.max(1, columns - (framed ? 6 : 1))));

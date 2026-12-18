@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 
 /** Independent of Git status and OpenSpec bindings: ignored and unbound checkouts still own data. */
@@ -13,7 +13,13 @@ export function assertRemovablePlanningTree(worktree: string): void {
       if (stat.isSymbolicLink()) blocked(path, "redirected entry");
       if (stat.isDirectory()) {
         const names = readdirSync(path);
-        if (local && names.length) blocked(path, "local planning or binding evidence");
+        if (local && names.length) {
+          // OpenSpec 2.4 leaves this exact generated stub after an external unbind.
+          const stub = join(path, ".gitignore");
+          if (names.length !== 1 || names[0] !== ".gitignore" || !lstatSync(stub).isFile() ||
+              lstatSync(stub).size > 3 || !/^\*\r?\n$/.test(readFileSync(stub, "utf8")))
+            blocked(path, "local planning or binding evidence");
+        }
         for (const name of names) {
           // The registered worktree's own Git file is expected; never traverse its metadata.
           if (path === root && name === ".git") {

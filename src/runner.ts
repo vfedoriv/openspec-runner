@@ -1,3 +1,7 @@
+import { localRunnerReferences, localRunnerGate, localRunnerFollowup } from "./runner-hooks.js";
+import { applyGate, hasActions, requireClear, workflowStatus } from "./lifecycle-workflow.js";
+import { localOwner } from "./lifecycle-journal.js";
+import { hashParts } from "./lifecycle-actions.js";
 import { readPlanDiff } from "./plan-diff-cli.js";
 import { readInventory, saveInventory } from "./plan-diff.js";
 import { decodeInstructionSnapshot, scopedInstructionPrompt, assertExecutableInstructions, type InstructionSnapshot } from "./openspec-snapshot.js";
@@ -109,6 +113,8 @@ export interface TaskAttempt extends Workspace {
   cleaned?: boolean;
   setupDone?: boolean;
   integrationCommit?: string;
+  runnerSequence?: number;
+  runnerApproval?: string;
   gitDir?: string;
   worker?: WorkerReceipt;
 }
@@ -328,6 +334,12 @@ export class Runner {
     if (state.instructions?.digest !== attempt.instructionDigest) throw new Error("Attempt instruction digest differs from current approval");
     if (attempt.instructionObservation && this.instructionObservation(change, attempt.path) !== attempt.instructionObservation) throw new Error("Local instruction sources changed; renew approval before resuming");
   }
+  private verifyTaskInstructions(change: string, attempt: TaskAttempt) {
+    this.verifyCapturedInstructions(change, attempt);
+    const state = this.requireState(change);
+    if (state.instructions && hasActions(state.instructions.apply) && !readFeature(this.repo.stateDir, change)?.delegated)
+      requireClear(applyGate(localOwner(this.repo.root, change), change, hashParts(state.fingerprint, state.instructions.digest), "ready"));
+  }
   private assertPlanCommitted(plan: Plan, ref = "HEAD") {
     if (!this.execution) assertCommitted(this.repo.root, plan, ref);
   }
@@ -408,6 +420,11 @@ export class Runner {
       } catch {
         // The decoder remains the authority for reporting malformed state.
       }
+    }
+    if (s.instructions?.runnerHooks) {
+      let sequence = Math.max(0, ...s.attempts.map(a => a.runnerSequence ?? 0));
+      for (const a of s.attempts) if (a.instructionDigest === s.instructions.digest && a.runnerSequence === undefined &&
+          (a.integrationCommit || a.worker?.exitedAt && (a.phase === "failed" || a.worker.exitCode !== 0))) a.runnerSequence = ++sequence;
     }
     const normalized = decodeState({ ...s, version: s.version });
     atomic(path, { ...normalized, version: 2 });
@@ -510,6 +527,8 @@ export class Runner {
     return {
       change,
       feature,
+      runnerEvents: localRunnerReferences(this.repo.root, change, s, feature).runnerEvents,
+      lifecycle: feature?.delegated ? undefined : workflowStatus(this.repo.root, change, record?.instructions, !!s && p.tasks.every(t => this.satisfied(s, t.id))).lifecycle,
       agent: p.agent,
       harness: p.agent,
       batches: s?.batches,
@@ -526,7 +545,7 @@ export class Runner {
         : undefined,
     };
   }
-  private runningAttempts() {
+  runningAttempts() {
     return this.storedAttempts().filter(active);
   }
   private storedAttempts() {
@@ -710,6 +729,7 @@ export class Runner {
     agent?: string,
     expectedLaunch?: string,
   ) {
+    requireClear(localRunnerGate(this, change));
     defaults = new Map(defaults);
     const checked = this.preview(change, ids, settings, base, retry, agent);
     const checkedPlan = this.plan(change), checkedFeature = readFeature(this.repo.stateDir, change);
@@ -732,6 +752,9 @@ export class Runner {
         throw new Error("Launch policy changed during provider preflight; preview again");
       if (expectedLaunch && launchIdentity(preview, defaults) !== expectedLaunch)
         throw new Error("Launch settings changed; preview and review again");
+      const pinned = this.resolveInstructions(change);
+      if (!checkedFeature?.delegated && pinned && hasActions(pinned.apply))
+        requireClear(applyGate(localOwner(this.repo.root, change), change, hashParts(p.fingerprint, pinned.digest), "ready"));
       this.ensureRuntimeExcluded();
       let s = this.read(change);
       if (!s) {
@@ -768,6 +791,7 @@ export class Runner {
           branch = `openspec-runner/${change}/${item.task}/${id}`;
         return {
           id,
+          ...(state.instructions?.runnerHooks && approval ? { runnerApproval: approval.token } : {}),
           ...(state.instructions ? { instructionDigest: state.instructions.digest } : {}),
           modelPolicy: structuredClone(approval ? approval.modelPolicy : p.modelPolicy),
           ...(p.assignments[item.task].taskType !== undefined ? { taskType: p.assignments[item.task].taskType } : {}),
@@ -995,7 +1019,7 @@ export class Runner {
     assertObservedModelPolicy(a);
     if (a.agent === "copilot-vscode" && (a.worker || a.session)) return undefined;
     if (!a.session) return this.workerCommand(change, a);
-    this.verifyCapturedInstructions(change, a);
+    this.verifyTaskInstructions(change, a);
     if (a.agent === "claude" && !a.identityConfirmed) return undefined;
     const harness = getHarness(a.agent ?? "codex");
     if (harness.id === "copilot") {
@@ -1025,7 +1049,7 @@ export class Runner {
   }
   async worker(change: string, task: string, id: string) {
     const captured = this.requireState(change).attempts.find(attempt => attempt.id === id);
-    if (captured) this.verifyCapturedInstructions(change, captured);
+    if (captured) this.verifyTaskInstructions(change, captured);
     this.assertExecutionAuthority(change);
     const prepared = this.lock(() => {
       if (readFeature(this.repo.stateDir, change))
@@ -1109,7 +1133,7 @@ export class Runner {
               (current.fingerprint !== feature.approval!.fingerprint || !feature.approval!.tasks[task] ||
                 settingsIdentity(current.settings, current.modelPolicy) !== settingsIdentity(feature.approval!.tasks[task], feature.approval!.modelPolicy)))
             throw new Error("Worker snapshot changed during provider discovery; inspect the saved reservation");
-          this.verifyCapturedInstructions(change, current);
+          this.verifyTaskInstructions(change, current);
           assertObservedModelPolicy(current);
         }),
       );
@@ -1295,7 +1319,8 @@ export class Runner {
       complete = !!(!feature && state && this.plan(change, undefined, state.integration.path).tasks.every(t => this.satisfied(state, t.id)));
     } catch { /* Post-transition summary assessment is observational and best-effort. */ }
     const summary = complete ? safeSummary({ cwd: this.repo.root, change, execution: this.execution }) : undefined;
-    return { ...result, summaries, ...(summary ? { summary } : {}) };
+    const followup = "lifecycle" in result ? {} : localRunnerFollowup(this, change);
+    return { ...result, ...followup, summaries, ...(summary ? { summary } : {}) };
   }
   private integrationReport(s: State, task: string, managed: boolean) {
     for (const attempt of s.attempts) assertObservedModelPolicy(attempt);
@@ -1447,11 +1472,23 @@ export class Runner {
         if (this.plan(change, undefined, path).fingerprint !== s.fingerprint) throw new Error("Recovered merge changed planning or preset sources");
         s.head = git(path, "rev-parse", "HEAD");
         a.phase = "integrated";
-        if (this.execution) a.integrationCommit = s.head;
+        if (this.execution || s.instructions?.runnerHooks) a.integrationCommit = s.head;
         delete s.transaction;
         this.save(s);
       }
-      return { branch: s.integration.branch, path, head: s.head };
+      const integrated = { branch: s.integration.branch, path, head: s.head };
+      if (s.instructions && hasActions(s.instructions.apply) && !readFeature(this.repo.stateDir, change)?.delegated &&
+          p.tasks.every(t => this.satisfied(s, t.id))) {
+        try {
+          const owner = { ...localOwner(this.repo.root, change), underRunnerLock: true };
+          const lifecycle = applyGate(owner, change, hashParts(s.fingerprint, s.instructions.digest), "all_done");
+          if (lifecycle.status === "pending") return { ...integrated, lifecycle };
+        } catch (error) {
+          return { ...integrated, lifecycle: { status: "inspect", reason: String(error),
+            next: `openspec-runner lifecycle history ${change} --json` } };
+        }
+      }
+      return integrated;
     });
     if (mode === "abort") return result;
     try {
@@ -1536,6 +1573,7 @@ export class Runner {
     });
   }
   reconcile(change: string) {
+    requireClear(localRunnerGate(this, change));
     const instructions = this.resolveInstructions(change);
     if (this.execution) throw new Error("Store plan changes require renewed approval and a replacement assignment");
     return this.lock(() => {

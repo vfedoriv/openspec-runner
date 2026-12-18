@@ -1,3 +1,4 @@
+import { replayFacts, validateFact, type Fact } from "./lifecycle-actions.js";
 import { assertPinnedInstructionDeclarations } from "./openspec-presets.js";
 import { decodeInstructionSnapshot, type InstructionSnapshot } from "./openspec-snapshot.js";
 import { commitMetadata } from "./system.js";
@@ -15,7 +16,7 @@ import { parse, stringify } from "yaml";
 import type { HarnessSettings } from "./harnesses/types.js";
 import { committedBlob, committedBlobs, contextFingerprint, safeContextPath, type PinnedContext, type ContextFile } from "./openspec-context.js";
 import { tasksFrom } from "./plan.js";
-import { attempt, git, gitRaw, repository } from "./system.js";
+import { atomic, attempt, git, gitRaw, repository } from "./system.js";
 import { affectedDependents, dependencyBlockers } from "./coordination-dependencies.js";
 import { publishExclusive } from "./platform-files.js";
 import { resolveCommand } from "./platform-command.js";
@@ -137,6 +138,7 @@ export interface ArchiveScope { componentIds: string[]; includeStore: boolean; s
 export type CommitTuple = Record<string, string>;
 interface EventIdentity extends RecordIdentity { kind: "event"; sequence: number }
 export type CoordinationEvent = EventIdentity & (
+  Fact |
   { type: "revoked"; componentId: string; assignmentId: string; reason: string } |
   { type: "accepted"; componentId: string; assignmentId: string; submissionId: string; commit: string; verification?: VerificationEvidence[] } |
   { type: "rejected"; componentId: string; assignmentId: string; submissionId: string; reason: string } |
@@ -468,7 +470,10 @@ export function decodeRecord(options: { value: unknown }): CoordinationRecord {
     integer(r.sequence, "event sequence", 1);
     const common = [...identityKeys, "type", "sequence"];
     const component = () => id(r.componentId, "event component");
-    if (["revoked", "rejected", "accepted"].includes(r.type)) {
+    if (r.type === "lifecycle-started" || r.type === "lifecycle-transition") {
+      keys(r, [...common, r.type === "lifecycle-started" ? "start" : "event"], "lifecycle event");
+      validateFact(r as EventIdentity & Fact);
+    } else if (["revoked", "rejected", "accepted"].includes(r.type)) {
       keys(r, [...common, "componentId", "assignmentId", ...(r.type === "revoked" ? [] : ["submissionId"]), ...(r.type === "accepted" ? ["commit", "verification"] : ["reason"])], "event");
       component(); id(r.assignmentId, "event assignment");
       if (r.type !== "revoked") id(r.submissionId, "event submission");
@@ -542,7 +547,7 @@ export interface CoordinationStatus {
   pendingOperations: string[];
 }
 const blocking = (value: ReviewFinding) => ["correctness", "security", "spec", "verification"].includes(value.category);
-export function replayStatus(options: { snapshot: CoordinationSnapshot; approvalId?: string }): CoordinationStatus {
+export function replayStatus(options: { snapshot: CoordinationSnapshot; approvalId?: string; deliveries?: Map<number, CommitTuple> }): CoordinationStatus {
   const { manifest: rawManifest, records: rawRecords, head } = options.snapshot;
   const manifest = decodeManifest({ value: rawManifest }), records = rawRecords.map(record => decodeRecord({ value: record }));
   const byKind = <K extends RecordKind>(kind: K) => records.filter(record => record.kind === kind) as Extract<CoordinationRecord, { kind: K }>[];
@@ -560,6 +565,7 @@ export function replayStatus(options: { snapshot: CoordinationSnapshot; approval
     if (identities.has(key)) fail("duplicate record identity"); identities.add(key);
     if (operations.has(record.operationId)) fail("duplicate operation identity"); operations.add(record.operationId);
   }
+  replayFacts(events.filter(event => event.type === "lifecycle-started" || event.type === "lifecycle-transition"));
   const sequences = new Set<number>(), revoked = new Set<string>();
   for (const event of events) {
     if (sequences.has(event.sequence)) fail("duplicate event sequence"); sequences.add(event.sequence);
@@ -742,6 +748,11 @@ export function replayStatus(options: { snapshot: CoordinationSnapshot; approval
         component.phase = "merged"; component.deliveryCommit = event.deliveryCommit; component.nextAction = "Verify merged feature";
         mergedMilestones.set(event.componentId, event);
         const assignment = acceptedAssignments.get(event.componentId)!;
+        if (options.deliveries && assignment.approvalId === status.approvalId && Object.entries(status.components).every(([componentId, item]) =>
+          item.deliveryCommit && !item.requiresReapproval && !item.dependencyStale && acceptedAssignments.get(componentId)?.approvalId === assignment.approvalId &&
+          !dependencyBlockers({ manifest, componentId, components: status.components, assignment: acceptedAssignments.get(componentId) }).length)) {
+          options.deliveries.set(event.sequence, Object.fromEntries(Object.entries(status.components).map(([id, item]) => [id, item.deliveryCommit!])));
+        }
         (component.mergedHistory ??= []).push({ assignmentId: assignment.id, submissionId: event.submissionId, commit: event.commit, deliveryCommit: event.deliveryCommit, approvalId: assignment.approvalId, planFingerprint: assignment.planFingerprint });
       } else if (event.type === "invalidated") {
         invalidate(event.componentId, event.reason); invalidateDependents(event.componentId);
@@ -944,11 +955,25 @@ export class CoordinationStore {
     id(recordId, "record"); if (!Object.hasOwn(directories, kind)) throw new Error("Invalid record kind");
     return `${this.directory}/${directories[kind]}/${recordId}.json`;
   }
+  private coordinatorMarker() {
+    const root = repository(this.root).stateDir;
+    const path = resolve(root, "lifecycle-owner-" + stableDigest({ value: [this.featureId] }));
+    if ([root, path].some(p => lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink())) throw new Error("Redirected coordinator marker");
+    return path;
+  }
+  isLifecycleCoordinator(): boolean {
+    const marker = this.coordinatorMarker();
+    return existsSync(marker) && JSON.parse(readFileSync(marker, "utf8")) === stableDigest({ value: [this.root, this.featureId] });
+  }
   writeManifest(options: { manifest: FeatureManifest; sharedTasks: { id: string; completed: boolean }[]; expectedHead: string; operationId: string }): RecordWriteResult {
     const manifest = decodeManifest({ value: options.manifest, sharedTasks: options.sharedTasks });
     validateId({ value: options.operationId, label: "operation", version: manifest.version });
     if (manifest.featureId !== this.featureId) throw new Error("Manifest feature identity mismatch");
-    return this.persist({ path: `${this.directory}/manifest.yaml`, bytes: Buffer.from(stringify(manifest)), branch: manifest.coordinationBranch, expectedHead: options.expectedHead, operationId: options.operationId });
+    const result = this.persist({ path: `${this.directory}/manifest.yaml`, bytes: Buffer.from(stringify(manifest)), branch: manifest.coordinationBranch, expectedHead: options.expectedHead, operationId: options.operationId });
+    // A clone can read the manifest, but only its original creator can
+    // bootstrap a workflow. Idempotent manifest writes never elect a clone.
+    if (result.created) atomic(this.coordinatorMarker(), stableDigest({ value: [this.root, this.featureId] }));
+    return result;
   }
   writeRecord(options: { record: CoordinationRecord; expectedHead: string; bytes?: Buffer | string }): RecordWriteResult {
     const record = decodeRecord({ value: options.record });

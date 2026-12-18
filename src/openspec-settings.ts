@@ -1,6 +1,8 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { presetLinks, presetProject, readPresetYaml } from "./openspec-presets.js";
 import { resolve, dirname, join } from "node:path";
-import { assertSupportedOpenSpecConfiguration, assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
+import { assertSupportedOpenSpecConfiguration } from "./openspec-capabilities.js";
 import { isMap, parseDocument, visit } from "yaml";
 export { readStoreConnections, editStoreConnections, storeConnectionArguments } from "./store-connections.js";
 import { isAbsolute } from "node:path";
@@ -15,7 +17,7 @@ export async function readOpenSpecSettingsCapabilities(cwd: string): Promise<Ope
   const result: OpenSpecSettingsCapabilities = { schemas: [], reasons: [] };
   try {
     const project = presetProject(cwd);
-    assertSupportedOpenSpecConfiguration({ ...project.config, presets: undefined });
+    assertSupportedOpenSpecConfiguration({ ...project.config, presets: undefined, lifecycle: undefined });
     const links = presetLinks(project.config.presets);
     if (links.length && !project.config.schema) {
       const link = links[0];
@@ -25,6 +27,7 @@ export async function readOpenSpecSettingsCapabilities(cwd: string): Promise<Ope
       result.verifiedPresetSchema = selected.schema;
     }
     result.version = run("openspec", ["--version"], cwd, 10000);
+    validateLifecycle(project.config.lifecycle, result.version);
     if (links.length && result.version.trim() !== "2.4.0") throw new Error("Preset settings require verified OpenSpec 2.4.0; upgrade before editing");
     const help = run("openspec", ["schemas", "--help"], cwd, 10000);
     if (!help.includes("--json")) throw new Error("OpenSpec schemas --json is unavailable; upgrade OpenSpec");
@@ -56,7 +59,8 @@ const list = (v: unknown) => Array.isArray(v) && v.every(item => typeof item ===
 export function validateOpenSpecSettings(value: unknown, capabilities?: OpenSpecSettingsCapabilities, ownerId?: string) {
   if (!object(value)) throw new Error("OpenSpec settings require a mapping");
   presetLinks(value.presets);
-  assertSupportedOpenSpecConfiguration({ ...value, presets: undefined });
+  validateLifecycle(value.lifecycle, capabilities?.version);
+  assertSupportedOpenSpecConfiguration({ ...value, presets: undefined, lifecycle: undefined });
   if (value.schema === undefined) {
     if (!capabilities?.verifiedPresetSchema) throw new Error("An explicit nonempty schema or a verified inherited preset schema is required");
   } else if (typeof value.schema !== "string" || !value.schema.trim()) throw new Error("An explicit nonempty schema is required");
@@ -97,7 +101,10 @@ export function openSpecSettingsPatch(bytes: Buffer, input: SettingsPatch, capab
   for (const edit of input.changes) {
     if (!object(edit) || Object.keys(edit).some(key => !["path", "value", "remove"].includes(key)) || !Array.isArray(edit.path) || !edit.path.length || edit.path.some(key => typeof key !== "string" || !key || ["__proto__", "prototype", "constructor"].includes(key)) || own(edit, "value") === own(edit, "remove") || own(edit, "remove") && edit.remove !== true || own(edit, "value") && edit.value === undefined) throw new Error("Invalid settings edit");
     const path: string[] = edit.path;
-    const allowed = path.length === 1 && ["schema", "context", "references", "skillsScope"].includes(path[0]) || path.length === 2 && path[0] === "rules" || path.length === 2 && path[0] === "githubCopilot" && path[1] === "cloudAgent" || path.length === 3 && path[0] === "operations" && ["apply", "archive"].includes(path[1]) && path[2] === "guidance";
+    const lifecycle = path[0] === "lifecycle" && (path.length === 2 && path[1] === "triggers" ||
+      path.length === 3 && path[1] === "actions" && kebab.test(path[2]));
+    if (lifecycle && !["2.3.0", "2.4.0"].includes(capabilities.version ?? "")) throw Error("Lifecycle unsupported by installed OpenSpec");
+    const allowed = lifecycle || path.length === 1 && ["schema", "context", "references", "skillsScope"].includes(path[0]) || path.length === 2 && path[0] === "rules" || path.length === 2 && path[0] === "githubCopilot" && path[1] === "cloudAgent" || path.length === 3 && path[0] === "operations" && ["apply", "archive"].includes(path[1]) && path[2] === "guidance";
     if (!allowed) throw new Error(`Unsupported OpenSpec settings field: ${path.join(".")}`);
     if (seen.some(other => other.every((part, i) => path[i] === part) || path.every((part, i) => other[i] === part))) throw new Error("Duplicate or overlapping edits");
     seen.push(path);
@@ -115,3 +122,62 @@ export function openSpecSettingsPatch(bytes: Buffer, input: SettingsPatch, capab
   return { next, nextBytes, effective, changes, diff: changes.flatMap(edit => [`- ${edit.path.join(".")}: ${show(at(before, edit.path))}`, `+ ${edit.path.join(".")}: ${show(at(effective, edit.path))}`]).join("\n") };
 }
 
+
+const kebab = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+function validateLifecycle(value: unknown, version?: string) {
+  if (value === undefined) return;
+  if (version !== undefined && !["2.3.0", "2.4.0"].includes(version)) throw Error("Lifecycle unsupported: use OpenSpec 2.3.0 or 2.4.0");
+  if (!object(value) || Object.keys(value).some(k => !["actions", "triggers"].includes(k))) throw Error("Invalid lifecycle mapping");
+  const { actions = {}, triggers = [] } = value;
+  if (!object(actions) || !Array.isArray(triggers)) throw Error("Expected lifecycle actions mapping and ordered triggers list");
+  for (const [id, action] of Object.entries(actions)) {
+    if (!kebab.test(id) || !object(action) || !own(action, "instructions") ||
+        Object.entries(action).some(([key, field]) => !["instructions", "title", "description"].includes(key) || typeof field !== "string" || !field.trim()))
+      throw Error("Expected a kebab-case action ID, nonempty instructions and optional title and description");
+  }
+  const seen = new Set<string>();
+  for (const trigger of triggers) {
+    if (!object(trigger) || Object.keys(trigger).some(k => !["action", "on", "mode"].includes(k)) ||
+        typeof trigger.action !== "string" || !own(actions, trigger.action) || !["suggest", "auto"].includes(trigger.mode)) throw Error("Invalid trigger mode or unknown local action");
+    const hook = trigger.on;
+    if (typeof hook !== "string" || !/^change\.(create|apply|archive)\.(before|completed)$/.test(hook) &&
+        !(hook.startsWith("custom.") && hook.slice(7).split(".").every((part: string) => kebab.test(part)))) throw Error("Invalid lifecycle hook");
+    const key = hook + ":" + trigger.action;
+    if (seen.has(key)) throw Error("Duplicate action trigger");
+    seen.add(key);
+  }
+}
+
+export function presetHandoff(kind: "add" | "update" | "extract", args: string[]): string[] {
+  if (!["add", "update", "extract"].includes(kind) || !Array.isArray(args) ||
+      (kind === "extract" ? args.length !== 2 : kind === "add" ? args.length < 2 : args.length > 1) ||
+      args.some(arg => typeof arg !== "string" || !arg.trim() || /^-|[\p{Cc}\p{Cf}]/u.test(arg)) ||
+      kind !== "update" && args.slice(0, -1).some(name => !kebab.test(name)))
+    throw Error("Expected add NAME... SOURCE, update [REPO] or extract NAME PATH");
+  return ["openspec", "preset", kind, ...args];
+}
+
+/** Check the local declaration separately from every linked source. No live Store
+ * pointer, hook execution, remote lookup or existing change enters the candidate. */
+export function validateLifecycleCandidate(config: Record<string, any>, presets: Record<string, any>[]) {
+  const local = config.lifecycle;
+  const inherited = presets.filter(p => p.lifecycle !== undefined);
+  if (local === undefined && !inherited.length) return;
+  for (const preset of inherited) {
+    validateLifecycle(preset.lifecycle);
+    for (const id of Object.keys(preset.lifecycle.actions ?? {}))
+      if (own(local?.actions ?? {}, id)) throw Error(`Inherited lifecycle action collision: ${id}`);
+  }
+  const root = mkdtempSync(join(tmpdir(), "openspec-candidate-"));
+  try {
+    mkdirSync(join(root, "openspec"));
+    for (const lifecycle of [local, ...inherited.map(p => p.lifecycle)]) {
+      if (lifecycle === undefined) continue;
+      writeFileSync(join(root, "openspec/config.yaml"), JSON.stringify({ schema: "spec-driven", lifecycle }));
+      const report = JSON.parse(run("openspec", ["validate", "--all", "--json"], root, 10000));
+      if (!Array.isArray(report?.items) || report.items.length !== 1 || report.items[0]?.type !== "config" ||
+          report.items[0].id !== "lifecycle" || report.items[0].valid !== true || !Array.isArray(report.items[0].issues) || report.items[0].issues.length)
+        throw Error("OpenSpec could not verify candidate lifecycle configuration");
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}

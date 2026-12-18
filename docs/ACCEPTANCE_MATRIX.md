@@ -9,6 +9,45 @@ unknown or incomplete observation is BLOCKED and cannot satisfy acceptance.
 Reviewed deterministic driver focus passes28/28, including exact-identity cleanup,
 late-fork forced-deadline regression and unrelated sentinel survival.
 
+## Delivery reports — 2026-12-18
+
+Linux x86_64, disposable Git repositories and fake providers. PASS for local
+and shared JSON and Markdown, guarded export, reference integrity, separate
+worker and process evidence, archive delivery changes and scoped dashboard
+inspection. See [verification and exclusions](verification/2026-12-18-delivery-evidence.md).
+
+## Advisory conflict scans — 2026-12-17
+
+Linux x86_64, disposable Git repositories, no terminal or worker required. PASS for local and mapped JSON scans, repository isolation, missing mappings, stale Store v2 deltas and dashboard evidence invalidation. See [verification and exclusions](verification/2026-12-17-change-conflicts.md).
+
+## Runner hooks — 2026-12-17
+
+Linux x86_64, Git/manual, fake review provider. PASS for ordered suggestions,
+inert list and status, recovery and one evidence chain on OpenSpec 2.3.0 and
+2.4.0. See [runner hook verification](verification/2026-12-17-runner-hooks.md)
+for the commands, shared delivery checks and platform limits.
+
+## Dedicated Store checkouts — 2026-12-16
+
+Linux x86_64, Git/manual, disposable repositories. OpenSpec 2.4.0 passed the
+two-project bind and unbind scenario, including an unpushed commit, a linked
+worktree and a reference to the registered checkout. The same scenario is
+unsupported on 2.1.1 and 2.3.0. All three passed the eight common Store checks.
+Native Windows verification remains open. See the [verification record](verification/2026-12-16-dedicated-store-checkouts.md).
+
+## Lifecycle workflows — 2026-12-16
+
+Linux x86_64, Git/manual, fake providers. PASS for creation handoff, two local
+workers, canonical Store acceptance and journaled archive pauses. See the
+[workflow verification](verification/2026-12-16-lifecycle-workflows.md) for
+native OpenSpec versions, scope and the 2.3.0 schema limitation.
+
+## Lifecycle receipts — 2026-12-16
+
+Linux x86_64, Git/manual, injected actions. PASS for ordered consent,
+concurrent local claims, interrupted publication, offline Store inspection
+and synchronized handoff. See [verification](verification/2026-12-16-lifecycle-receipts.md).
+
 ## Planning drift — 2026-12-13
 
 Linux, OpenSpec 2.4.0, Git/manual, fake provider discovery. PASS for passive
@@ -203,3 +242,11 @@ explicit-schema and absent-preset fixtures; pinned Git passed with an explicit
 preset map and a temporary local SSH source. See
 [scope and evidence](verification/2026-12-13-openspec-presets.md). Windows/macOS and
 native 2.1.1/2.3.0 preset scenarios were not verified in this run.
+
+## OpenSpec health and settings (2026-12-16)
+
+Linux diagnostic and update preview passed on OpenSpec 2.1.1, 2.3.0 and 2.4.0. Dedicated checkout parity and a local lifecycle save passed on 2.4.0. See the [verification scope](verification/2026-12-16-openspec-dashboard.md).
+
+## Execution profiles — 2026-12-17
+
+Linux x86_64, Git and manual terminal, fake discovery. Local and Store preview, approval, linked check conflicts and pinned resume command generation passed. See [scope and exclusions](verification/2026-12-17-execution-profiles.md).

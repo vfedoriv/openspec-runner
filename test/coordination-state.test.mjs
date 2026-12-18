@@ -353,3 +353,126 @@ test("settings candidate replay keeps old approval and assignment snapshots immu
   assert.equal(changed.manifest.components.api.settings.implementation.contextWindowTokens, undefined);
   assert.match(changed.diff, /effort.*unset/); assert.match(changed.diff, /contextWindowTokens.*unset/);
  });
+
+test("concurrent claims produce one reservation and portable replay sees it", async t => {
+  const { startQueue, appendAction, previewAction, readQueue, sharedOwner } = await import("../dist/lifecycle-journal.js");
+  const { buildQueue } = await import("../dist/lifecycle-actions.js");
+  const { store, root, write } = fixture(t);
+  write(approval()); write(assignment());
+  const owner = () => sharedOwner(store, store.readSnapshot().head, "api", "assignment");
+  const q = buildQueue(owner().scope, "apply", "before", [{ mode: "auto", id: "update", title: "Sync", instructions: root }]);
+  startQueue(owner(), q);
+  const stale = owner();
+  const clone = mkdtempSync(join(tmpdir(), "offline-"));
+  t.after(() => rmSync(clone, { recursive: true, force: true }));
+  git(clone, "clone", "-q", root, ".");
+  const offline = { ...stale, store: new CoordinationStore({ root: clone, featureId: "feature" }) };
+  const event = { key: q.actions[0].key, from: "ready", to: "claimed", revision: 0, actor: "alice" };
+  const token = previewAction(stale, event);
+  assert.throws(() => appendAction(offline, event, token), /coordinator/);
+  assert.throws(() => sharedOwner(store, stale.expectedHead, "api", "other"));
+  writeFileSync(join(root, "dirty"), "dirty");
+  assert.throws(() => appendAction(stale, event, token), /clean/);
+  rmSync(join(root, "dirty"));
+  const results = await Promise.allSettled([1, 2].map(async () => appendAction(stale, event, token)));
+  assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
+  assert.throws(() => appendAction(stale, event, token), /HEAD|stale/i);
+  assert.throws(() => appendAction(offline, event, token), /coordinator/);
+  git(clone, "pull", "--ff-only");
+  const replayed = readQueue({ ...offline, expectedHead: owner().expectedHead }, "apply");
+  assert.equal(replayed.actions[0].state, "claimed");
+  assert.equal(JSON.stringify(store.readSnapshot().records).includes(root), false);
+  assert.equal(store.status().approvalId, "approval");
+  const record = store.readSnapshot().records.find(r => r.type === "lifecycle-transition");
+  assert.throws(() => write({ ...record, featureId: "other" }));
+  assert.throws(() => write({ ...record, sequence: 77 }));
+});
+
+for (const after of [false, true]) test(`lifecycle interruption ${after ? "after" : "before"} publication never grants another claim`, async t => {
+  const { startQueue, appendAction, previewAction, reconcilePublication, sharedOwner, readQueue } = await import("../dist/lifecycle-journal.js");
+  const { buildQueue } = await import("../dist/lifecycle-actions.js");
+  const { store } = fixture(t);
+  const owner = () => sharedOwner(store, store.readSnapshot().head);
+  const q = buildQueue(owner().scope, "create", "before", [{ mode: "auto", id: "update", title: "Sync", instructions: "Check" }]);
+  startQueue(owner(), q);
+  const event = { key: q.actions[0].key, from: "ready", to: "claimed", revision: 0, actor: "alice" };
+  const token = previewAction(owner(), event);
+  const write = store.writeRecord.bind(store);
+  store.writeRecord = options => {
+    if (after) write(options);
+    throw new Error("interrupt");
+  };
+  assert.throws(() => appendAction(owner(), event, token), /interrupt/);
+  store.writeRecord = write;
+  assert.throws(() => appendAction(owner(), event, token), /uncertain/i);
+  reconcilePublication(owner(), "create");
+  assert.equal(readQueue(owner(), "create").actions[0].state, "claimed");
+  assert.throws(() => appendAction(owner(), event, token));
+});
+
+test("explicit synchronized handoff retires the previous checkout", async t => {
+  const { startQueue, previewAction, sharedOwner, handoffQueue } = await import("../dist/lifecycle-journal.js");
+  const { buildQueue } = await import("../dist/lifecycle-actions.js");
+  const { store, root } = fixture(t);
+  const owner = () => sharedOwner(store, store.readSnapshot().head);
+  const q = buildQueue(owner().scope, "create", "before", [{ mode: "auto", id: "update", title: "Sync", instructions: "Check" }]);
+  startQueue(owner(), q);
+  const clone = mkdtempSync(join(tmpdir(), "handoff-"));
+  t.after(() => rmSync(clone, { recursive: true, force: true }));
+  git(clone, "clone", "-q", root, ".");
+  const target = sharedOwner(new CoordinationStore({ root: clone, featureId: "feature" }), owner().expectedHead);
+  const event = { key: q.actions[0].key, from: "ready", to: "claimed", revision: 0, actor: "alice" };
+  const old = previewAction(owner(), event);
+  handoffQueue(owner(), target, "create", 0);
+  assert.throws(() => previewAction(owner(), event), /coordinator/);
+  assert.ok(previewAction(target, event));
+  assert.throws(() => handoffQueue(owner(), target, "create", 0));
+  handoffQueue(target, owner(), "create", 0);
+  assert.notEqual(previewAction(owner(), event), old);
+});
+
+test("a clone made before reservation cannot elect itself as coordinator", async t => {
+  const { startQueue, sharedOwner } = await import("../dist/lifecycle-journal.js");
+  const { buildQueue } = await import("../dist/lifecycle-actions.js");
+  const { store, root } = fixture(t);
+  const clone = mkdtempSync(join(tmpdir(), "early-"));
+  t.after(() => rmSync(clone, { recursive: true, force: true }));
+  git(clone, "clone", "-q", root, ".");
+  git(clone, "config", "user.name", "Test"); git(clone, "config", "user.email", "test@example.test");
+  const head = store.readSnapshot().head;
+  const owner = sharedOwner(store, head);
+  const other = sharedOwner(new CoordinationStore({ root: clone, featureId: "feature" }), head);
+  const q = buildQueue(owner.scope, "apply", "before", [{ mode: "auto", id: "update", title: "Sync", instructions: "Check" }]);
+  startQueue(owner, q);
+  assert.throws(() => startQueue(other, q), /coordinator/);
+});
+
+test("interrupted handoff resumes only to its recorded checkout", async t => {
+  const { handoffQueue, startQueue, sharedOwner, previewAction } = await import("../dist/lifecycle-journal.js");
+  const { buildQueue } = await import("../dist/lifecycle-actions.js");
+  const { default: fs } = await import("node:fs");
+  const { syncBuiltinESMExports } = await import("node:module");
+  const { store, root } = fixture(t);
+  const owner = () => sharedOwner(store, store.readSnapshot().head);
+  const q = buildQueue(owner().scope, "create", "before", [{ mode: "auto", id: "update", title: "Sync", instructions: "Check" }]);
+  startQueue(owner(), q);
+  const target = () => {
+    const clone = mkdtempSync(join(tmpdir(), "interrupt-transfer-"));
+    t.after(() => rmSync(clone, { recursive: true, force: true }));
+    git(clone, "clone", "-q", root, ".");
+    return sharedOwner(new CoordinationStore({ root: clone, featureId: "feature" }), owner().expectedHead);
+  };
+  const next = target(), other = target();
+  const rename = fs.renameSync;
+  try {
+    fs.renameSync = (from, to) => {
+      if (to.startsWith(next.store.root) && to.includes("openspec-actions")) throw new Error("interrupted handoff");
+      rename(from, to);
+    };
+    syncBuiltinESMExports();
+    assert.throws(() => handoffQueue(owner(), next, "create", 0), /interrupted handoff/);
+  } finally { fs.renameSync = rename; syncBuiltinESMExports(); }
+  assert.throws(() => handoffQueue(owner(), other, "create", 0));
+  handoffQueue(owner(), next, "create", 0);
+  assert.ok(previewAction(next, { key: q.actions[0].key, from: "ready", to: "claimed", actor: "alice", revision: 0 }));
+});

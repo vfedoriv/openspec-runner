@@ -1,3 +1,4 @@
+import { resolveRunnerHooks } from "./runner-hook-source.js";
 import { tasksFrom } from "./task-source.js";
 import { parse } from "yaml";
 import { existsSync, lstatSync, readFileSync, readdirSync, openSync, fstatSync, closeSync, readSync, constants } from "node:fs";
@@ -101,7 +102,7 @@ export function inspectPreset(cwd: string, change: string, execute?: OpenSpecExe
 /** Only explicit previews call upstream. Replay consumes the strict snapshot codec. */
 export function resolveInstructionSnapshot(cwd: string, change: string, execute?: OpenSpecExecutor, repositories?: Readonly<Record<string, string>>): InstructionSnapshot | undefined {
   const project = presetProject(cwd, change);
-  if (project.config.presets === undefined && project.metadata.preset === undefined) return undefined;
+  if (project.config.lifecycle === undefined && project.config.presets === undefined && project.metadata.preset === undefined) return undefined;
   if (project.path.endsWith(".yml")) throw new Error("Normalize config.yml to config.yaml before approving effective inputs");
   const selected = inspectPreset(cwd, change, execute, repositories);
   let preset: InstructionSnapshot["preset"], settings: Record<string, any> = {};
@@ -149,10 +150,10 @@ export function resolveInstructionSnapshot(cwd: string, change: string, execute?
     const guidance = [settings.operations, project.config.operations].flatMap(ops => ops?.[kind]?.guidance ?? []);
     if (JSON.stringify(result.guidance) !== JSON.stringify(guidance) || (raw.context ?? "") !== context.join("\n\n")) throw new Error("Upstream instructions differ from verified source; recheck the preset map and collection");
     if (kind === "apply" && raw.taskTrackingConfigured === false) throw Object.assign(new Error("Task tracking disabled; use tasks.md"), { code: "unsupported-task-source" });
-    if (result.before.length || result.completed.length) throw new Error("Lifecycle actions are unsupported for execution until the lifecycle workflow rollout");
     return result;
   };
-  return createInstructionSnapshot({ version: 1, schema: selected.schema, ...(preset ? { preset } : {}), context, rules, apply: operation("apply"), archive: operation("archive") });
+  const runnerHooks = resolveRunnerHooks(cwd, project.config, settings, preset?.name, execute);
+  return createInstructionSnapshot({ version: 1, ...(runnerHooks ? { runnerHooks } : {}), schema: selected.schema, ...(preset ? { preset } : {}), context, rules, apply: operation("apply"), archive: operation("archive") });
 }
 function parsePresetBytes(bytes: Buffer): Record<string, any> {
   const doc = parseDocument(new TextDecoder("utf-8", { fatal: true }).decode(bytes), { uniqueKeys: true });
@@ -233,7 +234,7 @@ export function selectedPresetFiles(cwd: string, change: string): string[] {
 /** Git-only/local observation for publication guards; never invokes OpenSpec or providers. */
 export function instructionInputsIdentity(cwd: string, change: string, repositories?: Readonly<Record<string,string>>): string {
   const project = presetProject(cwd, change), links = presetLinks(project.config.presets);
-  if (project.config.presets === undefined && project.metadata.preset === undefined) return instructionDigest(["legacy"]);
+  if (project.config.lifecycle === undefined && project.config.presets === undefined && project.metadata.preset === undefined) return instructionDigest(["legacy"]);
   const name = project.metadata.preset;
   const index = name === undefined ? -1 : links.findIndex(link => link.use.includes(name));
   if (name !== undefined && index < 0) throw new Error("Selected preset is no longer linked; renew approval");
@@ -264,7 +265,7 @@ export function assertPinnedInstructionDeclarations(files: { path: string; conte
     catch (error) { if (/^(?:presets|preset|"presets"|"preset"|'presets'|'preset')\s*:/m.test(file.content)) throw error; return {}; }
   };
   const config = read(`${openspecRoot}/config.yaml`), metadata = read(`${openspecRoot}/changes/${change}/.openspec.yaml`);
-  if (config.presets === undefined && metadata.preset === undefined) return;
+  if (config.lifecycle === undefined && config.presets === undefined && metadata.preset === undefined) return;
   for (const path of [`${openspecRoot}/config.yaml`, `${openspecRoot}/changes/${change}/.openspec.yaml`]) { const file = files.find(file => file.path === path); if (file) parsePresetBytes(Buffer.from(file.content)); }
   if (!instructions) throw new Error("Preset declarations require a verified instruction snapshot; renew coordinator approval");
   if (metadata.preset !== instructions.preset?.name) throw new Error("Pinned change preset differs from approved instruction snapshot");
@@ -274,4 +275,24 @@ export function assertPinnedInstructionDeclarations(files: { path: string; conte
     const link = links[index];
     if (!link || (link.repo ? instructions.preset.source !== "git" || link.repo !== instructions.preset.sourceId || link.sha !== instructions.preset.sha : instructions.preset.source !== "folder" || instructions.preset.sourceId !== `collection:${index}`)) throw new Error("Pinned source differs from approved instruction provenance");
   } else if ((metadata.schema ?? config.schema) !== instructions.schema) throw new Error("Pinned schema differs from instruction snapshot");
+}
+
+/** Offline identity for settings previews, including presets not yet selected by a change. */
+export function settingsPresetSources(cwd: string, repositories?: Readonly<Record<string, string>>) {
+  const project = presetProject(cwd);
+  let total = 0;
+  return presetLinks(project.config.presets).flatMap(link => {
+    const reader = collectionReader(cwd, project.path, link, repositories);
+    return link.use.map(name => {
+      const bytes = reader.file(`presets/${name}.yaml`);
+      total += bytes.length;
+      if (total > 16 * 1024 * 1024) throw Error("Linked presets exceed settings inspection limit");
+      const config = parsePresetBytes(bytes);
+      if (typeof config.schema !== "string" || !identifier.test(config.schema)) throw Error("Invalid linked preset schema");
+      const files = reader.tree(`schemas/${config.schema}`);
+      total += files.reduce((sum, file) => sum + file.bytes.length, 0);
+      if (total > 16 * 1024 * 1024) throw Error("Linked schemas exceed settings inspection limit");
+      return { name, config, digest: instructionDigest([bytes.toString("base64"), files.map(f => [f.path, f.bytes.toString("base64")]).sort()]) };
+    });
+  });
 }

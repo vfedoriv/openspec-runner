@@ -5,7 +5,7 @@ import { actionsFor, projectTarget, taskInputLimit, type DashboardAction, type D
 import { catalogEntries, catalogSelectorAllowed, loadPickerCatalog, searchCatalog, type CatalogCache } from "./dashboard-catalog.js";
 import { harnessIds } from "./harnesses/registry.js";
 import { copyDashboardSettings, readDashboardCatalog, runDashboardAction } from "./dashboard-action-runner.js";
-import { dashboardViews, dashboardFilterChoices, defaultDashboardFilters, selectDashboardRows, preserveSelection, featureTimeline, firstRunRows, detailLines, safeText, mergeActivity, activityLineCount, activityViewport, filterActivity, preserveActivityOffset, type DashboardFilters, type DashboardFilterKey, type DashboardView } from "./dashboard-view.js";
+import { deliverySelection, dashboardViews, dashboardFilterChoices, defaultDashboardFilters, selectDashboardRows, preserveSelection, featureTimeline, firstRunRows, detailLines, safeText, mergeActivity, activityLineCount, activityViewport, filterActivity, preserveActivityOffset, type DashboardFilters, type DashboardFilterKey, type DashboardView } from "./dashboard-view.js";
 import type { DashboardOptions, DashboardSnapshot } from "./dashboard-types.js";
 import type { ActivityEntry } from "./activity-types.js";
 import { DashboardSettingsPanel } from "./dashboard-settings.js";
@@ -51,6 +51,7 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
   const guidance = snapshot && !failure && view === "Overview" && !filtering ? firstRunRows(snapshot, validated) : [];
   const list = snapshot ? [...guidance, ...selectDashboardRows(snapshot, view, filters)] : [];
   const chosen = preserveSelection(list, selected), target = list.find(r => r.id === chosen)?.targetId;
+  const connection = deliverySelection(snapshot, target);
   const roleValue = role && roleSettings ? roleSettings[role] : undefined;
   const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof readDashboardCatalog>>>();
   const catalogCache = useRef<CatalogCache>(new Map());
@@ -102,6 +103,7 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
   const layout = dashboardLayout({ columns, rows: height, error, table: !models && !timeline && view === "Features" && pane === "list" && !help && !menu && !picker });
 
   useEffect(() => { setOffset(0); if (pane === "list") setOutput(""); setMenu(undefined); actionController.current?.abort(); actionController.current = undefined; setBusy(false); }, [target, tab]);
+  useEffect(() => { setOutput(""); actionController.current?.abort(); }, [connection]);
   const load = async (direction: "older" | "newer", initial = false) => {
     if (!session?.log || loading.current || lifetime.aborted) return;
     const own = generation.current, controller = new AbortController(); activityController.current = controller; loading.current = true;
@@ -549,7 +551,7 @@ export function DashboardUi({ snapshot, collector, failure, quit, lifetime, read
     const action = actionsFor(snapshot, featureId).find(a => a.id.endsWith(":managed-plan-settings"));
     if (action?.available) { setTab(dashboardViews.indexOf("Features")); setSelections(previous => ({ ...previous, Features: featureId })); setPane("details"); setPendingRoleReview({ action, settings }); }
   }} />;
-  if (settingsOpen && snapshot) return <DashboardSettingsPanel snapshot={snapshot} framed onPlanning={selection => { setPlanningSelection(selection); setSettingsOpen(false); setTab(dashboardViews.indexOf("Planning")); }} onNavigate={changeView} onQuit={quit} onRefresh={() => collector.refresh()} onConnectionChange={onConnectionChange} onClose={() => { setSettingsOpen(false); setTab(0); }} onSaved={() => collector.refresh()} onRoles={featureId => {
+  if (settingsOpen && snapshot) return <DashboardSettingsPanel key={JSON.stringify([snapshot.repository.root, snapshot.storeContext, snapshot.executionSelection, snapshot.settings?.targets.map(t => t.id)])} snapshot={snapshot} framed onPlanning={selection => { setPlanningSelection(selection); setSettingsOpen(false); setTab(dashboardViews.indexOf("Planning")); }} onNavigate={changeView} onQuit={quit} onRefresh={() => collector.refresh()} onConnectionChange={onConnectionChange} onClose={() => { setSettingsOpen(false); setTab(0); }} onSaved={() => collector.refresh()} onRoles={featureId => {
     const action = actionsFor(snapshot, featureId).find(action => action.id.endsWith(":managed-plan-settings"));
     if (action) { setSettingsOpen(false); openAction(action, undefined, undefined, featureId); }
   }} signal={lifetime} runAction={runAction} readCatalog={readCatalog} />;

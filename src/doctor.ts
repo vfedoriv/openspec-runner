@@ -1,3 +1,5 @@
+import { inspectOpenSpecHealth } from "./openspec-health.js";
+import { inspectBinding } from "./store-bindings.js";
 import { readMachineMap } from "./repository-map.js";
 import { presetProject, resolveInstructionSnapshot } from "./openspec-presets.js";
 import { assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
@@ -71,6 +73,11 @@ async function diagnose(cwd: string, selected?: string, planningProject?: string
   }, assignment => `Current Store assignment ${assignment}`);
 
   inspect("openspec", () => run("openspec", ["--version"], planningProject ?? root, 10000), version => `OpenSpec ${version || "CLI responded"}`);
+  inspect("store-checkout", () => {
+    const selected = inspectBinding(planningProject ?? root);
+    if (selected.code) throw new Error(`${selected.code}: ${selected.fix}`);
+    return selected;
+  }, selected => selected.path ? `${selected.mode} Store checkout ${selected.path}` : "No project Store pointer");
   inspect("openspec-declarations", () => {
     const cwd = planningProject ?? root, project = presetProject(cwd);
     if (project.config.presets !== undefined) {
@@ -143,6 +150,7 @@ async function diagnose(cwd: string, selected?: string, planningProject?: string
 export async function doctorCommand(args: string[]): Promise<void> {
   const { values } = parseArgs({ args, options: {
     help: { type: "boolean", short: "h" },
+    openspec: { type: "boolean" }, "update-preview": { type: "boolean" },
     json: { type: "boolean" },
     agent: { type: "string", multiple: true },
     "preset-map": { type: "string" },
@@ -150,12 +158,24 @@ export async function doctorCommand(args: string[]): Promise<void> {
   } });
   if (values.help) {
     console.log("doctor [--agent ID] [--json]   Check project configuration and local execution tools");
+    console.log("doctor --openspec [--change ID] [--update-preview] [--store PATH --component ID --feature ID --assignment ID] [--preset-map FILE] [--json]");
     return;
   }
   if ((values.agent?.length ?? 0) > 1) throw new Error("Specify --agent at most once");
   if (values.agent?.[0] !== undefined) getHarness(values.agent[0]);
   if ((values.component || values.feature || values.assignment) && !values.store) throw new Error("Store scope identifiers require --store");
   if (values.assignment && (!values.feature || !values.component)) throw new Error("--assignment requires --feature and --component");
+  if (values["update-preview"] && !values.openspec) throw Error("--update-preview requires --openspec");
+  if (values.openspec) {
+    const cwd = values.store ? storeProjectRoot(values.store, values.component) : attempt(() => repository().root) ?? process.cwd();
+    const health = inspectOpenSpecHealth(cwd, values.change, values["update-preview"], {
+      ...values, implementation: process.cwd(), repositories: values["preset-map"] ? readMachineMap(values["preset-map"]) : undefined,
+    });
+    if (values.json) console.log(JSON.stringify(health, null, 2));
+    else for (const row of health.rows) console.log([row.status, row.id, row.summary, row.fix].filter(Boolean).join(" · ").replace(/[\p{Cc}\p{Cf}]/gu, ""));
+    if (health.rows.some(row => row.status === "error")) process.exitCode = 1;
+    return;
+  }
   const scope = values.store && values.feature && values.component ? { storeRoot: values.store, feature: values.feature, component: values.component, assignment: values.assignment, change: values.change } : undefined;
   const result = await diagnose(process.cwd(), values.agent?.[0], values.store ? storeProjectRoot(values.store, values.component) : undefined, scope, values.change, values["preset-map"]);
   if (values.json) console.log(JSON.stringify(result, null, 2));

@@ -68,3 +68,25 @@ export function planningCatalogInputs(input: { harness?: string; defaults?: Reco
   return JSON.stringify([input.harness ?? null, ["codex", "claude", "copilot"].map(agent => [agent, input.defaults?.[agent] ?? null]),
     (input.tasks ?? []).map(row => [row.task.id, row.assignment.model ?? null]).sort(([a], [b]) => String(a).localeCompare(String(b))), scopes]);
 }
+
+type TemplatePreview = ReturnType<typeof import("./execution-profile-cli.js").previewExecutionProfile>;
+
+export function executionTemplateView(result: TemplatePreview, roles: object = {}, assignments: Record<string, unknown> = {}) {
+  const previous = (values: object, id: string) => JSON.stringify((values as Record<string, unknown>)[id] ?? "unset");
+  const canApprove = result.canApply && !!result.settings;
+  const next = result.projectPatch.changes.length ? "Review project-wide runner.yaml patch"
+    : result.manifestPatch?.changes.length ? "Review manifest patch" : canApprove ? "Review local approval" : undefined;
+  return {
+    selectedExecutionProfile: result.id, canApprove, next,
+    lines: [
+      `Execution template ${result.id} · ${result.sourceDigest}`,
+      `Project scope · ${result.projectImpact.join(", ")}`,
+      ...result.diagnostics,
+      ...Object.entries(result.roles).map(([role, value]) => `${role} (${result.sources[role]}) ${previous(roles, role)} → ${JSON.stringify(value)}`),
+      ...Object.entries(result.tasks).map(([id, value]) => `Task ${id} (${result.sources["task/" + id]}) ${previous(assignments, id)} → ${JSON.stringify(value)}`),
+      `Fix rounds · ${result.maxFixRounds}`,
+      ...[...result.projectPatch.changes, ...result.manifestPatch?.changes ?? []].map(edit => JSON.stringify(edit)),
+      next ? `Enter · ${next} separately` : "Close and resolve conflicts or choose another template.",
+    ],
+  };
+}

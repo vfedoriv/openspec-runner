@@ -135,14 +135,14 @@ export function comparePlans(before: PlanInventory, after: PlanInventory, satisf
 
 // Older records may identify a commit without retaining an inventory. Never use
 // the live configuration or resolve external inputs to fill in historical gaps.
-export function historicalInventory(root: string, change: string, revision: string, fingerprint: string, instructions?: InstructionSnapshot) {
+export function historicalInventory(root: string, change: string, revision: string, fingerprint: string, instructions?: InstructionSnapshot, readBlob: (options: { root: string; object: string }, path: string) => Buffer = committedBlob) {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision)) throw new Error("Invalid baseline commit");
   const tree = new Map(committedTreeEntries(root, revision).map(entry => [entry.path, entry]));
   if (tree.has("openspec/config.yml")) throw new Error("Legacy fingerprint cannot attest alternate configuration");
   const read = (path: string) => {
     const entry = tree.get(path);
     if (!entry || !["100644", "100755"].includes(entry.mode)) throw new Error("Missing historical artifact");
-    return committedBlob({ root, object: entry.object });
+    return readBlob({ root, object: entry.object }, path);
   };
   const relativeDir = `openspec/changes/${change}`, tasksPath = relativeDir + "/tasks.md";
   const files = [...tree.keys()].filter(path => path.startsWith(relativeDir + "/"));

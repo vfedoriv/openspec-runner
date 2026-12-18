@@ -3,7 +3,9 @@ import type { PlanningProjectSelection, SettingsPatch } from "./settings-types.j
 import type { DashboardSnapshot } from "./dashboard-types.js";
 export type PlanningScope = { selection: PlanningProjectSelection; label: string; pinned?: { feature: string; component: string; assignment: string; change: string } };
 export type PlanningRequest = {
-  resource: "policy" | "guidance" | "supplement" | "catalog" | "recommendations" | "execution" | "coordination" | "assignments";
+  head?: string; updatePreview?: boolean;
+  map?: string; componentId?: string; profile?: string; settings?: Partial<import("./feature.js").FeatureSettings>;
+  resource: "template" | "project" | "conflicts" | "health" | "history" | "policy" | "guidance" | "supplement" | "catalog" | "recommendations" | "execution" | "coordination" | "assignments";
   operation?: "read" | "preview" | "apply"; patch?: SettingsPatch; token?: string;
   create?: string; pointer?: string | null; change?: string; featureId?: string;
 };
@@ -26,8 +28,39 @@ export function planningCommand(scope: PlanningScope, harness: PolicyHarness, re
   if (operation === "apply" && !request.token || operation !== "apply" && request.token) throw new Error("Save requires the exact reviewed preview token");
   const scopeArgs = selection.kind === "store" ? ["--store", selection.storeRoot, ...(selection.componentId ? ["--component", selection.componentId] : [])] : [];
   const pinned = scope.pinned ? ["--feature", scope.pinned.feature, "--assignment", scope.pinned.assignment, "--change", scope.pinned.change] : [];
+  const shared = selection.kind === "store" && !selection.componentId && !scope.pinned && request.featureId
+    ? ["--feature", request.featureId] : [];
   let argv: string[];
   switch (request.resource) {
+    case "template": {
+      if (scope.pinned || operation !== "read" || !request.profile || !request.change ||
+          selection.kind === "store" && (!selection.componentId || !request.featureId)) throw Error("Choose a current change and template");
+      const source = selection.kind === "store" ? ["--store", selection.storeRoot,
+        "--component", request.componentId ?? selection.componentId!, "--feature", request.featureId!] : [];
+      return { argv: ["execution-profile", "preview", request.change, "--profile", request.profile, ...source, "--file", "-", "--dry-run", "--json"],
+        stdin: Buffer.from(JSON.stringify(request.settings ?? {})), mutation: false, cwd: selection.kind === "local" ? selection.root : selection.storeRoot };
+    }
+    case "project":
+      argv = selection.kind === "local" ? ["runner-settings"] : ["store-settings", ...scopeArgs, "--kind", "runner"];
+      break;
+    case "conflicts":
+      if (operation !== "read" || scope.pinned) throw Error("Choose a current read-only planning scope");
+      if (selection.kind === "local" && request.change && !request.featureId && !request.map)
+        argv = ["conflicts", request.change];
+      else if (selection.kind === "store" && !selection.componentId && request.featureId && request.map && !request.change)
+        argv = ["conflicts", ...shared, ...scopeArgs, "--map", request.map];
+      else throw Error("Choose a local change or mapped shared feature");
+      break;
+    case "health":
+      if (operation !== "read") throw Error("Health is read-only");
+      argv = ["doctor", "--openspec", ...scopeArgs, ...shared, ...pinned, ...(!scope.pinned && request.change ? ["--change", request.change] : []),
+        ...(request.updatePreview ? ["--update-preview"] : [])];
+      break;
+    case "history":
+      if (operation !== "read" || !request.change || selection.kind === "store" && (!request.head || (scope.pinned ? scope.pinned.change !== request.change : !shared.length)))
+        throw Error("Choose a change and verified lifecycle scope");
+      argv = ["lifecycle", "history", request.change, ...scopeArgs, ...shared, ...pinned.slice(0, -2), ...(selection.kind === "store" ? ["--expected-head", request.head!] : [])];
+      break;
     case "assignments": throw new Error("Assignments use the read-only module transport");
     case "policy": argv = ["model-policy", ...scopeArgs, ...pinned]; break;
     case "guidance": argv = ["planning-rules", "--agent", harness, ...scopeArgs, ...pinned]; break;

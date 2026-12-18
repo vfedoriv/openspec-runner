@@ -1,3 +1,4 @@
+import { OpenSpecView } from "./dashboard-openspec.js";
 import stringWidth from "string-width";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { DashboardConnectionsPanel } from "./dashboard-connections.js";
@@ -13,7 +14,7 @@ import { dashboardFrame, dashboardLayout, wrapDashboardText } from "./dashboard-
 import { samePath } from "./platform-paths.js";
 import { dashboardViews, safeText } from "./dashboard-view.js";
 
-export type SettingsField = { label: string; path: string[]; type: "text" | "effort" | "multiline" | "references" | "boolean" | "model" | "enum" | "integer" | "list" | "argv" | "dependencies" | "mapping" | "verification" | "machine-map"; choices?: string[]; min?: number; max?: number; harness?: string; model?: string; reason?: string };
+export type SettingsField = { label: string; path: string[]; type: "lifecycle" | "text" | "effort" | "multiline" | "references" | "boolean" | "model" | "enum" | "integer" | "list" | "argv" | "dependencies" | "mapping" | "verification" | "machine-map"; choices?: string[]; min?: number; max?: number; harness?: string; model?: string; reason?: string };
 export type SettingsDraft = Record<string, SettingsEdit>;
 const valueAt = (value: any, path: string[]): any => path.reduce((current, key) => current?.[key], value);
 const shown = (value: unknown) => JSON.stringify(value) ?? "unset";
@@ -130,6 +131,11 @@ export function openSpecSettingsFields(explicit: any, schemas: string[] = []): S
     { label: "Store references (ID, optional remote)", path: ["references"], type: "references" },
     { label: "Skills scope", path: ["skillsScope"], type: "enum", choices: ["global", "project"] },
     { label: "Copilot cloud agent", path: ["githubCopilot", "cloudAgent"], type: "boolean", choices: ["true", "false"] },
+    ...Object.keys(explicit?.lifecycle?.actions ?? {}).map(id => ({
+      label: `Local action · ${id} (JSON)`, path: ["lifecycle", "actions", id], type: "lifecycle" as const,
+    })),
+    { label: "New local action (JSON with id)", path: ["lifecycle", "actions"], type: "lifecycle" },
+    { label: "Ordered local triggers (JSON array)", path: ["lifecycle", "triggers"], type: "lifecycle" },
     ...(explicit?.store === undefined ? [] : [{ label: "Fallback Store pointer", path: ["store"], type: "text" as const, reason: "Inspect only in a real Store project; checkout selection is separate from registered IDs" }]),
   ];
 }
@@ -146,6 +152,12 @@ export function parseSettingsField(field: SettingsField, text: string): unknown 
     if (!text.trim() || /[\x00-\x1f\x7f]/.test(text)) throw new Error("Enter a safe effort identifier");
     if (field.choices?.length && !field.choices.includes(text)) throw new Error("Choose a supported effort or restore default");
     return text;
+  }
+  if (field.type === "lifecycle") {
+    const value = JSON.parse(text);
+    if (field.path[1] === "triggers" ? !Array.isArray(value) : !value || typeof value !== "object" || Array.isArray(value))
+      throw Error("Enter an action object or an ordered trigger array");
+    return value;
   }
   if (field.type === "multiline") return text;
   if (field.type === "boolean") { if (!["true", "false"].includes(text)) throw new Error("Choose true or false"); return text === "true"; }
@@ -178,6 +190,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
   const selectedStoreRoot = snapshot.storeContext?.store ?? targets[0]?.selection.storeRoot;
   const [screen, setScreen] = useState<"scope" | "fields" | "edit" | "collection" | "cell" | "preview" | "evidence" | "artifact" | "check">("scope");
   const [checkResult, setCheckResult] = useState<string[]>();
+  const [health, setHealth] = useState(false);
   const [machine, setMachine] = useState(false);
   const [scopeIndex, setScopeIndex] = useState(0), [targetId, setTargetId] = useState<string>();
   const target = targets.find(item => item.id === targetId);
@@ -196,9 +209,10 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
     return lines.flatMap(line => wrapDashboardText(line, Math.max(1, columns - (framed ? 6 : 1))));
   }, [preview, columns, framed]);
   const executionAgentEdit = draft[JSON.stringify(["agent"])];
-  const fields = target?.kind === "execution" ? executionSettingsFields(coordinationDraftValue(document?.explicit, draft), executionAgentEdit?.remove ? { ...(document?.effective as any), agent: (document?.effective as any)?.defaultAgent } : document?.effective) : target?.kind === "coordination" ? coordinationSettingsFields(coordinationDraftValue(document?.explicit, draft), document?.effective) : target?.kind === "openspec" ? openSpecSettingsFields(document?.explicit, document?.capabilities?.schemas) : target?.kind === "planning-rules" ? [{ label: "Supplement content", path: ["content"], type: "multiline" as const }] : target?.kind === "metadata" || target?.kind === "machine-map" ? connectionSettingsFields(target.kind, document?.explicit) : runnerSettingsFields(document?.explicit), field = fields[Math.min(fieldIndex, fields.length - 1)];
+  const fields = target?.kind === "execution" ? executionSettingsFields(coordinationDraftValue(document?.explicit, draft), executionAgentEdit?.remove ? { ...(document?.effective as any), agent: (document?.effective as any)?.defaultAgent } : document?.effective) : target?.kind === "coordination" ? coordinationSettingsFields(coordinationDraftValue(document?.explicit, draft), document?.effective) : target?.kind === "openspec" ? openSpecSettingsFields(coordinationDraftValue(document?.explicit, draft), document?.capabilities?.schemas) : target?.kind === "planning-rules" ? [{ label: "Supplement content", path: ["content"], type: "multiline" as const }] : target?.kind === "metadata" || target?.kind === "machine-map" ? connectionSettingsFields(target.kind, document?.explicit) : runnerSettingsFields(document?.explicit), field = fields[Math.min(fieldIndex, fields.length - 1)];
   const [cursor, setCursor] = useState(0);
-  const multiline = field.type === "multiline" || screen === "cell" && target?.kind === "openspec" && field.type === "list";
+  const newAction = field.type === "lifecycle" && field.path.length === 2 && field.path[1] === "actions";
+  const multiline = field.type === "lifecycle" || field.type === "multiline" || screen === "cell" && target?.kind === "openspec" && field.type === "list";
   const generation = useRef(0), readController = useRef<AbortController | undefined>(undefined);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; generation.current++; readController.current?.abort(); }; }, []);
@@ -258,8 +272,10 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
     return edit ? edit.remove ? undefined : edit.value : target?.kind === "planning-rules" ? document?.explicit : valueAt(document?.explicit, field.path) ?? valueAt(document?.effective, field.path);
   };
   useInput((input, key) => {
+    if (health || machine) return;
+    if (screen === "scope" && input === "o" && !busy) { setHealth(true); setPreview(undefined); return; }
     if (screen === "scope" && input === "p" && onPlanning) { const selected = targets[scopeIndex]?.selection; onPlanning(selected ? { kind: "store", storeRoot: selected.storeRoot, ...(selected.componentId ? { componentId: selected.componentId } : {}) } : undefined); return; }
-    if (machine) return;
+
     if (saving) return;
     if (busy) {
       if (key.escape) { generation.current++; readController.current?.abort(); setBusy(false); setPreview(undefined); setScreen("scope"); }
@@ -316,7 +332,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
         if (feature) onRoles(feature.id); else setError("Open the matching managed feature to edit roles and approve separately");
         return;
       }
-      if (key.escape) { setScreen("scope"); setPreview(undefined); return; }
+      if (key.escape) { setScreen("scope"); setPreview(undefined); if (target?.kind === "openspec") setDrafts(previous => ({ ...previous, [target.id]: {} })); return; }
       if (key.upArrow || key.downArrow) setFieldIndex(index => Math.max(0, Math.min(fields.length - 1, index + (key.upArrow ? -1 : 1))));
       if (!editable) return;
       if (input === "n" && (target?.kind === "openspec" || target?.kind === "coordination")) { setText(""); setScreen("artifact"); return; }
@@ -326,11 +342,12 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
         void request("preview", targetId!, patch); return;
       }
       if (field.reason && !(field.type === "effort" && input === "d")) { if (key.return || input === "d") setError(field.reason); return; }
+      if (input === "d" && newAction) return;
       if (input === "d") { if (target?.kind === "machine-map") { setError("Remove individual identity/path rows in the map form"); return; } if (target?.kind === "planning-rules" || target?.kind === "openspec" && field.path[0] === "schema") { setError("Required field; stage an explicit value (empty supplement text is allowed)"); return; } stage({ path: field.path, remove: true }); return; }
       if (key.return) {
         setError(""); const value = fieldValue();
         if (field.type === "machine-map" || field.type === "list" || field.type === "argv" || field.type === "verification" || field.type === "references" || ["dependencies", "mapping", "verification"].includes(field.type)) { setCollection(field.type === "machine-map" ? value : ["dependencies", "mapping", "verification"].includes(field.type) ? coordinationRows(field.type, value ?? []) : field.type === "references" ? (value ?? []).map((item: string | { id: string; remote?: string }) => typeof item === "string" ? [item] : [item.id, item.remote ?? ""]) : field.type === "argv" ? structuredClone(value ?? []) : (value ?? []).map((item: string) => [item])); setRow(0); setCell(0); setScreen("collection"); }
-        else { const initial = value === undefined ? "" : String(value); setText(initial); setCursor(initial.length); setScreen("edit"); }
+        else { const initial = newAction ? "" : field.type === "lifecycle" ? JSON.stringify(value ?? [], null, 2) : value === undefined ? "" : String(value); setText(initial); setCursor(initial.length); setScreen("edit"); }
       }
       return;
     }
@@ -378,6 +395,13 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
     if (key.return || multiline && key.ctrl && input === "s") {
       try {
         if (screen === "cell") { parseSettingsField({ ...field, type: multiline ? "multiline" : "text" }, text); setCollection(previous => previous.map((item, index) => index === row ? item.map((value, i) => i === cell ? text : value) : item)); setScreen("collection"); }
+        else if (newAction) {
+          const { id, ...action } = parseSettingsField(field, text) as Record<string, any>;
+          if (typeof id !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || id === "constructor" ||
+              fields.some(f => f.path[1] === "actions" && f.path[2] === id)) throw Error("Enter an unused kebab-case action id");
+          stage({ path: [...field.path, id], value: action });
+          setScreen("fields");
+        }
         else { const value = modelIndex === undefined ? text : matches[modelIndex]?.selector ?? text; if (field.type === "model" && !catalogSelectorAllowed(catalog, value)) { setError("Model is blocked by access policy"); return; } stage({ path: field.path, value: parseSettingsField(activeField, value) }); setScreen("fields"); }
         setError("");
       } catch (failure) { setError((failure as Error).message); }
@@ -392,7 +416,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
     setModelIndex(undefined);
   });
   const help = {
-    scope: "↑↓ scopes · Enter open · m THIS MACHINE · i pinned evidence · Esc close",
+    scope: "o OpenSpec health · ↑↓ scopes · Enter open · m THIS MACHINE · i pinned evidence · Esc close",
     fields: "↑↓ field · Enter edit · d restore default · p preview · a separate approval/roles · n artifact/shared mapping · u Use connection (map) · Esc scopes",
     edit: multiline ? "Type/paste · arrows move · Enter newline · Ctrl+S stage · Esc cancel" : "Type value · ↑↓ choose · Enter stage · Esc cancel",
     artifact: "Enter artifact ID · Enter add · Esc cancel",
@@ -413,6 +437,8 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
     const start = Math.max(0, scopeIndex - capacity + 1); lines = lines.slice(start, start + capacity);
   } else if (screen === "fields") {
     lines = fields.map((item, index) => {
+      if (item.type === "lifecycle" && item.path.length === 2 && item.path[1] === "actions")
+        return `${index === fieldIndex ? ">" : " "} ${item.label}`;
       const key = JSON.stringify(item.path), edit = draft[key];
       return `${index === fieldIndex ? ">" : " "} ${item.label}: ${edit ? edit.remove ? "restore default" : shown(edit.value) : shown(valueAt(document?.explicit, item.path))} · current effective ${shown(valueAt(document?.effective, item.path))}${item.reason ? ` · ${item.reason}` : ""}`;
     });
@@ -453,6 +479,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
     const start = Math.min(offset, Math.max(0, wrapped.length - capacity)); lines = wrapped.slice(start, start + capacity);
   }
   const refs = target?.references?.map(reference => `${reference.featureId}/${reference.componentId ?? "shared"}`).join(", ");
+  if (health) return <OpenSpecView snapshot={snapshot} signal={signal} target={targets[scopeIndex]} onClose={() => setHealth(false)} />;
   if (machine) return <DashboardConnectionsPanel framed={framed} root={snapshot.repository.root} signal={signal} onClose={() => setMachine(false)} onSaved={onSaved} />;
   if (framed) {
     const frame = dashboardFrame({ columns, rows,
@@ -461,7 +488,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
       filters: `${target?.path ?? selectedStoreRoot ?? "No Store selected · --store PATH"}${refs ? ` · ${refs}` : ""}`,
       error: error || (snapshot.settings?.stale ? "Stale settings inventory; refresh before saving" : document?.errors.join("; ") || target?.reason || ""),
       lines, footer: [
-        screen === "scope" ? "↑↓ Enter · p Planning & Models · m machine" : screen === "fields" ? "↑↓ fields · Enter edit · Esc back" : screen === "preview" ? preview && editable && settingsPreviewConfirmable(preview.result) ? "↑↓ scroll · Enter save · Esc cancel" : "↑↓ scroll · Esc cancel" : screen === "edit" || screen === "cell" ? multiline ? "Arrows move · Ctrl+S stage · Esc back" : "Type · ↑↓ choose · Enter · Esc back" : screen === "collection" ? "↑↓ ←→ · Enter edit · s stage · Esc" : "↑↓ scroll · Esc back",
+        screen === "scope" ? "o OpenSpec health · ↑↓ Enter · p Planning & Models · m machine" : screen === "fields" ? "↑↓ fields · Enter edit · Esc back" : screen === "preview" ? preview && editable && settingsPreviewConfirmable(preview.result) ? "↑↓ scroll · Enter save · Esc cancel" : "↑↓ scroll · Esc cancel" : screen === "edit" || screen === "cell" ? multiline ? "Arrows move · Ctrl+S stage · Esc back" : "Type · ↑↓ choose · Enter · Esc back" : screen === "collection" ? "↑↓ ←→ · Enter edit · s stage · Esc" : "↑↓ scroll · Esc back",
         screen === "scope" ? "←→ views · r refresh · q exit · m THIS MACHINE · i pinned evidence" : footer,
       ],
     });

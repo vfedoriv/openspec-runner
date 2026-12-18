@@ -126,3 +126,13 @@ test("quiescent runner checks/setup draft can be saved before ordered manifest c
   git(f.storeRoot, "add", "runner/features/product/manifest.yaml"); git(f.storeRoot, "commit", "-m", "Align manifest setup");
   assert.doesNotThrow(() => f.c.approvalPreview({ contract }));
 });
+
+test("lifecycle reservation observes the Store settings guard", async t => {
+  const { sharedOwner, startQueue } = await import("../dist/lifecycle-journal.js");
+  const { buildQueue } = await import("../dist/lifecycle-actions.js");
+  const f = await deliveredStoreFixture(t, ["api"]);
+  const owner = sharedOwner(f.c.store, f.head());
+  const q = buildQueue(owner.scope, "apply", "before", [{ mode: "auto", title: "Sync", id: "update", instructions: "Check" }]);
+  mutation.withStoreSettingsMutation(f.c.store.root, () => assert.throws(() => startQueue(owner, q), /lock/i));
+  assert.equal(f.head(), owner.expectedHead);
+});

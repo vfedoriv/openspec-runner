@@ -759,3 +759,194 @@ Public lifecycle operations append their own history; preview and launch dry-run
 create no attempts or jobs. Observations cover local authoritative refs, registered
 checkouts and explicitly mapped repositories; unavailable remote evidence cannot
 be inferred as safe or silently omitted from affected work.
+
+## Lifecycle decisions and recovery
+
+The planning session owns creation. The coordinator owns Apply and archive.
+These commands record consent and outcomes. They never execute action text
+or contact a tracker. Explicit previews may refresh OpenSpec caches or require
+credentials. History and status are offline.
+
+### Starting and advancing
+
+```sh
+openspec-runner lifecycle start demo --kind create --operation plan-1 --dry-run --json
+openspec-runner lifecycle start demo --kind create --operation plan-1 --confirm "$TOKEN" --json
+openspec-runner lifecycle advance demo --operation plan-1 --dry-run --json
+```
+
+For a new change, locate the installed upstream creation skill first. If it is
+missing, stop and restore it. Include the same optional `--schema NAME` or
+`--preset NAME` in both start calls. Resolve each pending action below.
+Preview and confirm advance after resolving the before list. Only a fresh
+`"status": "create"` grants creation once. Use the selected upstream workflow,
+skipping actions already handled. Record the outcome by previewing and
+confirming advance with `--outcome created` or `--outcome failed`. Inspect
+an interrupted call before reporting. A directory alone proves nothing.
+Wait for clear before writing the next unfinished artifact.
+
+```sh
+openspec-runner lifecycle start demo --kind apply --operation work-1 --dry-run --json
+openspec-runner lifecycle start demo --kind apply --operation work-1 --confirm "$TOKEN" --json
+openspec-runner lifecycle advance demo --operation work-1 --dry-run --json
+```
+
+Use the token returned by each matching preview. After approval, use one
+Apply ID across batches and retries. A deliberate new session gets a fresh ID.
+An already complete plan offers only completed actions. If integration succeeded
+but the client disconnected, advance the current ID to recover the follow-up.
+In linked mode assignment starts the shared and component queues under the
+current approval. Resolve the reported gate and refresh the assignment preview.
+Workers import evidence. Canonical acceptance releases the component follow-up.
+The final mapped shared checkbox releases the shared follow-up. After a
+disconnect inspect `coordination status`. If a canonical update committed before
+its completion queue was recorded, `lifecycleRecovery` lists the exact
+`lifecycle advance` preview. Confirm it against the same HEAD. Do not repeat
+acceptance or merge.
+
+### Archive recovery
+
+Review and approve archive scope first. A before pause exits 1. A pending
+follow-up after a verified move returns success. Inspect the pending key,
+resolve the action, then resume `feature archive demo --json` locally.
+For a Store use `coordination archive-inspect FEATURE --operation ID --store
+CHECKOUT --map MAP --json`. Use lifecycle history on the shared change with
+`--store CHECKOUT --feature FEATURE --expected-head CURRENT_SHA` and pass
+those same options on decisions, refreshing HEAD after each publication.
+Resume archive-prepare with the **original** operation ID, record ID, expected
+HEAD, scope and token. The journal tracks receipt commits. Any other HEAD
+requires inspection. If a move was interrupted at running, inspect the retained
+checkout and use archive-recover only for verified moved output. Keep all
+approved files unchanged. Preparation and delivery require separate evidence.
+
+### Optional runner hooks
+
+In the selected project's `openspec/config.yaml`, a suggestion can ask the
+coordinator to summarize a completed review, including any blockers.
+
+```yaml
+lifecycle:
+  actions:
+    review-summary:
+      title: Summarize this review
+      description: Draft a short summary for the team
+      instructions: Summarize the findings and verification evidence for the operator. Do not publish.
+  triggers:
+    - on: custom.runner.review.completed
+      action: review-summary
+      mode: suggest
+```
+
+OpenSpec 2.3.0 and 2.4.0 support project hooks. On 2.4.0 the selected
+preset's triggers come first. Explicit schema selection uses project actions
+alone. Review changed instructions and renew approval before new work.
+Only configured events from the approved snapshot can produce a queue.
+
+| Hook | Evidence |
+|---|---|
+| `custom.runner.plan.approved` | Confirmed managed plan token or shared approval ID |
+| `custom.runner.task.failed` | Failed attempt with a confirmed worker exit, including a late failure after a success report |
+| `custom.runner.integration.completed` | Task attempt and canonical integration commit after checks |
+| `custom.runner.review.completed` | Completed review job with a successful exit or a recorded tuple review |
+| `custom.runner.repair.exhausted` | Approval token and blocking review at the repair limit |
+| `custom.runner.delivery.completed` | Shared feature, approval and digest of the complete dependency-valid delivery tuple at the last recorded merge |
+
+Status, list and history only observe evidence. In `lifecycle list demo --json`,
+`runnerEvents` describes observations and ordered actions. Match the
+`operationId` to `operations` for decisions and claims. If the event with
+`next: true` has no operation yet, reserve it with the following commands.
+Use the operation ID from the event and the token from the preview.
+
+```sh
+node bin/openspec-runner.js lifecycle advance demo --operation "$ID" --dry-run --json
+node bin/openspec-runner.js lifecycle advance demo --operation "$ID" --confirm "$TOKEN" --json
+```
+
+Finish built-in actions for the transition first. For shared hooks select
+the shared change and pass the Store, feature and current HEAD on every call.
+Follow the decision steps below in trigger order. A failed notification
+leaves the original integration, review and delivery evidence intact.
+Local completion, archive and shared final approval never imply a merge.
+
+### Recording decisions
+
+```sh
+node bin/openspec-runner.js lifecycle history demo --json
+node bin/openspec-runner.js lifecycle list demo --json
+```
+
+For example, history on a checkout with no reservations returns
+
+```json
+{
+  "change": "demo",
+  "operations": []
+}
+```
+
+Each operation includes its revision and either a pending action or
+`pending: null`. History also includes ordered events. Copy the entire pending
+`key` and numeric `revision` into a JSON file and add an `actor` label.
+Add only the fields for the command in the table. Actor labels identify the
+coordinator's recorded claims. The label alone does not authenticate a person.
+Record a user's actual answer before accepting a suggestion.
+
+| Command | Additional JSON fields | Effect |
+|---|---|---|
+| decide | `"decision": "accept"` or `"decision": "decline"` | Make the suggestion ready or advance past it |
+| claim | None | Reserve the first ready action and return its private instructions once |
+| report | `"outcome": "done"` or `"outcome": "failed"`, plus `"evidence": "issue-42"` | Record the claimant's result |
+| recover | `"resolution": "confirm-done"`, `"skip"` or `"retry"`, plus `"evidence": "issue-42"` and `"reason": "verified-existing-update"` | Resolve an interrupted claim or failure |
+
+Use short, nonsecret reference IDs for actor, evidence and reason. Start with
+an ASCII letter or digit and use at most 96 characters including letters,
+digits and `._@#-`. Keep transcripts, credentials and paths out of these fields.
+
+```sh
+node bin/openspec-runner.js lifecycle decide demo --operation apply --file decision.json --dry-run --json
+node bin/openspec-runner.js lifecycle decide demo --operation apply --file decision.json --confirm "$TOKEN" --json
+```
+
+Use the top-level token from that exact dry run for `TOKEN`. The pending
+token describes the current state only. Repeat the preview and confirmation
+with a fresh file for each command. Stale answers exit 1. Keep successful
+claim output private. The coordinator must check authorization before acting.
+
+If a tracker update may have succeeded before a crash, inspect history and
+the tracker first. Leave the claim pending while the outcome is unknown.
+Use `recover` with `confirm-done` and the existing update reference if verified.
+Use `skip` when the instruction permits continuing, or `retry` only after
+checking that repeating is safe. Recovery records uncertainty before resolving
+an interrupted claim. Retry makes the action ready for a separate claim.
+A receipt cannot guarantee exactly-once delivery to an external service.
+
+For shared operations add `--store CHECKOUT --feature ID --expected-head SHA`
+to every receipt command. Use the shared change for coordinator-owned Apply
+and archive queues, including component targets. Include both `--component ID`
+and `--assignment ID` only for a queue scoped to that active assignment.
+Use the current committed Store HEAD and refresh it after each publication.
+The checkout that created the feature manifest holds a private marker for
+starting new operations. Cloning or replaying a manifest does not copy that
+authority. Stores created before this protocol have no marker and cannot
+start new shared queues. They retain their existing coordination behavior.
+Only the selected checkout may issue instructions. Other clones can inspect
+published state offline. Synchronize both checkouts before an explicit
+coordinator handoff. The integration API requires both paths to be accessible
+together and rejects outstanding claims or uncertainty. If interrupted
+between checkouts, resume with the same destination, HEAD and revision. If a publication is
+uncertain, preserve the private journal and reconcile the exact intent with
+the committed record before resuming. Never delete a journal to force a retry.
+
+## Reviewing preset changes
+
+Review the current planning checkout, active changes, assignment pins and pending approvals before changing a collection. Use OpenSpec 2.4.0 and run the chosen command manually in that checkout. These examples can write files.
+
+| Intent | Upstream command | Review |
+|---|---|---|
+| Link a folder | `openspec preset add team ../collection` | Check config, schema selection and whether other machines can resolve the folder. |
+| Advance linked Git sources | `openspec preset update` | Check every changed revision and effective rule before renewing approvals. |
+| Extract local settings | `openspec preset extract team ../collection` | Inspect the destination collection, project config and metadata across all active changes. |
+
+Run `git status --short` and `git diff` in each affected checkout. Include new files in the review. Refresh health and inspect `openspec-runner plan diff CHANGE --refresh --json` per change. Commit reviewed inputs, renew approvals, and replace stale assignments before resuming work. Refresh missing workflow skills separately using the tools and scope supported by `openspec init --help`.
+
+For a local override use the OpenSpec editor or `openspec-runner store-settings --store PATH --kind openspec --file PATCH --dry-run --json`. Review the target, diff and affected features. Replace `--dry-run` with `--confirm TOKEN` for the same patch. For Git sources supply `--preset-map FILE` on both calls with the repository identity mapped to a local clone containing the pinned commit. Local actions must use distinct IDs from inherited actions. Each trigger references an action declared in the same source. Saving never edits preset sources or advances Git HEAD.

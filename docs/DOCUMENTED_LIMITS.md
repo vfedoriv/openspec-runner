@@ -10,12 +10,53 @@ Shared recovery notes reflect `a826c6b` plus the retirement and nested-archive
 changes recorded in [shared recovery verification](SHARED_RECOVERY_VERIFICATION.md).
 See the [maintenance priorities](maintenance-priorities.md) for recommended next work.
 
+## Delivery evidence
+
+[Delivery reports](delivery-summary-guide.md#inspect-delivery-evidence) expose
+recorded outcomes. Missing historical policy, check receipts or explicit task
+links remain gaps. A successful worker exit alone cannot establish which checks
+ran. Reports omit command arguments, action prompts and free-form verification
+text. Store records can establish a merged tuple without retaining local logs.
+
+## Advisory planning conflicts
+
+[Conflict scans](team-workflow.md#review-overlapping-changes) only compare explicit evidence. They cannot establish mergeability or detect semantic contradictions in differently worded requirements. Scans stop at 200 changes, 1 MiB per file or 32 MiB overall. Store reads include approval and freshness evidence in this budget. Legacy plans whose committed fingerprints cannot be reconstructed appear as gaps. Check coverage and rerun after changes to the plans, machine map or checkouts.
+
+## Runner hooks — 2026-12-17
+
+[Runner hooks](team-workflow-reference.md#optional-runner-hooks) require a
+configured trigger and a verified instruction snapshot. Older approvals
+do not acquire actions retroactively. Only a recorded final component merge
+for a dependency-complete shared tuple supplies delivery evidence. Local
+archive and branch publication remain separate operator responsibilities.
+
+## Lifecycle receipts — 2026-12-16
+
+The [receipt commands](team-workflow-reference.md#lifecycle-decisions-and-recovery)
+operate on queues reserved by a coordinator. They do not run actions.
+Handoff requires both synchronized checkouts to be accessible together.
+A lost report requires inspection and explicit recovery. The runner cannot
+guarantee exactly-once delivery to a tracker.
+
 ## Planning drift — 2026-12-13
 
 [Plan diff](user-guide.md#explain-planning-drift) reports advisory impact.
 Passive reads cannot establish external freshness. A mismatched historical
 fingerprint or corrupt inventory leaves a visible evidence gap. Store comparisons
 use committed inputs and exclude uncommitted edits in the Store checkout.
+
+## Dedicated Store checkouts — 2026-12-16
+
+[Binding changes](store-only-workflow.md#dedicated-planning-checkouts) require
+OpenSpec 2.4.0 with both JSON commands, an explicit Git planning project and
+canonical absolute paths. The project must already request a dedicated Store.
+Matching metadata alone cannot prove that two clones belong to the same repository.
+Check the configured repository IDs, shared Git directory or origin. Direct clones
+of the registered checkout are supported. The runner uses local tracking refs for
+ahead counts. It does not contact remotes or transfer a running assignment.
+Other tools can change the binding outside the runner lock. Inspect partial
+effects before retrying. [Linux verification](verification/2026-12-16-dedicated-store-checkouts.md)
+does not establish Windows behavior.
 
 ## Nested planning preservation — 2026-12-12
 
@@ -25,6 +66,8 @@ or unbound Store checkouts still contain user work. Nested `.git` directories or
 files, nonempty `openspec/.local` directories, redirected entries, special files,
 and unreadable entries block automatic and forced removal. The registered
 worktree's own root `.git` file is expected. Empty `.local` directories are allowed.
+The sole exception for nonempty `.local` is a regular `.gitignore` containing
+only the OpenSpec 2.4 generated asterisk and newline after unbind.
 The same check protects temporary committed Store validation trees after external
 OpenSpec inspection. A blocked temporary tree remains at the diagnostic path.
 
@@ -37,7 +80,7 @@ just to pass the check. The pre-removal scan reduces preview drift; it cannot
 provide an atomic filesystem snapshot against concurrent writers, so stop writers
 before manual recovery or removal.
 
-The disposable eight-scenario Store smoke driver records the CLI version on each
+The disposable Store smoke driver (eight common scenarios and one 2.4-only check) records the CLI version on each
 result and records Node, host platform and isolated configuration, data, cache,
 registry override and home paths. Run it separately with each installed CLI on
 each target platform; passing simulated tests alone does not establish upstream
@@ -350,9 +393,22 @@ Preset execution requires verified OpenSpec 2.4.0 and compatible numbered
 SHA; the runner never infers a private OpenSpec cache. Mutable folders are inspected
 and rechecked locally. Portable Store folders must be committed inside their
 selected planning project and resolve equivalently in scratch/archive projects.
-Lifecycle actions remain blocked pending their dedicated workflow rollout.
+Create, Apply and archive use [coordinator decisions](team-workflow-reference.md#lifecycle-decisions-and-recovery).
+The planning session must locate the installed creation skill and report the
+creation outcome. OpenSpec 2.3.0 rejects `instructions create --schema NAME`
+before creation. Use the project default when appropriate or use 2.4.0 for
+explicit selection. The runner preserves structured errors and never falls
+back from a rejected lifecycle configuration.
 
 External freshness is established at explicit operation boundaries. Passive views
 and worker replay use captured data; they do not refresh links. All participating
 runners must understand optional instruction snapshots before a project opts in.
 See [the Linux verification scope](verification/2026-12-13-openspec-presets.md).
+
+## OpenSpec dashboard health
+
+Only explicit inspections contact OpenSpec. The cached report cannot authorize edits. Skill detection checks the project and home under `.agents`, `.claude` and `.codex`. Custom locations may require manual verification. Git-linked settings writes need a verified local source via CLI `--preset-map`. Preset handoffs show possible effects and known paths, with no prediction of the exact upstream diff. Review the real checkout after running a command.
+
+## Execution profiles
+
+[Execution templates](model-policy-guide.md#execution-templates) expand only during explicit planning. Model references are scoped to Codex, Claude and Copilot CLI. Concurrency is project-wide. Applying a template cannot relax managed review or replace a pinned worker's settings.

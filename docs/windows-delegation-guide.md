@@ -83,3 +83,17 @@ The Windows suite passed 303 tests with 122 skips. Its controlled delegated
 fixture exercised interrupted import, task integration, review, repair, and
 export. The Linux suite passed 404 tests with 24 skips. Package dry run
 included the Windows protection helper.
+
+## Dedicated Store planning sessions
+
+Follow the [dedicated checkout procedure](store-only-workflow.md#dedicated-planning-checkouts)
+with OpenSpec 2.4.0. Use canonical Windows directories without junctions, for example
+`{"kind":"bind","project":"C:\\work\\planning","path":"C:\\work\\team-session"}`.
+Keep this pointer out of delegated code clones. Run `openspec context --json` from
+the planning project to verify the selected checkout.
+
+Before unbinding, retire assignments with their original coordinator and preserve
+dirty files, detached commits and unpushed branches in the checkout itself. Use
+`{"kind":"unbind","project":"C:\\work\\planning"}` with a fresh preview token.
+Verify and move retained data separately before removing the parent worktree.
+All linked worktrees of one code clone still share its execution lease.

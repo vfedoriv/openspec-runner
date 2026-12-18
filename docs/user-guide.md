@@ -489,3 +489,15 @@ mappings, guidance and task/role tuples before separate approval. The
 [model policy guide](model-policy-guide.md) documents CLI scopes, capability
 limits, checked examples and current-v2 regeneration/reapproval requirements.
 Existing attempts/imports retain approved pins after policy edits.
+
+### Inspect OpenSpec health
+
+Run `openspec-runner doctor --openspec --change demo --update-preview --json` for a planning-only report. Omit `--update-preview` to skip the upstream dry run. Explicit reads may populate caches or need credentials. The command never installs skills, starts agents or applies an update. Errors set exit code 1 while retaining the other rows.
+
+Example row from OpenSpec 2.4.0 (excerpt)
+
+```json
+{"id":"update","status":"ok","summary":"0 changes, 0 failures, prompts: true"}
+```
+
+Missing `asks` means unknown. A false value can accompany failures. Use `--store PATH` and optionally `--component ID` to select a planning project. Add `--feature ID --assignment ID` for imported component evidence from the implementation checkout. Use `--preset-map FILE` for pinned Git collections. Check the reported root and run the suggested plan diff or lifecycle history command before making decisions.

@@ -13,7 +13,8 @@ import { git, json, repository } from "./system.js";
 import type { MergeInput } from "./coordination-delivery.js";
 import { resolveBoundExecutionContext } from "./execution-context.js";
 
-export const linkedHelp = `coordination <action> <feature> --store CHECKOUT --map MAP [--json]
+export const linkedHelp = `Shared lifecycle options: --store CHECKOUT --feature ID --expected-head SHA [--component ID --assignment ID]
+coordination <action> <feature> --store CHECKOUT --map MAP [--json]
   init --file MANIFEST | status [--revision SHA]
   inspect --kind approval|assignment|submission|event --record ID [--revision SHA]
   approve [--references FILE] [--contract-revision SHA] --approved-by LABEL
@@ -268,7 +269,11 @@ export async function linkedCommand(args: string[]): Promise<unknown> {
         const input = { scope: file<ArchiveScope>(v) };
         if (dryRun) result = c.archivePreview(input);
         else if (action === "archive-approve") result = c.approveArchive({ ...input, ...identity(v), token: value(v, "confirm"), approvedBy: value(v, "approved-by") });
-        else result = { records: c.prepareArchive({ ...input, ...identity(v), token: value(v, "confirm") }) };
+        else {
+          const prepared = c.prepareArchive({ ...input, ...identity(v), token: value(v, "confirm") });
+          result = Array.isArray(prepared) ? { records: prepared } : prepared;
+          if (!Array.isArray(prepared) && prepared.lifecycle.status === "pending" && prepared.lifecycle.key.hook.endsWith(".before")) process.exitCode = 1;
+        }
         break;
       }
       case "archive-inspect": result = c.inspectArchivePreparation({ operationId: value(v, "operation") }); break;

@@ -66,7 +66,7 @@ use the `$skill-name` mention syntax.
 
 ## Documentation
 
-See [Store dashboard screen examples](docs/dashboard-guide.md#store-settings-screen-examples) for the six-view tab strip, framed Store scope/editor/preview and THIS MACHINE connection form.
+See [Store dashboard screen examples](docs/dashboard-guide.md#store-settings-screen-examples) for the seven-view tab strip, framed Store scope/editor/preview and THIS MACHINE connection form.
 
 The [documentation index](docs/README.md) links the user guides, references, and
 workflow diagrams. Start with the [user guide](docs/user-guide.md) for the current
@@ -975,7 +975,7 @@ openspec-runner presets inspect demo --preset-map /path/to/preset-map.json --jso
 
 A folder inspection returns `schema`, `preset`, `taskPath`, `instructionDigest`
 and `provenance` with a logical collection ID and content digest. A legacy project
-without preset declarations retains its existing identities and has no instruction
+without preset or lifecycle declarations retains its existing identities and has no instruction
 snapshot. Inspection and approval may populate OpenSpec caches or require its
 credentials; dashboard collection, history and worker replay stay offline.
 
@@ -990,7 +990,10 @@ machine, not a replacement of published snapshot data.
 An external folder edit invalidates the confirmation token even if the Git plan
 fingerprint stays unchanged. Reconcile, review and renew approval; accepted task
 IDs and historical settings remain intact. Numbered checkboxes in `tasks.md` are
-required. Lifecycle actions remain blocked pending the lifecycle workflow rollout.
+required. For changes with lifecycle actions, follow the
+[coordinator workflow](docs/team-workflow-reference.md#lifecycle-decisions-and-recovery)
+before creation, task launch or archive. Launch batches share a confirmed Apply
+operation. Only the owning session handles action instructions.
 
 ### Managed feature approval settings
 
@@ -1789,11 +1792,12 @@ change and associated imported assignments. Supply `--store` and `--map` togethe
 paths resolve from the current directory and retain existing identity/map checks.
 
 The interactive dashboard refreshes every two seconds through one asynchronous
-collector, keeping keyboard input available while it reads. Its six views are
+collector, keeping keyboard input available while it reads. Its seven views are
 Overview (counts and current work), Attention (blockers and data errors), Features
 (tasks, dependencies, settings and lifecycle evidence), Sessions (attempts,
 reports, identities, saved terminals and activity), Assignments (component
 owners, coordination revisions and assignment/submission/acceptance/delivery),
+Planning (model policy, guidance, task and role assignments),
 and Store (explicit scopes, typed editors, exact previews and THIS MACHINE connections).
 Completed, integrated, accepted and delivered states remain distinct.
 
