@@ -13,3 +13,16 @@ export function renderNarrative(narrative: SummaryNarrative): string {
   return Object.entries(narrative.sections).map(([name, claims]) => `## ${name}\n\n${claims.length ? claims.map(c =>
     `- ${c.expectedBenefit ? "Expected benefit: " : ""}${c.text} [${c.evidenceIds.join(", ")}]`).join("\n") : "No supported evidence supplied."}`).join("\n\n") + "\n";
 }
+
+export function renderDeliveryReport(report: import("./delivery-report.js").DeliveryReport): string {
+  const lines = ["# Delivery report", "", "Report " + report.digest, "Source " + report.summaryDigest];
+  for (const section of ["scope", "requirement links", "integrated work", "checks", "review and repair", "approved inputs", "actions", "risks", "delivery"]) {
+    const rows = report.rows.filter(r => r.section === section);
+    lines.push("", "## " + section[0].toUpperCase() + section.slice(1), "");
+    if (!rows.length) lines.push("No recorded evidence.");
+    for (const row of rows) lines.push("- " + row.claim + " (" + row.authority + ") " + row.refs.map(id => "`" + id + "`").join(" "));
+  }
+  lines.push("", "## Coverage gaps", "", ...report.gaps.map(g => "- " + g), "", "## Reference index", "");
+  for (const r of report.references) lines.push("- " + [r.id, r.repository, r.commit, r.path, r.recordId].filter(Boolean).map(v => "`" + v + "`").join(" "));
+  return lines.join("\n") + "\n";
+}

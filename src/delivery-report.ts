@@ -26,7 +26,13 @@ const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 
 export function deliveryReportDigest(report: Omit<DeliveryReport, "digest">) {
   const { version, subject, summaryDigest, rows, references, gaps } = report;
-  return stableDigest({ value: { version, subject, summaryDigest, rows, references, gaps } });
+  const ids = new Set(references.map(r => r.id));
+  if (ids.size !== references.length) throw new Error("Duplicate delivery reference");
+  if (rows.some(r => !r.refs.length || r.refs.some(id => !ids.has(id)))) throw new Error("Unknown delivery reference");
+  const ordered = rows.map(({ section, claim, authority, refs }) => ({ section, claim, authority, refs: [...refs].sort() }))
+    .sort((a, b) => compare(JSON.stringify(a), JSON.stringify(b)));
+  return stableDigest({ value: { version, subject, summaryDigest, rows: ordered,
+    references: [...references].sort((a, b) => compare(a.id, b.id)), gaps: [...gaps].sort() } });
 }
 
 class Projection {

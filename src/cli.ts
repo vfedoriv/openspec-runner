@@ -72,10 +72,12 @@ feature <action> <change>      Manage an opt-in feature lifecycle
   recover --attempt ID        Record a provably stopped/interrupted job; never redispatch
 dashboard [--change NAME] [--store PATH --map FILE] [--once] [--json]
 summary CHANGE [--task ID] [--json]  Inspect a saved delivery summary
+summary CHANGE [--task ID] --delivery-report [--export DIRECTORY] [--json]
   --refresh | --export DIRECTORY     Generate basic output or export portable files
 summary publish CHANGE --source DIGEST --file NARRATIVE [--expected-revision HASH]
 summary CHANGE --presentation-brief DIRECTORY --audience TEXT [--provider-config FILE] [--assets FILE]
 coordination summary FEATURE --store PATH --map FILE [--json]
+coordination summary FEATURE --store PATH --map FILE --delivery-report [--export DIRECTORY] [--json]
 validate <change> [--json]      Validate task metadata and OpenSpec readiness
 status <change> [--json]        Inspect dependencies, attempts, and session locations
 launch <change> --tasks IDS     Launch exactly these comma-separated task numbers

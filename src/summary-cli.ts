@@ -1,10 +1,12 @@
+import { collectDeliveryReport } from "./delivery-report.js";
+import { renderDeliveryReport } from "./summary-render.js";
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createPresentationBrief, readPresentationProvider } from "./presentation-brief.js";
 import { resolveSummary, ensureSummary } from "./summary-service.js";
-import { readSummary, publishNarrative, exportSummary } from "./summary-store.js";
+import { readSummary, publishNarrative, exportSummary, exportDeliveryReport } from "./summary-store.js";
 import { summaryDigest } from "./summary-evidence.js";
 import type { SummaryHandle, SummaryRequest } from "./summary-types.js";
 import { resolveBoundExecutionContext } from "./execution-context.js";
@@ -15,7 +17,7 @@ export function formatSummaryResult(handle: SummaryHandle): string {
 export function summaryCommand(options: { cwd: string; args: string[] }): void {
   const shared = options.args[0] === "coordination";
   const { values: v, positionals: p } = parseArgs({ args: options.args, allowPositionals: true, options: {
-    json: { type: "boolean" }, task: { type: "string" }, refresh: { type: "boolean" }, export: { type: "string" },
+    "delivery-report": { type: "boolean" }, json: { type: "boolean" }, task: { type: "string" }, refresh: { type: "boolean" }, export: { type: "string" },
     "input-digest": { type: "string" }, source: { type: "string" }, file: { type: "string" }, "expected-revision": { type: "string" },
     publish: { type: "boolean" }, store: { type: "string" }, map: { type: "string" },
     feature: { type: "string" }, component: { type: "string" }, assignment: { type: "string" },
@@ -26,12 +28,22 @@ export function summaryCommand(options: { cwd: string; args: string[] }): void {
   if (!name || p.length !== (shared || publish ? 3 : 2)) throw new Error("Use summary CHANGE or summary publish CHANGE");
   if (shared && (v.task || v.feature || v.component || v.assignment) || !shared && (v.map || v.publish)) throw new Error("Invalid local/shared summary options");
   if (!shared && (v.store || v.feature || v.component || v.assignment) && (!v.store || !v.feature || !v.component)) throw new Error("Store component summary requires --store, --feature and --component");
+  if (v["delivery-report"] && (v.refresh || publish || v["presentation-brief"] !== undefined)) throw new Error("Summary modes are mutually exclusive");
   if ([!!v.refresh, !!v.export, publish, !!v["presentation-brief"]].filter(Boolean).length > 1) throw new Error("Summary modes are mutually exclusive");
   if (!v["presentation-brief"] && (v.audience || v.assets || v["provider-config"])) throw new Error("Presentation options require --presentation-brief");
   if (!publish && (v.source || v.file || v["expected-revision"] || v["input-digest"])) throw new Error("Publishing options require publish mode");
   if (shared && (!v.store || !v.map)) throw new Error("Shared summary requires --store and --map");
   const execution = !shared && v.store ? resolveBoundExecutionContext({ implementationRoot: options.cwd, storeRoot: v.store, featureId: v.feature!, componentId: v.component!, assignmentId: v.assignment, change: name }) : undefined;
   const request: SummaryRequest = shared ? { cwd: options.cwd, featureId: name, store: v.store!, map: v.map! } : { cwd: options.cwd, change: name, task: v.task, execution };
+  if (v["delivery-report"]) {
+    const report = collectDeliveryReport(request);
+    if (v.export !== undefined) {
+      const exported = exportDeliveryReport({ directory: v.export, report, currentSource: () => collectDeliveryReport(request).digest });
+      console.log(JSON.stringify(exported, null, 2));
+    } else if (v.json) console.log(JSON.stringify(report, null, 2));
+    else process.stdout.write(renderDeliveryReport(report));
+    return;
+  }
   const { stateDir, bundle } = resolveSummary(request);
   let handle = readSummary({ stateDir, subject: bundle.evidence.subject, sourceDigest: bundle.digest });
   let result: unknown;
