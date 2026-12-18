@@ -1777,3 +1777,17 @@ Read the review row from left to right. The role had no draft value and
 the `checks` profile proposes `demo-review` at high effort. Enter opens
 the approval review. If the review instead offers a project-wide
 `runner.yaml` patch, inspect that file and its project scope first.
+
+### Inspect delivery evidence
+
+Select a completed feature or task, open row actions with `a`, and choose
+**Inspect delivery evidence**. The details show the exact scoped command,
+archive stage, saved summary freshness, verification sources, coverage gaps
+and reference IDs. **Display delivery report command** gives the JSON command
+for use outside the dashboard. Reopen inspection after a Store delivery.
+Changing connections clears the previous details.
+
+Passive refresh reads summary handles. Inspection runs only when selected.
+If a report export fails, retry the scoped command with `--export` and a fresh
+directory. Leave implementation, review and archive untouched.
+See the [delivery summary guide](delivery-summary-guide.md#inspect-delivery-evidence).

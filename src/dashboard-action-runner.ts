@@ -1,3 +1,5 @@
+import { deliveryPanel } from "./dashboard-view.js";
+import { renderDeliveryReport } from "./summary-render.js";
 import type { PolicyHarness } from "./model-policy-types.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, statSync, existsSync, readdirSync } from "node:fs";
@@ -559,6 +561,19 @@ export async function runDashboardAction(options: {
       }
     }
     const output = await dashboardChild(process.execPath, [entry, ...command], snapshot.repository.root, signal, trusted.kind === "change");
+    if (suffix === "delivery-report") {
+      const report = JSON.parse(output.stdout);
+      const handle = [...snapshot.features, ...snapshot.tasks].find(row => row.id === target.id)?.deliverySummary;
+      const panel = deliveryPanel(report, handle?.sourceDigest);
+      return { command, text: [
+        shellCommand(["openspec-runner", ...command]),
+        "Stage · " + (panel.stage ?? "unknown"),
+        "Saved summary · " + panel.freshness,
+        "Verification · " + (panel.verification.join(", ") || "unknown"),
+        "Coverage gaps · " + panel.gaps.length,
+        renderDeliveryReport(report),
+      ].join("\n") };
+    }
     if (trusted.id === "project:models" || trusted.id.startsWith("project:catalog:")) {
       const catalog = JSON.parse(output.stdout).catalog as Awaited<ReturnType<typeof import("./model-catalog.js").modelCatalog>>;
       const entries = catalog.entries.map(entry => [

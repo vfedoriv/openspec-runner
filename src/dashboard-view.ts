@@ -280,3 +280,19 @@ export function preserveActivityOffset(previous: ActivityEntry[], next: Activity
   // Retention or a changed search can remove the anchor; remain within available history.
   return Math.max(0, Math.min(offset, activityLineCount(next, expanded) - 1));
 }
+
+export function deliverySelection(snapshot?: DashboardSnapshot, target?: string) {
+  const task = snapshot?.tasks.find(t => t.id === target);
+  const feature = snapshot?.features.find(f => f.id === (task?.featureId ?? target));
+  return JSON.stringify([snapshot?.repository.root, snapshot?.storeContext, feature?.executionScope, feature?.summaryCommand]);
+}
+
+export function deliveryPanel(report: import("./delivery-report.js").DeliveryReport, savedDigest?: string) {
+  const stage = report.rows.find(r => r.section === "delivery" && /^archive-(pending|prepared|delivered)$/.test(r.claim))?.claim
+    ?? report.rows.find(r => r.section === "scope" && r.refs.includes("result"))?.claim;
+  return {
+    stage, gaps: report.gaps,
+    freshness: !savedDigest ? "unavailable" : savedDigest === report.summaryDigest ? "current" : "superseded",
+    verification: [...new Set(report.rows.filter(r => r.section === "checks").map(r => r.authority))],
+  };
+}

@@ -86,6 +86,8 @@ function unscopedActionsFor(snapshot: DashboardSnapshot, targetId: string): Dash
   if (feature?.summaryCommand && !session && !assignment) {
     const argv = [...feature.summaryCommand, ...(task ? ["--task", task.task.id] : [])];
     form("summary-read", "View saved summary", "check", argv, [], staleSource);
+    form("delivery-report", "Inspect delivery evidence", "check", [...argv, "--delivery-report"], [], staleSource);
+    add("delivery-command", "Display delivery report command", "command", undefined, [...argv, "--delivery-report", "--json"]);
     form("handoff-summary-refresh", "Refresh summary", "change", [...argv, "--refresh"], [], staleSource);
     form("handoff-summary-export", "Export summary", "change", [...argv], ["destination"], staleSource);
     form("handoff-summary-brief", "Create presentation brief", "change", [...argv], ["destination", "audience", "providerFile", "assetsFile"], staleSource);

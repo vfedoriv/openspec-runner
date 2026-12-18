@@ -262,7 +262,7 @@ function shared(p: Projection, request: Extract<SummaryRequest, { featureId: str
     review.verification.forEach((c, i) => p.add("checks", "Final check " + (i + 1) + " exit " + c.exitCode, "store-record", ref));
     for (const finding of review.findings) p.add("risks", "Reported finding " + token(finding.id), "store-record", ref);
   }
-  p.add("delivery", "Shared completion. Archive " + status.archive, "store-record", completed);
+  p.add("delivery", status.archive === "archived" ? "archive-delivered" : "archive-" + status.archive, "store-record", completed);
   for (const e of events) {
     if ((e.type !== "archive-prepared" && e.type !== "archive-delivered") || e.completionEventId !== completion.id) continue;
     const target = e.componentId ? token(e.componentId) : "store";
