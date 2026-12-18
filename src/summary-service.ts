@@ -7,11 +7,11 @@ import type { SummaryBundle, SummaryHandle, SummaryRequest } from "./summary-typ
 import { Runner } from "./runner.js";
 import type { ExecutionContext } from "./execution-context.js";
 
-export function resolveSummary(request: SummaryRequest): { stateDir: string; bundle: SummaryBundle } {
+export function resolveSummary(request: SummaryRequest, selected?: (record: import("./coordination-state.js").SubmissionRecord) => void): { stateDir: string; bundle: SummaryBundle } {
   if ("featureId" in request) return { stateDir: repository(request.store).stateDir, bundle: collectSharedSummary(request) };
   const repo = new Runner(request.cwd, undefined, request.execution).repo;
   const delegated = !request.task && readComponentBinding({ stateDir: repo.stateDir, change: request.change });
-  return { stateDir: repo.stateDir, bundle: delegated ? collectComponentSummary(request) : collectLocalSummary(request) };
+  return { stateDir: repo.stateDir, bundle: delegated ? collectComponentSummary(request, selected) : collectLocalSummary(request) };
 }
 export function ensureSummary(request: SummaryRequest): SummaryHandle { return saveSummary(resolveSummary(request)); }
 export function safeSummary(request: SummaryRequest): SummaryHandle {

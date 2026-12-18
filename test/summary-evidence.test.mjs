@@ -6,23 +6,7 @@ import { featureFixture, git } from "./helpers/feature-fixture.mjs";
 import { collectLocalSummary, summaryDigest, summarySubjectKey } from "../dist/summary-evidence.js";
 import { saveFeature } from "../dist/feature-state.js";
 
-function integratedFixture(t) {
-  const f = featureFixture(t);
-  const base = git(f.root, "rev-parse", "HEAD");
-  git(f.root, "commit", "--allow-empty", "-m", "Implementation");
-  const commit = git(f.root, "rev-parse", "HEAD");
-  git(f.root, "commit", "--allow-empty", "-m", "Integrate task\n\nopenspec-runner:attempt-1");
-  const head = git(f.root, "rev-parse", "HEAD");
-  const workspace = { branch: "main", path: f.root, base };
-  const report = { attempt: "attempt-1", task: "1.1", session: "fixture", outcome: "completed", commit,
-    summary: "Users can inspect output", verification: ["Worker checked output"] };
-  f.r.save({ version: 2, batches: [{ id: "batch", harness: "codex", attempts: ["attempt-1", "failed-2"] }], change: "demo", fingerprint: "fixture-plan", integration: workspace, head, baseline: [],
-    attempts: [{ ...workspace, id: "attempt-1", task: "1.1", description: "Produce output", fingerprint: "fixture-plan",
-      modelPolicy: null, settings: { model: "test", effort: "high" }, parallel: false, phase: "integrated", terminal: {}, report },
-    { ...workspace, id: "failed-2", task: "1.2", description: "Failed task", phase: "failed", terminal: {},
-      modelPolicy: null, settings: { model: "test" }, parallel: false, fingerprint: "fixture-plan" }] });
-  return { ...f, head };
-}
+import { integratedFixture } from "./helpers/delivery-fixture.mjs";
 
 test("local evidence includes only integrated work and distinguishes worker checks", t => {
   const f = integratedFixture(t);
