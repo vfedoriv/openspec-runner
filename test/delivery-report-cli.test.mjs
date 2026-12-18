@@ -68,6 +68,10 @@ delegatedContextTest("later archive delivery changes the report independently of
   f.c.recordArchiveDelivery({ ...input, token: p.token, expectedHead: p.head, id: "delivered", operationId: "op-delivered" });
   const delivered = JSON.parse(run(f, "--json"));
   assert.notEqual(delivered.digest, prepared.digest);
+  const stage = delivered.rows.find(r => r.claim === "archive-delivered");
+  for (const id of ["archive-approval", event.id, "delivered"]) {
+    assert.ok(delivered.references.some(r => r.recordId === id && stage.refs.includes(r.id)), id);
+  }
   assert.match(run(f), /archive-delivered/);
   assert.equal(old.sourceDigest, prepared.summaryDigest);
   assert.equal(readFileSync(old.paths.narrative, "utf8"), bytes);

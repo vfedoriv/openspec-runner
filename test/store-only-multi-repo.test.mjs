@@ -165,6 +165,11 @@ cp.execFileSync(process.execPath,[entry,...(role?['feature','report','demo','--a
     const base = ["component", "export", "product", "--store", f.storeRoot, "--repository", id, "--component", id, "--change", "demo", "--outcome", "completed"];
     const p = run(roots[id], [...base, "--dry-run"]), file = join(f.dir, `${id}-receipt.json`);
     const receipt = run(roots[id], [...base, "--id", `receipt-${id}`, "--operation", `receipt-${id}`, "--expected-head", head(), "--confirm", p.token, "--output", file]);
+    const handoff = run(roots[id], ["summary", "demo", "--store", f.storeRoot, "--feature", "product",
+      "--component", id, "--assignment", "assign-" + id, "--delivery-report"]);
+    assert.equal(handoff.subject.kind, "component");
+    assert.ok(handoff.references.some(ref => ref.recordId === receipt.record.id));
+    assert.ok(handoff.rows.some(row => row.section === "integrated work"));
     coordinator.importSubmission({ bytes: readFileSync(file), expectedHead: head() });
     assert.doesNotMatch(git(f.storeRoot, "show", `HEAD:components/${id}/openspec/changes/demo/tasks.md`), /\[x\]/);
     await mutate("accept", ["--submission", receipt.record.id], `accept-${id}`);
@@ -188,6 +193,8 @@ cp.execFileSync(process.execPath,[entry,...(role?['feature','report','demo','--a
   const map2 = join(f.dir, "map2.json"); writeFileSync(map2, JSON.stringify(cloneMap));
   assert.equal(run(cloneMap.api, ["coordination", "status", "product", "--store", clone, "--map", map2]).phase, "completed");
   assert.ok(run(cloneMap.api, ["coordination", "summary", "product", "--store", clone, "--map", map2, "--refresh"]).available);
+  const report = run(cloneMap.api, ["coordination", "summary", "product", "--store", clone, "--map", map2, "--delivery-report"]);
+  for (const id of Object.keys(roots)) assert.ok(report.references.some(ref => ref.recordId === "receipt-" + id));
   const scope = join(f.dir, "scope.json"); writeFileSync(scope, JSON.stringify({ componentIds: ["api", "web", "worker"], includeStore: true, storeDeliveryBranch: "main" }));
   await mutate("archive-approve", ["--file", scope, "--approved-by", "user"]); await mutate("archive-prepare", ["--file", scope], "archive");
   const receipt = run(f.code, [...command("archive-inspect"), "--operation", "archive"]);

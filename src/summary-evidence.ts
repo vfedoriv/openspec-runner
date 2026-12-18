@@ -24,6 +24,16 @@ export function summaryBundle(evidence: SummaryEvidence): SummaryBundle {
   summarySubjectKey(evidence.subject);
   return { version: 1, generatorVersion: 1, digest: summaryDigest(evidence), collectedAt: new Date().toISOString(), evidence };
 }
+export function integrationCommit(root: string, history: string[], marker: string, worker?: string): string | undefined {
+  if (!worker || !/^[a-f0-9]{40,64}$/.test(worker)) return;
+  for (let i = 0; i + 1 < history.length; i += 2) {
+    if (!history[i + 1].split("\n").includes(marker)) continue;
+    const commit = history[i].trim();
+    try { git(root, "merge-base", "--is-ancestor", worker, commit); return commit; }
+    catch { return; }
+  }
+}
+
 export function collectLocalSummary(request: Extract<SummaryRequest, { change: string }>, componentHandoff = false): SummaryBundle {
   const runner = new Runner(request.cwd, undefined, request.execution), state = runner.requireState(request.change);
   const feature = readFeature(runner.repo.stateDir, request.change);
@@ -49,11 +59,7 @@ export function collectLocalSummary(request: Extract<SummaryRequest, { change: s
   try { history = git(root, "log", "--first-parent", "--format=%H%x00%B%x00", state.head).split("\0"); }
   catch { evidence.gaps.push("Recorded integration history is unavailable."); }
   for (const a of selected) {
-    let integration: string | undefined;
-    try {
-      for (let i = 0; i + 1 < history.length; i += 2) if (history[i + 1].split("\n").includes(`openspec-runner:${a.id}`)) { integration = history[i].trim(); break; }
-      if (integration) git(root, "merge-base", "--is-ancestor", a.report!.commit!, integration);
-    } catch { integration = undefined; }
+    const integration = integrationCommit(root, history, "openspec-runner:" + a.id, a.report!.commit);
     if (!integration) evidence.gaps.push(`Integration commit evidence unavailable for task ${a.task}.`);
     if (request.task) evidence.source.result = integration ?? a.report!.commit!;
     const ref = `attempt:${a.id}`;
