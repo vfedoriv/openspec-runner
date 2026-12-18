@@ -10,6 +10,14 @@ Shared recovery notes reflect `a826c6b` plus the retirement and nested-archive
 changes recorded in [shared recovery verification](SHARED_RECOVERY_VERIFICATION.md).
 See the [maintenance priorities](maintenance-priorities.md) for recommended next work.
 
+## Delivery evidence
+
+[Delivery reports](delivery-summary-guide.md#inspect-delivery-evidence) expose
+recorded outcomes. Missing historical policy, check receipts or explicit task
+links remain gaps. A successful worker exit alone cannot establish which checks
+ran. Reports omit command arguments, action prompts and free-form verification
+text. Store records can establish a merged tuple without retaining local logs.
+
 ## Advisory planning conflicts
 
 [Conflict scans](team-workflow.md#review-overlapping-changes) only compare explicit evidence. They cannot establish mergeability or detect semantic contradictions in differently worded requirements. Scans stop at 200 changes, 1 MiB per file or 32 MiB overall. Store reads include approval and freshness evidence in this budget. Legacy plans whose committed fingerprints cannot be reconstructed appear as gaps. Check coverage and rerun after changes to the plans, machine map or checkouts.
