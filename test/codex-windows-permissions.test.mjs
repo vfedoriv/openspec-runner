@@ -79,7 +79,9 @@ test("Windows managed Codex invocation prepares reports and pins the runner exec
   let checked = false;
   harness.validateManagedInvocation = actual => { checked = true; assert.ok(actual.args.includes("--strict-config")); };
   try {
-    const resume = Runner.prototype.command.call({ repo: { common: f.common } }, "demo", {
+    const runner = new Runner(f.root);
+    runner.requireState = () => ({ instructions: undefined });
+    const resume = runner.command("demo", {
       agent: "codex", settings: { model: "gpt-6-luna" }, path: f.worktree,
       gitDir: f.gitDir, branch: f.branch, session: "owned-session",
     });

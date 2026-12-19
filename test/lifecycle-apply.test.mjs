@@ -1,4 +1,5 @@
 import test from "node:test";
+import { standardSessionTest } from "./helpers/native-support.mjs";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -46,7 +47,7 @@ test("all_done uses completion only and blocked starts leave no receipts", t => 
 
 import { storeFeatureFixture } from "./helpers/store-feature-fixture.mjs";
 import { sharedOwner } from "../dist/lifecycle-journal.js";
-test("Store assignment waits for portable coordinator consent before import", async t => {
+standardSessionTest(import.meta.url, "Store assignment waits for portable coordinator consent before import", async t => {
   const f = await storeFeatureFixture(t, "codex", {
     prepare(f) { f.write("components/api/openspec/config.yaml", "schema: spec-driven\nlifecycle: {}\n"); },
     execute({cwd,args}) {

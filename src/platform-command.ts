@@ -41,8 +41,13 @@ export function resolveCommand(input: { executable: string; args: string[]; cwd:
       const normalize = (source: string) => source.trim().replace(/\s+/g, " ").toLowerCase();
       const simple = `@echo off\nnode "${script}" %*`;
       const pnpm = `@SETLOCAL\n@IF EXIST "%~dp0\\node.exe" (\n "%~dp0\\node.exe" "${script}" %*\n) ELSE (\n @SET PATHEXT=%PATHEXT:;.JS;=;%\n node "${script}" %*\n)`;
-      const npm = `@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\nIF EXIST "%dp0%\\node.exe" (\n SET "_prog=%dp0%\\node.exe"\n) ELSE (\n SET "_prog=node"\n SET PATHEXT=%PATHEXT:;.JS;=;%\n)\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" "${script}" %*`;
-      const known = [simple, pnpm, npm].some(template => normalize(template) === normalize(content));
+      const npmStart = `@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\nIF EXIST "%dp0%\\node.exe" (\n SET "_prog=%dp0%\\node.exe"\n) ELSE (\n SET "_prog=node"\n`;
+      const pathExt = "SET PATHEXT=%PATHEXT:;.JS;=;%";
+      const npmEnd = `)\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% &`;
+      const invoke = `"%_prog%" "${script}" %*`;
+      const npm = `${npmStart} ${pathExt} ${npmEnd} ${invoke}`;
+      const npm12 = `${npmStart} ${npmEnd} ${pathExt} & ${invoke}`;
+      const known = [simple, pnpm, npm, npm12].some(template => normalize(template) === normalize(content));
       const entry = resolve(dirname(file), script.replace(/^%(?:~dp0|dp0%)[\\/]?/i, ""));
       if (known && existsSync(entry)) {
         const adjacentNode = resolve(dirname(file), "node.exe");

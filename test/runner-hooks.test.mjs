@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { runnerEvents, offerRunnerEvent } from "../dist/runner-hooks.js";
 import { runnerHooks } from "../dist/runner-hook-source.js";
+import { run as runCommand } from "../dist/system.js";
 import { createInstructionSnapshot } from "../dist/openspec-snapshot.js";
 import { mkdirSync, mkdtempSync, rmSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -76,7 +77,7 @@ test("review worker leaves two suggestions for explicit coordinator recovery", a
   const run = (verb, ...args) => JSON.parse(execFileSync(process.execPath,
     [cli, "lifecycle", verb, "demo", "--json", ...args], { cwd: f.root, encoding: "utf8" }));
   const list = run("list");
-  const listing = JSON.parse(execFileSync("openspec", ["lifecycle", "actions", "--at", hook, "--json"], { cwd: f.root }));
+  const listing = JSON.parse(runCommand("openspec", ["lifecycle", "actions", "--at", hook, "--json"], f.root));
   assert.deepEqual(listing.actions.map(a => a.id), list.runnerEvents[0].actions.map(a => a.id));
   assert.deepEqual(list.operations, []);
   assert.equal(list.runnerEvents[0].evidenceId, job.id);

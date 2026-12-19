@@ -7,6 +7,8 @@ import { loadPlan } from "../dist/plan.js";
 function presetFixture(t, options = {}) {
   const f = featureFixture(t, {unchecked:true,...options});
   const collection = join(options.contained ? f.root : f.dir,"collection");
+  // Approvals bind exact bytes, including line endings in the integration checkout.
+  if (options.contained) writeFileSync(join(f.root, ".gitattributes"), "collection/** text eol=lf\n");
   mkdirSync(join(collection,"presets"),{recursive:true});mkdirSync(join(collection,"schemas/spec-driven"),{recursive:true});
   writeFileSync(join(collection,"schemas/spec-driven/schema.yaml"), "name: spec-driven\napply:\n  tracks: tasks.md\n");
   const edit = guidance => writeFileSync(join(collection,"presets/backend.yaml"), JSON.stringify({schema:"spec-driven",operations:{apply:{guidance:[guidance]}}})); edit("original");

@@ -2,7 +2,7 @@ import { installDiscoveryProviders } from "./helpers/provider-discovery.mjs";
 import { delegatedContextTest as test } from "./helpers/native-support.mjs";
 import { test as nativeTest } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync, readFileSync, statSync, chmodSync, readdirSync, lstatSync, existsSync, unlinkSync, rmdirSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, statSync, chmodSync, readdirSync, lstatSync, existsSync, unlinkSync, rmdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { featureFixture, featureSettings, git, executable, blocker } from "./helpers/feature-fixture.mjs";
 import { execFileSync } from "node:child_process";
@@ -70,7 +70,9 @@ nativeTest("Windows delegated import, protected worker, Claude review and repair
   assert.equal(binding.phase, "ready");
   assert.equal((await component.import({ ...input, token: preview.token })).phase, "ready");
   const context = join(binding.contextPaths[0], "AGENTS.md");
+  renameSync(join(f.bin, "codex"), join(f.bin, "codex-discovery.cjs"));
   executable(join(f.bin, "codex"), `
+if (process.argv[2] !== 'exec') return require('./codex-discovery.cjs');
 const fs = require('node:fs'), cp = require('node:child_process'), assert = require('node:assert/strict');
 if (process.argv.includes('--help')) { console.log('--add-dir --model --cd'); process.exit(0); }
 (async () => {

@@ -9,6 +9,14 @@ unknown or incomplete observation is BLOCKED and cannot satisfy acceptance.
 Reviewed deterministic driver focus passes28/28, including exact-identity cleanup,
 late-fork forced-deadline regression and unrelated sentinel survival.
 
+## OpenSpec roadmap on Windows — 2026-12-19
+
+Windows x64 build 26300, Git/manual, disposable projects and fake providers.
+PASS for Store smoke checks and default creation on 2.1.1, 2.3.0 and 2.4.0,
+Apply completion previews and review hook recovery on both newer releases,
+and dashboard settings, folder preset drift and dedicated checkouts on 2.4.0.
+See [Windows results and coverage limits](verification/2026-12-19-windows-roadmap.md).
+
 ## Delivery reports — 2026-12-18
 
 Linux x86_64, disposable Git repositories and fake providers. PASS for local
@@ -33,7 +41,8 @@ Linux x86_64, Git/manual, disposable repositories. OpenSpec 2.4.0 passed the
 two-project bind and unbind scenario, including an unpushed commit, a linked
 worktree and a reference to the registered checkout. The same scenario is
 unsupported on 2.1.1 and 2.3.0. All three passed the eight common Store checks.
-Native Windows verification remains open. See the [verification record](verification/2026-12-16-dedicated-store-checkouts.md).
+See the [Linux verification record](verification/2026-12-16-dedicated-store-checkouts.md)
+and [Windows follow-up](verification/2026-12-19-windows-roadmap.md).
 
 ## Lifecycle workflows — 2026-12-16
 

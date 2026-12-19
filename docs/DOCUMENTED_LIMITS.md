@@ -55,8 +55,9 @@ Check the configured repository IDs, shared Git directory or origin. Direct clon
 of the registered checkout are supported. The runner uses local tracking refs for
 ahead counts. It does not contact remotes or transfer a running assignment.
 Other tools can change the binding outside the runner lock. Inspect partial
-effects before retrying. [Linux verification](verification/2026-12-16-dedicated-store-checkouts.md)
-does not establish Windows behavior.
+effects before retrying. The two-project bind and unbind exercise passed on
+[Linux](verification/2026-12-16-dedicated-store-checkouts.md) and
+[Windows](verification/2026-12-19-windows-roadmap.md) with OpenSpec 2.4.0.
 
 ## Nested planning preservation — 2026-12-12
 

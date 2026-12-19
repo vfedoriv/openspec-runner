@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { standardSessionTest } from "./helpers/native-support.mjs";
 import assert from "node:assert/strict";
 import { createInstructionSnapshot } from "../dist/openspec-snapshot.js";
 import { decodeRecord, replayStatus, stableDigest } from "../dist/coordination-state.js";
@@ -29,7 +30,7 @@ import { resolveBoundExecutionContext } from "../dist/execution-context.js";
 import { git } from "./helpers/store-planning-fixture.mjs";
 import { Feature } from "../dist/feature.js";
 
-test("Store import materializes approved guidance and performs no OpenSpec resolution", async t => {
+standardSessionTest(import.meta.url, "Store import materializes approved guidance and performs no OpenSpec resolution", async t => {
   const f = await storeFeatureFixture(t,"codex",{
     prepare(f) {
       f.write("components/api/openspec/config.yaml",JSON.stringify({presets:[{path:"../collection",use:["backend"]}]}));
@@ -80,11 +81,11 @@ test("legacy alias-bearing project YAML remains readable without preset declarat
  approval.contract={...contract,files:[...contract.files,{path:'openspec/config.yaml',content:'schema: spec-driven\ncontext: &context legacy\nunknown: *context\n'}]};approval.contract.fingerprint=contextFingerprint(approval.contract);
  assert.equal(decodeRecord({value:approval}).contract.files.at(-1).content.includes('*context'),true);
 });
-test("v2 components with no Store instruction pin never resolve code-local declarations",async t=>{
+standardSessionTest(import.meta.url, "v2 components with no Store instruction pin never resolve code-local declarations",async t=>{
  const f=await storeFeatureFixture(t);const {mkdirSync,writeFileSync}=await import('node:fs');mkdirSync(join(f.code,'openspec'));writeFileSync(join(f.code,'openspec/config.yaml'),'presets:\n  - path: ../missing\n    use: [ignored]\n');
  assert.equal(f.coordinator.approvalPreview({contract:f.contract}).components.api.instructions,undefined);
 });
-test("shared and component instruction snapshots bind the same consent payload",async t=>{
+standardSessionTest(import.meta.url, "shared and component instruction snapshots bind the same consent payload",async t=>{
  const f=await storeFeatureFixture(t,'codex',{
   prepare(f){for(const prefix of ['', 'components/api/']){f.write(`${prefix}openspec/config.yaml`,JSON.stringify({presets:[{path:'../collection',use:['backend']}]}));f.write(`${prefix}openspec/changes/${prefix?'demo':'shared'}/.openspec.yaml`,'preset: backend\n');f.write(`${prefix}collection/presets/backend.yaml`,JSON.stringify({schema:'spec-driven',operations:{apply:{guidance:['scoped guidance']}}}));f.write(`${prefix}collection/schemas/spec-driven/schema.yaml`,'apply:\n  tracks: tasks.md\n');}},
   execute({cwd,args}){if(args[0]==='--version')return '2.4.0';const change=args[args.indexOf('--change')+1];if(args[0]==='status')return JSON.stringify({schemaName:'spec-driven',preset:'backend',root:{path:cwd,source:'nearest'},planningHome:{root:cwd},changeRoot:`openspec/changes/${change}`,artifactPaths:{},artifacts:[{id:'tasks',outputPath:'tasks.md'}]});if(args[0]==='doctor')return '{"references":[]}';if(args[0]==='instructions')return JSON.stringify({state:'ready',schemaName:'spec-driven',preset:'backend',root:{path:cwd},operationGuidance:args[1]==='apply'?['scoped guidance']:[]});if(args[0]==='validate')return '{"valid":true}';throw Error(args.join(' '));}

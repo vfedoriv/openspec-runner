@@ -13,10 +13,14 @@ function fixture(t, before = [], completed = [], legacy = false) {
   execFileSync("git", ["init", "-q"], { cwd });
   execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "--allow-empty", "-qm", "init"], { cwd });
   const response = { lifecycle: { handling: "agent", before, completed } };
-  writeFileSync(join(cwd, "openspec"), `#!/bin/sh
-if [ "$1" = --version ]; then echo ${legacy ? "2.1.1" : "2.4.0"}; exit 0; fi
-if [ "$1" = instructions ] && ${legacy}; then echo '{"status":[{"severity":"error","code":"change_error","message":"Missing required option --change"}]}'; exit 1; fi
-if [ "$1" = status ]; then echo '{"changeName":"demo","schemaName":"spec-driven"}'; else echo '${JSON.stringify(response)}'; fi
+  writeFileSync(join(cwd, "openspec"), `#!/usr/bin/env node
+const command = process.argv[2];
+if (command === "--version") console.log("${legacy ? "2.1.1" : "2.4.0"}");
+else if (command === "instructions" && ${legacy}) {
+  console.log('{"status":[{"severity":"error","code":"change_error","message":"Missing required option --change"}]}');
+  process.exitCode = 1;
+} else if (command === "status") console.log('{"changeName":"demo","schemaName":"spec-driven"}');
+else console.log(${JSON.stringify(JSON.stringify(response))});
 `, { mode: 0o755 });
   function run(verb, args, code = 0) {
     const result = spawnSync(process.execPath, [cli, "lifecycle", verb, "demo", "--json", ...args], {

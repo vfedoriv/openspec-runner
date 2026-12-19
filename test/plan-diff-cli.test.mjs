@@ -1,4 +1,5 @@
 import test from "node:test";
+import { standardSessionTest } from "./helpers/native-support.mjs";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { readFileSync, writeFileSync, renameSync, readdirSync, statSync } from "node:fs";
@@ -42,7 +43,7 @@ test("invalid current files and missing history still permit diagnosis", async t
   assert.equal(cli(root, 1).baseline, "unavailable");
 });
 
-test("Store compares the imported plan with the committed coordinator branch only", async t => {
+standardSessionTest(import.meta.url, "Store compares the imported plan with the committed coordinator branch only", async t => {
   const f = await storeFeatureFixture(t);
   await f.component.import({ ...f.selection, token: f.preview.token });
   const input = { cwd: f.code, execution: f.execution, change: "demo", refresh: false };
@@ -111,7 +112,7 @@ test("rule-only config.yml edits appear without changing the Git fingerprint", a
   assert.equal(r.status("demo").planDiff.count, 1);
 });
 
-test("Store compares changed preset declarations without resolving live instructions", async t => {
+standardSessionTest(import.meta.url, "Store compares changed preset declarations without resolving live instructions", async t => {
   const f = await storeFeatureFixture(t);
   await f.component.import({ ...f.selection, token: f.preview.token });
   f.write("components/api/openspec/config.yaml", "presets:\n  - path: ../collection\n    use: [backend]\n");

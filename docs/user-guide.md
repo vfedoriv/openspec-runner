@@ -428,6 +428,11 @@ does not revoke completed work or change execution gates.
 - For a local preset, run `openspec-runner plan diff demo --refresh --json` to
   check effective instructions. This can invoke OpenSpec, use credentials and
   populate upstream caches. Passive reads leave external freshness unknown.
+  Folder presets pin the exact bytes of the preset and schema files. If Git
+  converts LF to CRLF in a new worktree, approval can fail before execution.
+  For a committed collection of text files, a rule such as
+  `collection/** text eol=lf` in `.gitattributes` keeps checkouts consistent.
+  Verify that your working files also use LF before approving.
 - For a Store assignment, append `--store CHECKOUT --feature ID --component ID --assignment ID`.
   The runner compares the imported snapshot with the committed coordination
   branch. Workers never resolve mutable presets. For Store drift, request

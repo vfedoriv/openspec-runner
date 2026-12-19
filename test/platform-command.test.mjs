@@ -7,6 +7,34 @@ import { tmpdir } from "node:os";
 const platform = await import("../dist/platform-command.js").catch(() => ({}));
 const literals = ["a b", "x&y", "$HOME", "%PATH%", "a!b", "quote'\"", "✓", "first\nsecond"];
 
+test("Windows resolves npm 12 launchers with PATHEXT set after endLocal and preserves literal arguments", { skip: process.platform !== "win32" }, t => {
+  const dir = mkdtempSync(join(tmpdir(), "runner npm "));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, ".bin"));
+  writeFileSync(join(dir, "entry.js"), "console.log(JSON.stringify(process.argv.slice(2)))");
+  const executable = join(dir, ".bin/openspec.cmd");
+  const shim = String.raw`@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+IF EXIST "%dp0%\node.exe" (
+  SET "_prog=%dp0%\node.exe"
+) ELSE (
+  SET "_prog=node"
+)
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & set PATHEXT=%PATHEXT:;.JS;=;% & "%_prog%"  "%dp0%\..\entry.js" %*`;
+  writeFileSync(executable, shim);
+  const resolve = () => platform.resolveCommand({ executable, args: literals, cwd: dir });
+  const command = resolve();
+  assert.deepEqual(JSON.parse(execFileSync(command.executable, command.args, { encoding: "utf8" })), literals);
+  writeFileSync(executable, shim.replace("%*", "--fixed %*"));
+  assert.throws(resolve, /Unsupported Windows command wrapper/);
+});
+
 test("Windows rejects wrappers whose environment or fixed arguments would be lost", { skip: process.platform !== "win32" }, t => {
   const dir = mkdtempSync(join(tmpdir(), "runner-custom-shim-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
