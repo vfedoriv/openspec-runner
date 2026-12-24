@@ -268,5 +268,8 @@ export function resolveScope(input: PlanInput): Scope {
   let selection: Selection;
   try { selection = decodeSelection(readFileSync(file)); }
   catch (error) { throw new Error(`Invalid migration selection in ${file}: ${error instanceof Error ? error.message : String(error)}`); }
-  return resolveSelectionScope(input, selection);
+  return {
+    ...resolveSelectionScope(input, selection),
+    input: { store: resolve(input.store), map: resolve(input.map), file },
+  };
 }

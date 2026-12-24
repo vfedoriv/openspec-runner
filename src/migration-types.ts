@@ -58,6 +58,9 @@ export interface Scope {
   /** Identity captured by machineMapSource; keep it private to the local process. */
   mapIdentity: unknown;
   findings: Finding[];
+  /** Original local inputs and approval state are process-private guard context. */
+  input?: PlanInput;
+  previewToken?: string;
 }
 
 export interface Blob {
@@ -157,6 +160,8 @@ export interface Candidate {
   edits: Edit[];
   findings: Finding[];
   receiptDigest: string;
+  /** Process-private context for revalidating this candidate under migration locks. */
+  guardScope?: Scope;
 }
 
 export interface FileSummary {

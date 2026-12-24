@@ -9,6 +9,7 @@ import { reviewEdits, scanReferences } from "./migration-references.js";
 import { machineMapSource } from "./repository-map.js";
 import { resolveScope } from "./migration-selection.js";
 import { readTree, observeCheckout } from "./migration-git.js";
+import { observeMigration } from "./migration-guards.js";
 import type { Blob, Candidate, Edit, Finding, Inventory, Observation, PlanInput, Preview, Receipt, Result } from "./migration-types.js";
 
 const bytewise = (a: string, b: string) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
@@ -150,7 +151,7 @@ export function prepareImport(input: PlanInput): Preview {
 
   const selectionInventory = inventorySelection(scope);
   const projections = new Map<string, ReturnType<typeof projectComponent>>();
-  const findings = [...selectionInventory.findings];
+  const findings = [...selectionInventory.findings, ...observeMigration(scope)];
   for (const id of Object.keys(scope.selection.components).sort(bytewise)) {
     const source = selectionInventory.sources[id];
     if (!source) continue;
@@ -320,6 +321,8 @@ export function prepareImport(input: PlanInput): Preview {
         receiptDigest,
         unscannedScopes,
       });
+      scope.previewToken = token;
+      candidate.guardScope = scope;
     }
   }
 

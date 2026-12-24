@@ -1,4 +1,5 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { CoordinationStore } from "./coordination-state.js";
 import { attempt, git, gitRaw, repository } from "./system.js";
@@ -22,7 +23,8 @@ export function pendingStoreSettingsOperations(storeRoot: string, except?: strin
       // A scoped v2 operation may retry its own established journal despite an unrelated legacy collision.
       if (except && dirname(dirname(path)) === root && basename(dirname(path)) === basename(dirname(except)) && basename(path) === basename(except)) return;
       const value = JSON.parse(readFileSync(path, "utf8"));
-      if (states.has(dirname(path)) && !Array.isArray(value?.attempts) || features.has(dirname(path)) && !Array.isArray(value?.jobs) ||
+      if (states.has(dirname(path)) && !Array.isArray(value?.attempts) && !value?.transaction && !value?.delegated ||
+          features.has(dirname(path)) && !Array.isArray(value?.jobs) && !value?.delegated && !value?.transaction ||
           bindings.has(dirname(path)) && (typeof value?.assignmentId !== "string" || !["reserved", "ready", "retiring", "retired"].includes(value.phase)))
         throw new Error(`Malformed expected Store execution state: ${path}`);
       if (value && typeof value === "object" && "input" in value && "expectedHead" in value && !value.completed) {
@@ -43,7 +45,7 @@ export function pendingStoreSettingsOperations(storeRoot: string, except?: strin
         }
         if (!finished) pending.push(path);
       }
-      if (value?.transaction || value?.archive && !value.archive.completed || value?.assignmentId && ["reserved", "retiring"].includes(value.phase) ||
+      if (value?.delegated || value?.transaction || value?.archive && !value.archive.completed || value?.assignmentId && ["reserved", "ready", "retiring"].includes(value.phase) ||
           [...(value?.attempts ?? []), ...(value?.jobs ?? [])].some((entry: any) =>
             ["preparing", "manual", "launching", "running"].includes(entry.phase) || agentMayBeActive(entry) ||
             entry.phase === "completed" && entry.report?.outcome === "completed" && (!entry.role || entry.role === "repair"))) pending.push(path);
@@ -62,6 +64,26 @@ export function pendingStoreSettingsOperations(storeRoot: string, except?: strin
     for (const feature of readdirSync(coordinated)) {
       if (lstatSync(resolve(coordinated, feature)).isSymbolicLink()) throw new Error("Redirected coordinator runtime");
       for (const area of areas) walk(resolve(coordinated, feature, area));
+    }
+  }
+  // Operation leases are lock files outside the ordinary journal directories.
+  // A present lease is uncertain work until its owner or operator reconciles it.
+  const leases = resolve(root, "operation-leases");
+  if (existsSync(leases)) {
+    if (lstatSync(leases).isSymbolicLink() || !lstatSync(leases).isDirectory()) throw new Error("Redirected Store operation leases");
+    for (const name of readdirSync(leases)) {
+      const lease = resolve(leases, name), stat = lstatSync(lease);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("Malformed Store operation lease");
+      const lock = resolve(lease, "lock.json"), lockStat = lstatSync(lock, { throwIfNoEntry: false });
+      if (lockStat) {
+        if (!lockStat.isFile() || lockStat.isSymbolicLink()) throw new Error("Malformed Store operation lease lock");
+        let ownedHere = false;
+        try {
+          const owner = JSON.parse(readFileSync(lock, "utf8"));
+          ownedHere = owner?.host === hostname() && owner?.pid === process.pid;
+        } catch { /* Unreadable lease evidence stays pending. */ }
+        if (!ownedHere) pending.push(lock);
+      }
     }
   }
   const checkouts = gitRaw(storeRoot, "worktree", "list", "--porcelain", "-z").split("\0")
