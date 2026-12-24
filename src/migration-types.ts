@@ -43,6 +43,10 @@ export interface Finding {
   scope: string;
   component?: string;
   path?: string;
+  destination?: string;
+  sourceRepository?: string;
+  originRevision?: string;
+  handling?: string;
   remediation: string;
 }
 
@@ -76,6 +80,13 @@ export interface Edit {
   before: Blob | null;
   after: Blob | null;
   reason: string;
+}
+
+export interface Projection {
+  componentId: string;
+  inventory: Inventory;
+  edits: Edit[];
+  findings: Finding[];
 }
 
 export type InventoryDisposition = "copy" | "rename" | "convert" | "generate" | "reuse";
