@@ -70,7 +70,7 @@ export function migrationFixture(t, ids, options = {}) {
     });
     let json;
     try { json = JSON.parse((result.stdout.trim() || result.stderr.trim())); } catch { /* Invalid CLI output remains inspectable as stderr. */ }
-    return { exit: result.status ?? 1, json, stderr: result.stderr ?? "" };
+    return { exit: result.status ?? 1, json, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
   };
   const snapshot = (root) => {
     const files = {};

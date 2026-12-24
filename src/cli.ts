@@ -33,7 +33,7 @@ import { initStore, storeProjectRoot } from "./store-setup.js";
 import { checkStoreSettingsConnection, discoverStoreSettings, editStoreSettings, readStoreSettings, editUpstreamStoreSettings, readUpstreamStoreSettings } from "./store-settings.js";
 import { readStoreConnections, editStoreConnections } from "./openspec-settings.js";
 import type { SettingsPatch } from "./settings-types.js";
-import { runMigration } from "./migration-cli.js";
+import { renderMigration, runMigration } from "./migration-cli.js";
 export const help = `openspec-runner — explicit OpenSpec task batches in isolated harness worktrees
 
 init [--agent ID|all]          Create runner.yaml and install selected project skills
@@ -213,7 +213,7 @@ export async function main(args = process.argv.slice(2)) {
   try {
     if (args[0] === "store" && args[1] === "migrate") {
       const result = runMigration(args.slice(2));
-      console.log(JSON.stringify(result, null, 2));
+      console.log(args.includes("--json") ? JSON.stringify(result, null, 2) : renderMigration(result));
       if (result.state === "blocked") process.exitCode = 1;
       return;
     }

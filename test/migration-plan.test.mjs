@@ -45,7 +45,14 @@ test("plan previews the entire selected group without effects", t => {
   assert.ok(json.preview.files.some(file => file.path === "runner/migrations/initial-import/import.json"));
   const human = f.cli(...planArgs(f).slice(0, -1));
   assert.equal(human.exit, 0);
-  assert.deepEqual(human.json, json);
+  assert.equal(human.json, undefined);
+  assert.match(human.stdout, /^Store migration plan:/);
+  for (const field of ["version:", "action:", "migrationId:", "state:", "components:", "findings:", "nextActions:",
+    "observedHeads:", "effects:", "scope:", "verifiedComponentIds:", "operationId:", "preview:", "token:",
+    "receiptDigest:", "evidence:", "inventories:", "inventoryDigests:", "totals:", "receipt:", "unscannedScopes:"])
+    assert.ok(human.stdout.includes(field), `human renderer omitted ${field}`);
+  assert.ok(human.stdout.includes(json.token));
+  assert.ok(human.stdout.includes("runner/migrations/initial-import/import.json"));
   assert.deepEqual(f.observe(), before);
 });
 
@@ -69,6 +76,11 @@ test("a blocker in one selected source blocks the group and redacts its preview"
   assert.ok(json.preview.evidence.inventories.docs.entries.length > 0);
   assert.ok(json.preview.diffs.some(diff => diff.path.endsWith("/README.md")));
   assert.ok(!JSON.stringify(json).includes(secret));
+  const human = f.cli(...planArgs(f).slice(0, -1));
+  assert.equal(human.exit, 1);
+  assert.equal(human.json, undefined);
+  assert.match(human.stdout, /Store migration plan: initial-import \(blocked\)/);
+  assert.ok(!human.stdout.includes(secret));
   assert.deepEqual(f.observe(), before);
 });
 
@@ -81,4 +93,27 @@ test("plan rejects flags belonging to mutation actions", t => {
   assert.equal(exit, 1);
   assert.match(json.error, /store migrate plan/i);
   assert.deepEqual(f.observe(), before);
+});
+
+test("operation identity retains selected source and Store branch bindings", t => {
+  const f = migrationFixture(t, ["core"]);
+  const first = f.cli(...planArgs(f));
+  assert.equal(first.exit, 0);
+  assert.match(first.json.operationId, /^[a-f0-9]{64}$/);
+
+  f.git(f.roots.core, "branch", "alternate-core");
+  f.selection.components.core.branch = "alternate-core";
+  writeFileSync(f.input.file, JSON.stringify(f.selection, null, 2) + "\n");
+  const second = f.cli(...planArgs(f));
+
+  assert.equal(second.exit, 0);
+  assert.notEqual(second.json.operationId, first.json.operationId);
+
+  f.git(f.store, "branch", "alternate-store");
+  f.selection.store.branch = "alternate-store";
+  writeFileSync(f.input.file, JSON.stringify(f.selection, null, 2) + "\n");
+  const third = f.cli(...planArgs(f));
+
+  assert.equal(third.exit, 0);
+  assert.notEqual(third.json.operationId, second.json.operationId);
 });
