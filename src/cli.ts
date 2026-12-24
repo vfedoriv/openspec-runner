@@ -33,6 +33,7 @@ import { initStore, storeProjectRoot } from "./store-setup.js";
 import { checkStoreSettingsConnection, discoverStoreSettings, editStoreSettings, readStoreSettings, editUpstreamStoreSettings, readUpstreamStoreSettings } from "./store-settings.js";
 import { readStoreConnections, editStoreConnections } from "./openspec-settings.js";
 import type { SettingsPatch } from "./settings-types.js";
+import { runMigration } from "./migration-cli.js";
 export const help = `openspec-runner — explicit OpenSpec task batches in isolated harness worktrees
 
 init [--agent ID|all]          Create runner.yaml and install selected project skills
@@ -48,6 +49,7 @@ planning-supplement --agent ID [scope] [--file PATCH [--create] | --pointer PATH
 lifecycle start CHANGE --kind create|apply [--preset NAME | --schema NAME] --operation ID (--dry-run | --confirm TOKEN) --json
 lifecycle advance CHANGE --operation ID [--outcome created|failed] (--dry-run | --confirm TOKEN) --json
 lifecycle list|history CHANGE --json
+store migrate plan --store PATH --map FILE --file FILE [--json]
 lifecycle decide|claim|report|recover CHANGE --operation ID --file INPUT (--dry-run | --confirm TOKEN) --json
 conflicts CHANGE [--json]   Inspect advisory planning overlaps offline
 conflicts --feature ID --store PATH --map FILE [--json]
@@ -209,6 +211,12 @@ function publicJson(value: unknown): string {
 export async function main(args = process.argv.slice(2)) {
   let jsonOutput = args.includes("--json");
   try {
+    if (args[0] === "store" && args[1] === "migrate") {
+      const result = runMigration(args.slice(2));
+      console.log(JSON.stringify(result, null, 2));
+      if (result.state === "blocked") process.exitCode = 1;
+      return;
+    }
     if (["execution-profile", "runner-settings"].includes(args[0])) {
       if (args.includes("--help")) { console.log(help); return; }
       console.log(publicJson(executionProfileCommand(args, process.cwd(), readSettingsInput)));

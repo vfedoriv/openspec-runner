@@ -180,6 +180,19 @@ export interface Preview {
   files: FileSummary[];
   diffs: RedactedDiff[];
   observations: Observation[];
+  migrationId?: string;
+  findings?: Finding[];
+  scope?: string[];
+  observedHeads?: Record<string, string>;
+  receiptDigest?: string;
+  evidence?: {
+    complete: boolean;
+    inventories: Record<string, Inventory>;
+    inventoryDigests: Record<string, string>;
+    totals: InventoryCounts;
+    receipt?: Receipt;
+    unscannedScopes: Array<{ component: string; scope: "source" | "destination" }>;
+  };
   token?: string;
   candidate?: Candidate;
 }

@@ -1,7 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { initializeTestRepository } from "./git-seed.mjs";
 
 const runGit = (cwd, args, env = undefined) => execFileSync("git", args, {
@@ -59,6 +60,18 @@ export function migrationFixture(t, ids, options = {}) {
   writeFileSync(file, JSON.stringify(selection, null, 2) + "\n");
 
   const git = (root, ...args) => runGit(root, args).trim();
+  const cli = (...args) => {
+    const executable = fileURLToPath(new URL("../../bin/openspec-runner.js", import.meta.url));
+    const result = spawnSync(process.execPath, [executable, ...args], {
+      cwd: dir,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 30_000,
+    });
+    let json;
+    try { json = JSON.parse((result.stdout.trim() || result.stderr.trim())); } catch { /* Invalid CLI output remains inspectable as stderr. */ }
+    return { exit: result.status ?? 1, json, stderr: result.stderr ?? "" };
+  };
   const snapshot = (root) => {
     const files = {};
     const visit = (directory, prefix = "") => {
@@ -104,6 +117,7 @@ export function migrationFixture(t, ids, options = {}) {
     lookup: { store, map: mapPath, id: selection.id },
     git,
     commit,
+    cli,
     observe() {
       return {
         store: snapshot(store),
