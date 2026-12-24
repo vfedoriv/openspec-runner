@@ -227,14 +227,22 @@ function prefixMatches(path: string, prefix: string): boolean {
   return path === prefix || path.startsWith(`${prefix}/`);
 }
 
-function storeBudgetFindings(blobs: Blob[], running: { bytes: number; entries: number }): Finding[] {
+interface RunningBudget { bytes: number; entries: number }
+
+function storeBudgetFindings(blobs: Blob[], running: RunningBudget, limits: InventoryLimits, aggregate: boolean): Finding[] {
   running.bytes += blobs.reduce((sum, blob) => sum + blob.bytes.length, 0);
   running.entries += blobs.length;
   const findings: Finding[] = [];
-  if (running.bytes > defaultLimits.maxTotalBytes)
-    findings.push(finding("store_inventory_size_limit", undefined, `Inspect no more than ${defaultLimits.maxTotalBytes} Store bytes at once; resolve the target in a smaller explicit selection.`, "store"));
-  if (running.entries > defaultLimits.maxEntries)
-    findings.push(finding("store_inventory_entry_limit", undefined, `Inspect no more than ${defaultLimits.maxEntries} Store files at once; resolve the target in a smaller explicit selection.`, "store"));
+  const scope = aggregate ? "group" : "store";
+  for (const blob of blobs) if (blob.bytes.length > limits.maxBlobBytes)
+    findings.push(finding(aggregate ? "inventory_group_blob_limit" : "store_inventory_blob_limit", blob.path,
+      `Store files must not exceed ${limits.maxBlobBytes} bytes each. Resolve this output or select a smaller group.`, scope));
+  if (running.bytes > limits.maxTotalBytes)
+    findings.push(finding(aggregate ? "inventory_group_size_limit" : "store_inventory_size_limit", undefined,
+      `The selected group has read ${running.bytes} bytes; the limit is ${limits.maxTotalBytes}. Resolve the target in a smaller explicit selection.`, scope));
+  if (running.entries > limits.maxEntries)
+    findings.push(finding(aggregate ? "inventory_group_entry_limit" : "store_inventory_entry_limit", undefined,
+      `The selected group has read ${running.entries} files; the limit is ${limits.maxEntries}. Resolve the target in a smaller explicit selection.`, scope));
   return findings;
 }
 
@@ -264,7 +272,7 @@ function storeReadFinding(code: string, path: string | undefined, label: string,
 }
 
 /** Check only the affected Store target, shared output, metadata, and manifests that can own it. */
-export function inspectDestination(scope: Scope, component: string): Finding[] {
+function inspectDestinationWithBudget(scope: Scope, component: string, limits: InventoryLimits, budget: RunningBudget, aggregate = false): Finding[] {
   const findings: Finding[] = [];
   try { storeId(component); }
   catch { return [finding("invalid_component_id", undefined, "Choose a portable Store component ID.", "store")]; }
@@ -301,11 +309,10 @@ export function inspectDestination(scope: Scope, component: string): Finding[] {
   catch (error) { findings.push(storeReadFinding("store_output_unavailable", "openspec/runner.yaml", "Restore the shared Store output", error)); }
   try { metadataTree = readTree(store, store.head, ".openspec-store/store.yaml"); }
   catch (error) { findings.push(storeReadFinding("store_metadata_unavailable", ".openspec-store/store.yaml", "Restore Store metadata", error)); }
-  const budget = { bytes: 0, entries: 0 };
-  for (const batch of [componentTree, featureTree, sharedTree, metadataTree]) findings.push(...storeBudgetFindings(batch, budget));
+  for (const batch of [componentTree, featureTree, sharedTree, metadataTree])
+    findings.push(...storeBudgetFindings(batch, budget, limits, aggregate));
 
   findings.push(...aliasFindings([...componentTree, ...featureTree, ...sharedTree, ...metadataTree].map(blob => blob.path), "store"));
-  findings.push(...aliasFindings(featureTree.map(blob => blob.path), "store"));
   const idKey = component.normalize("NFC").toUpperCase();
   for (const blob of componentTree) {
     const match = /^components\/([^/]+)(?:\/|$)/.exec(blob.path);
@@ -356,4 +363,56 @@ export function inspectDestination(scope: Scope, component: string): Finding[] {
   }
 
   return ordered(findings);
+}
+
+/** Check one target with a fresh budget. Group callers should use inventorySelection. */
+export function inspectDestination(scope: Scope, component: string): Finding[] {
+  return inspectDestinationWithBudget(scope, component, defaultLimits, { bytes: 0, entries: 0 });
+}
+
+export interface SelectionInventory {
+  sources: Record<string, Snapshot>;
+  destinations: Record<string, Finding[]>;
+  findings: Finding[];
+}
+
+/** Inventory all selected sources and destinations under cumulative selection limits. */
+export function inventorySelection(scope: Scope, limits: InventoryLimits = defaultLimits): SelectionInventory {
+  validateLimits(limits);
+  const sourceIds = Object.keys(scope.selection.components).sort(bytewise);
+  const sources: Record<string, Snapshot> = {};
+  const destinations: Record<string, Finding[]> = {};
+  const findings = [...scope.findings];
+  const sourceBudget: RunningBudget = { bytes: 0, entries: 0 };
+  const groupBudget: RunningBudget = { bytes: 0, entries: 0 };
+
+  for (const component of sourceIds) {
+    const checkout = scope.components[component];
+    if (checkout) {
+      const snapshot = inventorySource(checkout, limits);
+      sources[component] = snapshot;
+      sourceBudget.bytes += snapshot.blobs.reduce((total, blob) => total + blob.bytes.length, 0);
+      sourceBudget.entries += snapshot.blobs.length;
+      groupBudget.bytes += snapshot.blobs.reduce((total, blob) => total + blob.bytes.length, 0);
+      groupBudget.entries += snapshot.blobs.length;
+      findings.push(...snapshot.findings.map(item => ({ ...item, component })));
+    }
+    const componentFindings = inspectDestinationWithBudget(scope, component, limits, groupBudget, true)
+      .map(item => item.scope === "group" ? item : ({ ...item, component }));
+    destinations[component] = componentFindings;
+    findings.push(...componentFindings);
+  }
+
+  if (sourceBudget.bytes > limits.maxTotalBytes)
+    findings.push(finding("inventory_group_size_limit", undefined,
+      `The selected source group contains ${sourceBudget.bytes} bytes; the limit is ${limits.maxTotalBytes}. Reduce file sizes or select fewer components.`, "group"));
+  if (sourceBudget.entries > limits.maxEntries)
+    findings.push(finding("inventory_group_entry_limit", undefined,
+      `The selected source group contains ${sourceBudget.entries} files; the limit is ${limits.maxEntries}. Select fewer components or reduce the inventory.`, "group"));
+
+  return {
+    sources: Object.fromEntries(Object.entries(sources).sort(([a], [b]) => bytewise(a, b))),
+    destinations: Object.fromEntries(Object.entries(destinations).sort(([a], [b]) => bytewise(a, b))),
+    findings: ordered(findings),
+  };
 }

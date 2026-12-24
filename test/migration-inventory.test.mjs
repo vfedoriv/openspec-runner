@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { linkSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { inventorySource, inspectDestination } from "../dist/migration-inventory.js";
+import { inventorySelection, inventorySource, inspectDestination } from "../dist/migration-inventory.js";
 import { resolveScope } from "../dist/migration-selection.js";
 import { migrationFixture } from "./helpers/migration-fixture.mjs";
 
@@ -170,4 +170,24 @@ test("destination detects an existing manifest that claims the target for anothe
   }) });
   const findings = inspectDestination(resolveScope(f.input), "a");
   assert.ok(findings.some(x => x.code === "disconnected_ownership" && x.path?.endsWith("manifest.yaml")));
+});
+
+test("selected inventory enforces cumulative source and Store budgets", t => {
+  const f = migrationFixture(t, ["a", "b"]);
+  f.commit(f.roots.a, { "openspec/specs/a.md": "#\n" });
+  f.commit(f.roots.b, { "openspec/specs/b.md": "#\n" });
+  f.commit(f.store, { "components/other/openspec/runner.yaml": "x\n" });
+  const scope = resolveScope(f.input);
+  const sourceLimited = inventorySelection(scope, { maxBlobBytes: 10, maxTotalBytes: 3, maxEntries: 1 });
+  assert.ok(sourceLimited.findings.some(x => x.code === "inventory_group_size_limit"));
+  assert.ok(sourceLimited.findings.some(x => x.code === "inventory_group_entry_limit"));
+
+  const result = inventorySelection(scope, { maxBlobBytes: 10, maxTotalBytes: 5, maxEntries: 3 });
+  assert.deepEqual(Object.keys(result.sources), ["a", "b"]);
+  assert.ok(result.findings.some(x => x.code === "inventory_group_size_limit"));
+  assert.ok(result.findings.some(x => x.code === "inventory_group_entry_limit"));
+  assert.ok(result.destinations.b.some(x => x.code === "inventory_group_size_limit"));
+  assert.ok(result.destinations.b.some(x => x.code === "inventory_group_entry_limit"));
+  assert.equal(result.sources.a.blobs.length, 1);
+  assert.equal(result.sources.b.blobs.length, 1);
 });
