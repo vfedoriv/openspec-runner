@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { tmpdir } from "node:os";
 import { initializeTestRepository } from "./git-seed.mjs";
@@ -59,6 +59,28 @@ export function migrationFixture(t, ids, options = {}) {
   writeFileSync(file, JSON.stringify(selection, null, 2) + "\n");
 
   const git = (root, ...args) => runGit(root, args).trim();
+  const snapshot = (root) => {
+    const files = {};
+    const visit = (directory, prefix = "") => {
+      for (const name of readdirSync(directory).sort()) {
+        const path = prefix ? `${prefix}/${name}` : name;
+        const target = join(directory, name);
+        const stat = lstatSync(target);
+        if (stat.isSymbolicLink()) {
+          files[path] = { kind: "link", mode: stat.mode & 0o7777, target: readlinkSync(target) };
+        } else if (stat.isDirectory()) {
+          files[path] = { kind: "directory", mode: stat.mode & 0o7777 };
+          visit(target, path);
+        } else if (stat.isFile()) {
+          files[path] = { kind: "file", mode: stat.mode & 0o7777, bytes: readFileSync(target) };
+        } else {
+          files[path] = { kind: "special", mode: stat.mode & 0o7777 };
+        }
+      }
+    };
+    visit(root);
+    return files;
+  };
   const commit = (root, changes) => {
     for (const [path, value] of Object.entries(changes)) {
       const target = join(root, ...path.split("/"));
@@ -82,6 +104,16 @@ export function migrationFixture(t, ids, options = {}) {
     lookup: { store, map: mapPath, id: selection.id },
     git,
     commit,
+    observe() {
+      return {
+        store: snapshot(store),
+        components: Object.fromEntries(Object.entries(roots).map(([id, root]) => [id, snapshot(root)])),
+        external: snapshot(dir),
+      };
+    },
+    chmod(root, path, mode) {
+      chmodSync(join(root, ...path.split("/")), mode);
+    },
     metadata: { name: "Migration publisher", email: "publisher@example.invalid", date: "2026-01-02T03:04:05Z" },
     mapPath,
     file,
