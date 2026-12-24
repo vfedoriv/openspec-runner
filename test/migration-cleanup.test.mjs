@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { migrationFixture } from "./helpers/migration-fixture.mjs";
 import { prepareCleanup, finalizeComponent, verifyCleanupCandidate } from "../dist/migration-cleanup.js";
 import { publishCandidate } from "../dist/migration-publish.js";
+import { prepareImport } from "../dist/migration-plan.js";
 import { recoverOperation } from "../dist/migration-recover.js";
 
 test("cleanup targets one reviewed component without changing its checkout", t => {
@@ -12,7 +13,7 @@ test("cleanup targets one reviewed component without changing its checkout", t =
   const preview = prepareCleanup(args);
   assert.ok(preview.token, JSON.stringify(preview.findings));
   const tip = f.git(f.roots.docs, "rev-parse", "HEAD");
-  assert.equal(finalizeComponent({...args, confirm: prepareCleanup({...f.lookup, component:"lib"}).token}).state, "blocked");
+  assertRejectedWithoutMutation(f, args, prepareCleanup({...f.lookup, component:"lib"}).token);
   const r = finalizeComponent({...args, confirm:preview.token});
   assert.equal(r.state, "cleanup_prepared", JSON.stringify(r));
   assert.equal(f.git(f.roots.docs, "rev-parse", "HEAD"), tip);
@@ -44,9 +45,9 @@ test("cleanup preserves guidance bytes and rejects changed planning and malforme
   assert.ok(guidance.startsWith("# 안내\r\n\r\nUnmanaged text.\r\n"));
   assert.ok(!/(?<!\r)\n/.test(guidance));
   f.commit(f.roots.docs,{"AGENTS.md":"<!-- openspec-runner:migration -->\n"});
-  assert.equal(prepareCleanup(args).token,undefined);
+  assertRejectedWithoutMutation(f, args, preview.token, /malformed migration markers/);
   f.commit(f.roots.docs,{"AGENTS.md":"# Restored\n", "openspec/specs/docs.md":"# Changed\n"});
-  assert.equal(prepareCleanup(args).token,undefined);
+  assertRejectedWithoutMutation(f, args, preview.token, /exactly the approved source planning tree/);
 });
 
 test("cleanup supersession retains the earlier undelivered review", t => {
@@ -60,4 +61,65 @@ test("cleanup supersession retains the earlier undelivered review", t => {
   assert.notEqual(next.candidate.operationId,first.candidate.operationId);
   assert.equal(finalizeComponent({...args,supersede:first.candidate.operationId,confirm:next.token}).state,"cleanup_prepared");
   assert.ok(f.git(f.roots.docs,"rev-parse",first.candidate.expectedAbsentRef));
+});
+
+
+function assertRejectedWithoutMutation(f, args, confirm, expectedMessage) {
+  const before = f.observe();
+  const preview = prepareCleanup(args);
+  if (expectedMessage) {
+    assert.equal(preview.token, undefined);
+    assert.ok(preview.findings.some(finding => expectedMessage.test(finding.remediation)), JSON.stringify(preview.findings));
+  }
+  const result = finalizeComponent({...args, confirm});
+  assert.equal(result.state, "blocked", JSON.stringify(result));
+  assert.deepEqual(result.effects, []);
+  assert.deepEqual(f.observe(), before, "rejected cleanup must preserve refs, journals, index and working files");
+}
+
+test("an import approval never authorizes source cleanup", t => {
+  const f = migrationFixture(t, ["docs"]);
+  const imported = prepareImport(f.input);
+  assert.ok(imported.token);
+  f.importAndDeliver();
+  const args = {...f.lookup, component: "docs"};
+  assert.ok(prepareCleanup(args).token);
+  assertRejectedWithoutMutation(f, args, imported.token);
+  assert.equal(f.git(f.roots.docs, "for-each-ref", "--format=%(refname)", "refs/heads/migration"), "");
+});
+
+test("a checkbox changed after import blocks cleanup without changing the checkout", t => {
+  const f = migrationFixture(t, ["docs"]);
+  const tasks = "openspec/changes/review/tasks.md";
+  f.commit(f.roots.docs, {[tasks]: "# Tasks\n\n- [ ] 1. Review source transition\n"});
+  f.importAndDeliver();
+  const args = {...f.lookup, component: "docs"};
+  const approved = prepareCleanup(args);
+  assert.ok(approved.token, JSON.stringify(approved.findings));
+  f.commit(f.roots.docs, {[tasks]: "# Tasks\n\n- [x] 1. Review source transition\n"});
+  assertRejectedWithoutMutation(f, args, approved.token, /exactly the approved source planning tree/);
+  assert.equal(f.git(f.roots.docs, "for-each-ref", "--format=%(refname)", "refs/heads/migration"), "");
+});
+
+test("an occupied cleanup review ref cannot be overwritten", t => {
+  const f = migrationFixture(t, ["docs"]);
+  f.importAndDeliver();
+  const args = {...f.lookup, component: "docs"};
+  const approved = prepareCleanup(args);
+  assert.ok(approved.token);
+  const head = f.git(f.roots.docs, "rev-parse", "HEAD");
+  f.git(f.roots.docs, "update-ref", approved.candidate.expectedAbsentRef, head);
+  assertRejectedWithoutMutation(f, args, approved.token, /review branch is occupied/);
+  assert.equal(f.git(f.roots.docs, "rev-parse", approved.candidate.expectedAbsentRef), head);
+});
+
+test("tracked runtime outside inventoried planning blocks cleanup without publication", t => {
+  const f = migrationFixture(t, ["docs"]);
+  f.importAndDeliver();
+  const args = {...f.lookup, component: "docs"};
+  const approved = prepareCleanup(args);
+  assert.ok(approved.token);
+  f.commit(f.roots.docs, {".openspec-runner/retained-state.json": "{\"state\":\"retained\"}\n"});
+  assertRejectedWithoutMutation(f, args, approved.token, /tracked runner runtime/);
+  assert.equal(f.git(f.roots.docs, "for-each-ref", "--format=%(refname)", "refs/heads/migration"), "");
 });
