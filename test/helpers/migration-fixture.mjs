@@ -4,12 +4,14 @@ import { dirname, join, relative } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { initializeTestRepository } from "./git-seed.mjs";
+import { prepareImport } from "../../dist/migration-plan.js";
 
-const runGit = (cwd, args, env = undefined) => execFileSync("git", args, {
+const runGit = (cwd, args, env = undefined, input = undefined) => execFileSync("git", args, {
   cwd,
   env: env ? { ...process.env, ...env } : process.env,
   encoding: "utf8",
-  stdio: ["ignore", "pipe", "pipe"],
+  input,
+  stdio: input === undefined ? ["ignore", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
   windowsHide: true,
 });
 
@@ -109,6 +111,37 @@ export function migrationFixture(t, ids, options = {}) {
     return git(root, "rev-parse", "HEAD");
   };
 
+  const seedImport = () => {
+    const preview = prepareImport({ store, map: mapPath, file });
+    const candidate = preview.candidate;
+    if (!candidate || preview.findings?.some(item => item.severity === "blocker"))
+      throw new Error("Cannot seed a blocked or incomplete import candidate");
+    const index = join(dir, `candidate-index-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    const gitEnv = { GIT_INDEX_FILE: index };
+    runGit(store, ["read-tree", candidate.parent], gitEnv);
+    for (const edit of candidate.edits) {
+      if (!edit.after) {
+        runGit(store, ["update-index", "--force-remove", "--", edit.path], gitEnv);
+        continue;
+      }
+      const object = runGit(store, ["hash-object", "-w", "--stdin"], undefined, edit.after.bytes).trim();
+      runGit(store, ["update-index", "-z", "--index-info"], gitEnv, Buffer.from(`${edit.after.mode} ${object}\t${edit.path}\0`, "utf8"));
+    }
+    const tree = runGit(store, ["write-tree"], gitEnv).trim();
+    const commitId = runGit(store, ["commit-tree", tree, "-p", candidate.parent, "-m", "Synthetic migration review"], undefined).trim();
+    runGit(store, ["update-ref", candidate.expectedAbsentRef, commitId]);
+    return candidate.expectedAbsentRef;
+  };
+
+  const deliver = (root, ref, mode = "merge") => {
+    if (mode === "merge") runGit(root, ["merge", "--no-ff", "--no-edit", ref]);
+    else if (mode === "squash") {
+      runGit(root, ["merge", "--squash", ref]);
+      runGit(root, ["commit", "-m", "Deliver synthetic migration review"]);
+    } else throw new Error(`Unsupported fixture delivery mode: ${mode}`);
+    return git(root, "rev-parse", "HEAD");
+  };
+
   return {
     input: { store, map: mapPath, file },
     store,
@@ -118,6 +151,8 @@ export function migrationFixture(t, ids, options = {}) {
     git,
     commit,
     cli,
+    seedImport,
+    deliver,
     observe() {
       return {
         store: snapshot(store),

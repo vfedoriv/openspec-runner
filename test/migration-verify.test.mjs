@@ -1,0 +1,107 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { migrationFixture } from "./helpers/migration-fixture.mjs";
+import { prepareImport } from "../dist/migration-plan.js";
+import { resolveSelectionScope } from "../dist/migration-selection.js";
+import { verifyImport, verifyTree, verifiedInventory } from "../dist/migration-verify.js";
+
+test("restoring edited receipts does not restore trust", t => {
+  const f = migrationFixture(t, ["pkg"]);
+  const ref = f.seedImport();
+  f.deliver(f.store, ref);
+  const key = "runner/migrations/" + f.lookup.id + "/import.json";
+  const bytes = readFileSync(join(f.store, key));
+  f.commit(f.store, { [key]: "{}" });
+  f.commit(f.store, { [key]: bytes });
+  assert.ok(verifyImport(f.lookup).findings.some(x => x.code === "receipt_rewritten"));
+});
+
+test("independent replay and the read-only inventory agree on pinned source evidence", t => {
+  const f = migrationFixture(t, ["pkg"]);
+  f.commit(f.roots.pkg, {
+    "openspec/changes/read-only/tasks.md": "# Tasks\n\n- [x] Preserve the first state\n- [ ] Keep the second state\n",
+  });
+  const first = prepareImport(f.input);
+  const second = prepareImport(f.input);
+  assert.deepEqual(first.evidence.inventories, second.evidence.inventories);
+
+  const ref = f.seedImport();
+  f.deliver(f.store, ref);
+  const proof = verifyImport(f.lookup);
+  assert.deepEqual(proof.verifiedComponentIds, ["pkg"]);
+  const view = verifiedInventory(proof, proofStore(f));
+  assert.deepEqual(view.components.map(x => x.id), ["pkg"]);
+  assert.equal(view.version, 1);
+  assert.deepEqual(view.components[0].capabilities, ["pkg"]);
+  assert.deepEqual(view.components[0].changes, [{ id: "read-only", state: "active" }]);
+  assert.deepEqual(view.components[0].taskSummaries[0], {
+    changeId: "read-only", path: "changes/read-only/tasks.md", total: 2, complete: 1, incomplete: 1,
+    tasks: [{ index: 1, complete: true }, { index: 2, complete: false }],
+  });
+  assert.ok(view.components[0].files.some(item => item.path === "specs/pkg.md"));
+  assert.ok(!JSON.stringify(view).includes(f.dir));
+  assert.throws(() => verifiedInventory({ ...proof, verifiedComponentIds: [] }, proofStore(f)));
+  assert.throws(() => verifiedInventory({ ...proof, receipt: { ...proof.receipt, storeId: "tampered" } }, proofStore(f)));
+});
+
+test("candidate and delivered proofs survive a squash and a partial checkout", t => {
+  const f = migrationFixture(t, ["docs", "pkg"]);
+  const ref = f.seedImport();
+  const candidate = verifyImport({ ...f.lookup, candidate: true });
+  assert.deepEqual(candidate.verifiedComponentIds, ["docs", "pkg"]);
+  f.git(f.store, "update-ref", ref, f.git(f.store, "rev-parse", "HEAD"));
+  assert.throws(() => verifyImport({ ...f.lookup, candidate: true }), /receipt/i);
+  f.git(f.store, "update-ref", ref, candidate.revision);
+  assert.deepEqual(verifyImport({ ...f.lookup, candidate: true }).verifiedComponentIds, ["docs", "pkg"]);
+  assert.throws(() => verifyImport(f.lookup), /not delivered/i);
+
+  f.deliver(f.store, ref, "squash");
+  f.git(f.store, "branch", "conflicting-copy");
+  assert.throws(() => verifyImport(f.lookup), /conflicting.*branch/i);
+  f.git(f.store, "branch", "-D", "conflicting-copy");
+  const map = JSON.parse(readFileSync(f.mapPath, "utf8"));
+  delete map[f.selection.components.docs.repository];
+  writeFileSync(f.mapPath, JSON.stringify(map, null, 2) + "\n");
+  const scoped = verifyImport({ ...f.lookup, component: "pkg" });
+  assert.deepEqual(scoped.verifiedComponentIds, ["pkg"]);
+  const scope = resolveSelectionScope(f.input, scoped.receipt && {
+    version: 1,
+    id: scoped.receipt.migrationId,
+    store: { id: scoped.receipt.storeId, repository: scoped.receipt.storeRepository, branch: scoped.receipt.storeBranch },
+    components: scoped.receipt.components,
+  }, ["pkg"]);
+  assert.deepEqual(verifyTree(scope, f.git(f.store, "rev-parse", "HEAD"), "delivered", "pkg").verifiedComponentIds, ["pkg"]);
+});
+
+test("current Store drift stays separate from the immutable import proof", t => {
+  const f = migrationFixture(t, ["pkg"]);
+  const ref = f.seedImport();
+  f.deliver(f.store, ref);
+  const pinned = verifyImport(f.lookup);
+  const pinnedView = verifiedInventory(pinned, proofStore(f));
+  f.commit(f.store, { "components/pkg/openspec/specs/pkg.md": "# Later edit\n" });
+  const proof = verifyImport(f.lookup);
+  assert.deepEqual(proof.verifiedComponentIds, ["pkg"]);
+  assert.ok(proof.findings.some(item => item.code === "current_project_drift" && item.severity === "warning"));
+  const view = verifiedInventory(proof, proofStore(f));
+  assert.equal(view.storeRevision, pinned.revision);
+  assert.deepEqual(view.components[0].files, pinnedView.components[0].files);
+});
+
+test("selection key order does not change replayed import identity", t => {
+  const f = migrationFixture(t, ["zeta", "alpha"]);
+  const first = prepareImport(f.input);
+  f.selection.components = { alpha: f.selection.components.alpha, zeta: f.selection.components.zeta };
+  writeFileSync(f.input.file, JSON.stringify(f.selection, null, 2) + "\n");
+  const second = prepareImport(f.input);
+  assert.equal(second.candidate.operationId, first.candidate.operationId);
+  assert.deepEqual(second.edits, first.edits);
+});
+
+function proofStore(f) {
+  const head = f.git(f.store, "rev-parse", "HEAD");
+  const common = f.git(f.store, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  return { root: f.store, common, repository: f.selection.store.repository, branch: f.selection.store.branch, head };
+}
