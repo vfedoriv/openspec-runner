@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { migrationFixture } from "./helpers/migration-fixture.mjs";
 import { prepareImport } from "../dist/migration-plan.js";
 import { resolveSelectionScope } from "../dist/migration-selection.js";
@@ -73,6 +74,87 @@ test("candidate and delivered proofs survive a squash and a partial checkout", t
     components: scoped.receipt.components,
   }, ["pkg"]);
   assert.deepEqual(verifyTree(scope, f.git(f.store, "rev-parse", "HEAD"), "delivered", "pkg").verifiedComponentIds, ["pkg"]);
+});
+
+test("an undelivered candidate is not a delivered proof while historical branch pins remain verifiable", t => {
+  const f = migrationFixture(t, ["pkg"]);
+  const ref = f.seedImport();
+  const candidate = verifyImport({ ...f.lookup, candidate: true });
+  const scope = resolveSelectionScope(f.input, f.selection);
+  assert.throws(() => verifyTree(scope, candidate.revision, "delivered"), /selected Store branch first-parent history/i);
+  assert.throws(() => verifyTree(scope, "0".repeat(40), "delivered"));
+  assert.throws(() => verifiedInventory(candidate, proofStore(f)), /delivered revision/i);
+
+  f.deliver(f.store, ref);
+  const delivered = f.git(f.store, "rev-parse", "HEAD");
+  f.commit(f.store, { "unrelated-after-import.txt": "An unrelated later Store edit.\n" });
+  const laterScope = resolveSelectionScope(f.input, f.selection);
+  const historical = verifyTree(laterScope, delivered, "delivered");
+  assert.deepEqual(historical.verifiedComponentIds, ["pkg"]);
+  assert.equal(verifiedInventory(historical, proofStore(f)).storeRevision, delivered);
+});
+
+test("rebased delivery permits unrelated Store changes outside the imported scope", t => {
+  const f = migrationFixture(t, ["pkg"]);
+  const ref = f.seedImport();
+  f.commit(f.store, { "unrelated-before-import.txt": "Existing Store work.\n" });
+  const newParent = f.git(f.store, "rev-parse", "HEAD");
+  f.rebaseRef(ref, newParent);
+  f.deliver(f.store, ref);
+  const proof = verifyImport(f.lookup);
+  assert.deepEqual(proof.verifiedComponentIds, ["pkg"]);
+  assert.ok(!proof.findings.some(item => item.severity === "blocker"));
+});
+
+test("fresh clones verify delivered Git evidence without local journals", t => {
+  const f = migrationFixture(t, ["pkg"]);
+  const ref = f.seedImport();
+  f.deliver(f.store, ref);
+
+  const freshStore = join(f.dir, "fresh store clone");
+  const freshSource = join(f.dir, "fresh source clone");
+  execFileSync("git", ["clone", "--no-hardlinks", f.store, freshStore], { stdio: "pipe", windowsHide: true });
+  execFileSync("git", ["clone", "--no-hardlinks", f.roots.pkg, freshSource], { stdio: "pipe", windowsHide: true });
+  f.git(freshStore, "config", "openspec-runner.repository", f.selection.store.repository);
+  f.git(freshSource, "config", "openspec-runner.repository", f.selection.components.pkg.repository);
+  const freshMap = join(f.dir, "fresh repositories.json");
+  writeFileSync(freshMap, JSON.stringify({
+    [f.selection.store.repository]: relative(f.dir, freshStore),
+    [f.selection.components.pkg.repository]: relative(f.dir, freshSource),
+  }, null, 2) + "\n");
+  const proof = verifyImport({ store: freshStore, map: freshMap, id: f.selection.id });
+  assert.deepEqual(proof.verifiedComponentIds, ["pkg"]);
+  assert.deepEqual(verifiedInventory(proof, proofStore({ ...f, store: freshStore })).components.map(item => item.id), ["pkg"]);
+});
+
+test("verification rejects malformed, unsupported, extra, missing, and aliased evidence", t => {
+  const malformed = migrationFixture(t, ["pkg"]);
+  const malformedRef = malformed.seedImport();
+  const receiptPath = `runner/migrations/${malformed.lookup.id}/import.json`;
+  malformed.rewriteRef(malformedRef, { [receiptPath]: "{}" });
+  malformed.deliver(malformed.store, malformedRef, "squash");
+  assert.throws(() => verifyImport(malformed.lookup));
+
+  const unsupported = migrationFixture(t, ["pkg"]);
+  const unsupportedRef = unsupported.seedImport();
+  const unsupportedReceiptPath = `runner/migrations/${unsupported.lookup.id}/import.json`;
+  const receipt = JSON.parse(execFileSync("git", ["show", `${unsupportedRef}:${unsupportedReceiptPath}`], { cwd: unsupported.store, encoding: "utf8" }));
+  receipt.schemaVersion = 7;
+  unsupported.rewriteRef(unsupportedRef, { [unsupportedReceiptPath]: JSON.stringify(receipt) });
+  unsupported.deliver(unsupported.store, unsupportedRef, "squash");
+  assert.throws(() => verifyImport(unsupported.lookup), /unsupported/i);
+
+  for (const [name, edit, code] of [
+    ["extra", { "components/pkg/openspec/extra.md": "Unexpected file.\n" }, "project_membership_mismatch"],
+    ["missing", { "components/pkg/openspec/specs/pkg.md": null }, "project_membership_mismatch"],
+    ["alias", { "components/PKG/openspec/extra.md": "Aliased component.\n" }, "component_path_alias"],
+  ]) {
+    const f = migrationFixture(t, ["pkg"], { id: `verify-${name}` });
+    const candidateRef = f.seedImport();
+    f.rewriteRef(candidateRef, edit);
+    f.deliver(f.store, candidateRef, "squash");
+    assert.ok(verifyImport(f.lookup).findings.some(item => item.code === code), `${name} evidence should be rejected`);
+  }
 });
 
 test("current Store drift stays separate from the immutable import proof", t => {

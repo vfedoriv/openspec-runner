@@ -316,6 +316,8 @@ function currentDrift(repo: Checkout, intro: string, current: string, receipt: R
 }
 
 function verifiedProof(scope: Scope, revision: string, mode: "candidate" | "delivered", component?: string): Proof {
+  if (mode === "delivered" && !firstParentHistory(scope.store!, scope.store!.head).includes(revision))
+    throw new Error("Delivered verification revision is not on the selected Store branch first-parent history");
   const receipt = receiptAt(scope.store!, revision, scope.selection.id);
   if (receipt.storeRepository !== scope.selection.store.repository || receipt.storeBranch !== scope.selection.store.branch ||
       receipt.storeId !== scope.selection.store.id)
@@ -478,6 +480,8 @@ export function verifiedInventory(proof: Proof, store: Checkout): VerifiedInvent
   if (!proof || !store || !fullCommit(proof.revision) || !proof.receipt || !Array.isArray(proof.verifiedComponentIds) ||
       !Array.isArray(proof.findings) || proof.findings.some(item => item.severity === "blocker"))
     throw new Error("Option C requires a complete verified migration proof");
+  if (!firstParentHistory(store, store.head).includes(proof.revision))
+    throw new Error("Option C requires a delivered revision on the selected Store branch first-parent history");
   if (findIntroduction(store, proof.revision, proof.receipt.migrationId).commit !== proof.revision)
     throw new Error("Option C requires the pinned receipt introduction revision");
   const recorded = receiptAt(store, proof.revision, proof.receipt.migrationId);

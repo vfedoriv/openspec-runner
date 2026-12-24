@@ -142,6 +142,35 @@ export function migrationFixture(t, ids, options = {}) {
     return git(root, "rev-parse", "HEAD");
   };
 
+  const rewriteRef = (ref, changes, onto = undefined) => {
+    const original = git(store, "rev-parse", "--verify", `${ref}^{commit}`);
+    const index = join(dir, `rewrite-index-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    const gitEnv = { GIT_INDEX_FILE: index };
+    runGit(store, ["read-tree", original], gitEnv);
+    for (const [path, value] of Object.entries(changes)) {
+      if (value === null) {
+        runGit(store, ["update-index", "--force-remove", "--", path], gitEnv);
+        continue;
+      }
+      const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value);
+      const object = runGit(store, ["hash-object", "-w", "--stdin"], undefined, bytes).trim();
+      runGit(store, ["update-index", "-z", "--index-info"], gitEnv, Buffer.from(`100644 ${object}\t${path}\0`, "utf8"));
+    }
+    const tree = runGit(store, ["write-tree"], gitEnv).trim();
+    const parent = onto ?? original;
+    const rewritten = runGit(store, ["commit-tree", tree, "-p", parent, "-m", "Synthetic review rewrite"]).trim();
+    runGit(store, ["update-ref", ref, rewritten, original]);
+    return rewritten;
+  };
+
+  const rebaseRef = (ref, onto) => {
+    const checkout = join(dir, `rebase-checkout-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    runGit(store, ["worktree", "add", checkout, ref]);
+    try { runGit(checkout, ["rebase", onto]); }
+    finally { runGit(store, ["worktree", "remove", "--force", checkout]); }
+    return git(store, "rev-parse", "--verify", `${ref}^{commit}`);
+  };
+
   return {
     input: { store, map: mapPath, file },
     store,
@@ -153,6 +182,8 @@ export function migrationFixture(t, ids, options = {}) {
     cli,
     seedImport,
     deliver,
+    rewriteRef,
+    rebaseRef,
     observe() {
       return {
         store: snapshot(store),
