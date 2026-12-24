@@ -14,6 +14,13 @@ export function storeSetupCommand(storeRoot: string): string {
   return `init --store ${renderArgument(storeRoot, process.platform === "win32" ? "powershell" : "posix")} --file MANIFEST --json`;
 }
 
+/** Build the version-2 planning defaults used for a Store and its component projects. */
+export function storeRunnerTemplate(roles: HarnessSettings[], setup: string[][] = [], verifyIntegration: string[][] = []) {
+  const agents = Object.fromEntries([...roles].reverse().map(role => [role.harness, { defaultModel: role.model,
+    ...(role.harness === "claude" ? { permissionMode: "dontAsk", allowedTools: [] } : {}) }]));
+  return { version: 2, defaultAgent: roles[0].harness, agents, maxParallel: 4, worktrees: "auto", terminal: "auto", cleanup: "automatic", setup, verifyIntegration };
+}
+
 /** Bootstrap planning projects only; code repositories require no runner installation. */
 export function initStore(options: { storeRoot: string; manifest: unknown }) {
   const manifest = decodeManifest({ value: options.manifest });
@@ -21,14 +28,9 @@ export function initStore(options: { storeRoot: string; manifest: unknown }) {
   const identities = [...new Set(Object.values(manifest.components).map(component => component.planning.repository))];
   if (identities.length !== 1) throw new Error("All component planning projects must identify the selected Store");
   const store = storeCheckout(options.storeRoot, identities[0]);
-  const template = (roles: HarnessSettings[], setup: string[][] = [], verifyIntegration: string[][] = []) => {
-    const agents = Object.fromEntries([...roles].reverse().map(role => [role.harness, { defaultModel: role.model,
-      ...(role.harness === "claude" ? { permissionMode: "dontAsk", allowedTools: [] } : {}) }]));
-    return { version: 2, defaultAgent: roles[0].harness, agents, maxParallel: 4, worktrees: "auto", terminal: "auto", cleanup: "automatic", setup, verifyIntegration };
-  };
-  const selections = [{ openspecRoot: "openspec", config: template([{ harness: "codex", model: "session" }]) },
+  const selections = [{ openspecRoot: "openspec", config: storeRunnerTemplate([{ harness: "codex", model: "session" }]) },
     ...Object.values(manifest.components).map(component => ({ openspecRoot: component.planning.openspecRoot,
-      config: template([component.settings.implementation, component.settings.review, component.settings.repair, ...Object.values(component.settings.tasks)], component.settings.setup, component.settings.verifyIntegration) }))];
+      config: storeRunnerTemplate([component.settings.implementation, component.settings.review, component.settings.repair, ...Object.values(component.settings.tasks)], component.settings.setup, component.settings.verifyIntegration) }))];
   // Validate every target before creating the first file.
   const projects = selections.map(selection => {
     const path = unredirectedStorePath(store.root, selection.openspecRoot, "runner.yaml");
