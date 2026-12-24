@@ -139,3 +139,34 @@ test("preserve contained presets, schemas and model policy as explicit inventory
   }
   assert.ok(!projection.findings.some(item => item.severity === "blocker"));
 });
+
+test("reject a source inventory pinned to a different commit on the selected branch", t => {
+  const f = migrationFixture(t, ["pkg"]);
+  const scope = resolveScope(f.input);
+  const source = inventorySource(scope.components.pkg);
+  source.checkout = { ...source.checkout, head: "0".repeat(source.checkout.head.length) };
+  const projection = projectComponent(scope, "pkg", source);
+  assert.ok(projection.findings.some(item => item.code === "source_mismatch" && item.severity === "blocker"));
+});
+
+test("reject a matching but legacy v1 preinitialized component runner", t => {
+  const f = migrationFixture(t, ["pkg"]);
+  f.commit(f.roots.pkg, { "openspec/runner.yaml": "version: 1\nmaxParallel: 2\n" });
+  f.commit(f.store, { "components/pkg/openspec/runner.yaml": "version: 1\nmaxParallel: 2\n" });
+  const { projection } = project(f);
+  assert.ok(projection.findings.some(item => item.code === "incompatible_runner_target" && item.severity === "blocker"));
+  const runner = projection.inventory.entries.find(item => item.sourcePath === "openspec/runner.yaml");
+  assert.equal(runner.disposition, "convert");
+  assert.equal(runner.targetPath, null);
+});
+
+test("reuse equivalent v2 runner settings regardless of YAML mapping order", t => {
+  const f = migrationFixture(t, ["pkg"]);
+  const source = "version: 2\ndefaultAgent: codex\nagents:\n  codex:\n    defaultModel: session\n  claude:\n    defaultModel: sonnet\n    permissionMode: dontAsk\n    allowedTools: []\n";
+  const target = "version: 2\ndefaultAgent: codex\nagents:\n  claude:\n    defaultModel: sonnet\n    permissionMode: dontAsk\n    allowedTools: []\n  codex:\n    defaultModel: session\n";
+  f.commit(f.roots.pkg, { "openspec/runner.yaml": source });
+  f.commit(f.store, { "components/pkg/openspec/runner.yaml": target });
+  const { projection } = project(f);
+  assert.equal(projection.inventory.entries.find(item => item.targetPath === "components/pkg/openspec/runner.yaml").disposition, "reuse");
+  assert.ok(!projection.findings.some(item => item.code === "incompatible_runner_target"));
+});

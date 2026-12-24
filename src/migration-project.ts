@@ -73,7 +73,14 @@ function effectiveV2(raw: unknown): EffectiveRunnerV2 {
 }
 
 function sameEffective(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.keys(value).sort(bytewise).map(key => [key, canonical((value as Record<string, unknown>)[key])]));
+    }
+    return value;
+  };
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 }
 
 function settingError(findings: Finding[], code: string, sourcePath: string, error: unknown, component: string): void {
@@ -297,7 +304,10 @@ export function projectComponent(scope: Scope, id: string, source: Snapshot): Pr
     findings.push(finding("component_unselected", "blocker", undefined, "Select this component before projecting its planning project.", id));
   }
   const selected = scope.selection.components[id];
-  if (!selected || source.checkout.repository !== selected.repository || source.checkout.branch !== selected.branch || source.checkout.head === "") {
+  const pinnedCheckout = scope.components[id];
+  if (!selected || !pinnedCheckout || source.checkout.repository !== selected.repository ||
+      source.checkout.branch !== selected.branch || source.checkout.repository !== pinnedCheckout.repository ||
+      source.checkout.branch !== pinnedCheckout.branch || source.checkout.head !== pinnedCheckout.head) {
     findings.push(finding("source_mismatch", "blocker", undefined, "Rebuild the source inventory from the selected repository, branch, and pinned commit.", id));
   }
 
@@ -358,8 +368,15 @@ export function projectComponent(scope: Scope, id: string, source: Snapshot): Pr
 
   if (destinationRunner) {
     try {
-      const existing = parseRunner(destinationRunner, destinationRunner.path).effective;
-      if (expectedRunner && sameEffective(existing, expectedRunner)) {
+      const parsedExisting = parseRunner(destinationRunner, destinationRunner.path);
+      if (parsedExisting.raw.version !== 2) {
+        findings.push(finding("incompatible_runner_target", "blocker", destinationRunner.path,
+          "The preinitialized Store target must already contain valid version 2 runner settings; reconcile it in a reviewed Store change.", id));
+        inventoryEntries.push(inventoryEntry(runnerSource ?? null, null, null, runnerDisposition,
+          "Blocked because the preinitialized Store runner is not version 2."));
+        runnerInventoryWritten = true;
+        runnerAfter = undefined;
+      } else if (expectedRunner && sameEffective(parsedExisting.effective, expectedRunner)) {
         const original = runnerSource ?? null;
         inventoryEntries.push(inventoryEntry(original, destinationRunner.path, destinationRunner, "reuse",
           "Reuse the preinitialized runner because its validated effective version 2 settings match; preserve its exact Store bytes."));
