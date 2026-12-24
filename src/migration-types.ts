@@ -67,6 +67,7 @@ export interface Snapshot {
   checkout: Checkout;
   tree: string;
   blobs: Blob[];
+  counts: InventoryCounts;
   findings: Finding[];
 }
 
