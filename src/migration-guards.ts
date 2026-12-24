@@ -10,6 +10,9 @@ import { resolveScope } from "./migration-selection.js";
 import { prepareImport } from "./migration-plan.js";
 import type { Checkout, Finding, Scope } from "./migration-types.js";
 
+import type { Journal } from "./migration-journal.js";
+let exemptJournal: (() => Journal | undefined) | undefined;
+
 const heldLocks = new Set<string>();
 const bytewise = (a: string, b: string) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 
@@ -131,7 +134,7 @@ export function observeMigration(scope: Scope): Finding[] {
   for (const [component, checkout] of Object.entries(scope.components)) repositories.push({ checkout, scope: "component", component });
   for (const item of repositories) {
     try {
-      const pending = pendingStoreSettingsOperations(item.checkout.root);
+      const pending = pendingStoreSettingsOperations(item.checkout.root, undefined, item.scope === "store" ? exemptJournal?.() : undefined);
       if (pending.length) findings.push(finding("active_work", item.scope, item.component,
         "Finish or reconcile pending runner operations, leases, workers and transactions in the selected repository before migration."));
     } catch {
@@ -188,7 +191,8 @@ function stateLockDirs(scope: Scope): string[] {
 }
 
 /** Lock and revalidate an approved scope before running its short publication callback. */
-export function withMigrationGuards<T>(scope: Scope, work: () => T): T {
+export function withMigrationGuards<T>(scope: Scope, work: () => T, journal?: () => Journal | undefined): T {
+  const previousExemption = exemptJournal;
   if (!scope.input) throw new Error("Migration guard scope has no original local inputs; rebuild the preview");
   if (!scope.store) throw new Error("Migration guard requires an available Store checkout");
   const migrationLock = resolve(scope.store.common, "openspec-runner", "migrations", scope.selection.id, "guard");
@@ -196,6 +200,7 @@ export function withMigrationGuards<T>(scope: Scope, work: () => T): T {
   const previousHeld = new Set(heldLocks);
   try {
     return withStoreSettingsMutation(scope.store.root, () => locked(migrationLock, () => withLocks(stateDirs, 0, () => {
+      exemptJournal = journal;
       for (const dir of stateDirs) heldLocks.add(resolve(dir, "lock.json"));
       try {
         const current = resolveScope(scope.input!);
@@ -218,6 +223,7 @@ export function withMigrationGuards<T>(scope: Scope, work: () => T): T {
       }
     })));
   } finally {
+    exemptJournal = previousExemption;
     heldLocks.clear();
     for (const path of previousHeld) heldLocks.add(path);
   }

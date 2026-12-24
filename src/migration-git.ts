@@ -5,7 +5,8 @@ import type { Stats } from "node:fs";
 import { join, resolve } from "node:path";
 import { resolveCommand } from "./platform-command.js";
 import { gitHooksPath } from "./platform-paths.js";
-import type { Blob, Checkout, Finding } from "./migration-types.js";
+import type { CommitMetadata } from "./migration-journal.js";
+import type { Blob, Candidate, Checkout, Finding } from "./migration-types.js";
 
 const maxBlobBytes = 16 * 1024 * 1024;
 const maxBatchBytes = 256 * 1024 * 1024;
@@ -461,4 +462,78 @@ export function observeCheckout(repo: Checkout, paths: string[]): Finding[] {
   for (const finding of findings) unique.set(JSON.stringify([finding.code, finding.path]), finding);
   return [...unique.values()].sort((a, b) => bytewise(a.component ?? "", b.component ?? "") ||
     bytewise(a.path ?? "", b.path ?? "") || bytewise(a.code, b.code));
+}
+
+/** Construct only raw Git objects; never open an index or run commit machinery. */
+export function buildMigrationCommit(candidate: Candidate, metadata: CommitMetadata): { tree: string; commit: string } {
+  const repo = candidate.target;
+  revisionCommit(repo, candidate.parent);
+  const edits = new Map(candidate.edits.map(edit => [edit.path, edit]));
+  if (edits.size !== candidate.edits.length || [...edits.keys()].some(path => !validPath(path)))
+    throw new Error("Unsafe or duplicate candidate edit path");
+  const rebuild = (tree: string | null, prefix: string): string => {
+    const entries = new Map<string, { mode: string; type: string; object: string; name?: Buffer }>();
+    if (tree) {
+      const raw = git(repo, ["ls-tree", "-z", tree]);
+      let offset = 0;
+      while (offset < raw.length) {
+        const end = raw.indexOf(0, offset), tab = raw.indexOf(9, offset);
+        if (end < 0 || tab < offset || tab > end) throw new Error("Malformed parent tree");
+        const match = /^([0-7]+) (blob|tree|commit) ([a-f0-9]+)$/.exec(raw.subarray(offset, tab).toString("ascii"));
+        if (!match) throw new Error("Malformed parent tree");
+        const name = Buffer.from(raw.subarray(tab + 1, end));
+        const key = name.toString("utf8");
+        if (entries.has(key)) throw new Error("Ambiguous parent tree encoding");
+        entries.set(key, { mode: match[1], type: match[2], object: match[3], name });
+        offset = end + 1;
+      }
+    }
+    const names = new Set([...edits.keys()].filter(path => path.startsWith(prefix)).map(path => path.slice(prefix.length).split("/")[0]));
+    for (const name of names) {
+      const path = prefix + name, edit = edits.get(path), existing = entries.get(name);
+      if (edit) {
+        if ([...edits.keys()].some(other => other.startsWith(path + "/"))) throw new Error("Overlapping candidate edits");
+        if (edit.before) {
+          if (!existing || existing.mode !== edit.before.mode || !git(repo, ["cat-file", "blob", existing.object]).equals(edit.before.bytes))
+            throw new Error("Candidate before image differs from pinned parent");
+        } else if (existing) throw new Error("Candidate unexpectedly replaces an existing path");
+        if (!edit.after) entries.delete(name);
+        else {
+          if (!["100644", "100755", "120000"].includes(edit.after.mode)) throw new Error("Unsupported candidate blob mode");
+          const object = git(repo, ["hash-object", "-w", "--stdin", "--no-filters"], edit.after.bytes).toString("ascii").trim();
+          entries.set(name, { mode: edit.after.mode, type: "blob", object });
+        }
+      } else {
+        if (existing && existing.type !== "tree") throw new Error("Candidate path traverses a non-tree");
+        const child = rebuild(existing?.object ?? null, path + "/");
+        if (git(repo, ["ls-tree", "-z", child]).length) entries.set(name, { mode: "040000", type: "tree", object: child });
+        else entries.delete(name);
+      }
+    }
+    const bytes = Buffer.concat([...entries].map(([name, entry]) => Buffer.concat([
+      Buffer.from(`${entry.mode} ${entry.type} ${entry.object}\t`), entry.name ?? Buffer.from(name), Buffer.from([0]),
+    ])));
+    return git(repo, ["mktree", "-z"], bytes).toString("ascii").trim();
+  };
+  const tree = rebuild(git(repo, ["rev-parse", `${candidate.parent}^{tree}`]).toString("ascii").trim(), "");
+  const ident = (value: CommitMetadata["author"]) => {
+    if (/[<>\r\n\0]/.test(value.name + value.email)) throw new Error("Unsafe commit identity");
+    return `${value.name} <${value.email}> ${value.timestamp}`;
+  };
+  const bytes = Buffer.from(`tree ${tree}\nparent ${candidate.parent}\nauthor ${ident(metadata.author)}\ncommitter ${ident(metadata.committer)}\n\n${metadata.message}\n`);
+  const commit = git(repo, ["hash-object", "-t", "commit", "-w", "--stdin"], bytes).toString("ascii").trim();
+  return { tree, commit };
+}
+
+export function migrationRef(repo: Checkout, ref: string): string | null {
+  git(repo, ["check-ref-format", ref]);
+  try { return git(repo, ["show-ref", "--verify", "--hash", ref]).toString("ascii").trim(); }
+  catch { return null; }
+}
+
+/** Git's expected-absent transaction is the sole publication effect. */
+export function publishMigrationRef(repo: Checkout, ref: string, commit: string): void {
+  git(repo, ["check-ref-format", ref]);
+  revisionCommit(repo, commit);
+  git(repo, ["update-ref", "--stdin"], Buffer.from(`start\ncreate ${ref} ${commit}\nprepare\ncommit\n`));
 }
