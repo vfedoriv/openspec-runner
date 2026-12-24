@@ -5,8 +5,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { migrationFixture } from "./helpers/migration-fixture.mjs";
 import { prepareImport } from "../dist/migration-plan.js";
-import { resolveSelectionScope } from "../dist/migration-selection.js";
+import { resolveScope, resolveSelectionScope } from "../dist/migration-selection.js";
 import { verifyImport, verifyTree, verifiedInventory } from "../dist/migration-verify.js";
+import { openIntent } from "../dist/migration-journal.js";
+import { stableDigest } from "../dist/coordination-state.js";
 
 test("restoring edited receipts does not restore trust", t => {
   const f = migrationFixture(t, ["pkg"]);
@@ -125,6 +127,29 @@ test("fresh clones verify delivered Git evidence without local journals", t => {
   const proof = verifyImport({ store: freshStore, map: freshMap, id: f.selection.id });
   assert.deepEqual(proof.verifiedComponentIds, ["pkg"]);
   assert.deepEqual(verifiedInventory(proof, proofStore({ ...f, store: freshStore })).components.map(item => item.id), ["pkg"]);
+});
+
+test("local journals must match the portable receipt and reproduced operation", t => {
+  const f = migrationFixture(t, ["pkg"]);
+  const candidate = prepareImport(f.input).candidate;
+  const ref = f.seedImport();
+  const identity = { name: f.metadata.name, email: f.metadata.email, timestamp: f.metadata.date };
+  const journal = openIntent(resolveScope(f.input).store, candidate, {
+    author: identity, committer: identity, message: "Import managed Store projects",
+  });
+  f.deliver(f.store, ref);
+
+  const verified = verifyImport(f.lookup);
+  assert.deepEqual(verified.verifiedComponentIds, ["pkg"], JSON.stringify(verified.findings));
+  assert.ok(!verified.findings.some(item => item.code.startsWith("local_journal_")));
+
+  const path = join(journal.target.common, "openspec-runner", "migrations", journal.id, `${journal.operationId}.json`);
+  const record = JSON.parse(readFileSync(path, "utf8"));
+  record.receiptDigest = "f".repeat(64);
+  const { digest, ...body } = record;
+  record.digest = stableDigest({ value: body });
+  writeFileSync(path, JSON.stringify(record, null, 2) + "\n");
+  assert.ok(verifyImport(f.lookup).findings.some(item => item.code === "local_journal_mismatch"));
 });
 
 test("verification rejects malformed, unsupported, extra, missing, and aliased evidence", t => {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { parseDocument } from "yaml";
 import { git, repository } from "./system.js";
 import { decodeSelection, resolveSelectionScope } from "./migration-selection.js";
@@ -5,8 +6,9 @@ import { readTree } from "./migration-git.js";
 import { projectComponent, sharedSettings } from "./migration-project.js";
 import { scanReferences } from "./migration-references.js";
 import { encodeInventory, encodeReceipt, migrationDigest } from "./migration-evidence.js";
+import { migrationJournals } from "./migration-journal.js";
 import { publicResult } from "./migration-plan.js";
-import type { Blob, Checkout, Finding, Inventory, Lookup, Proof, Receipt, Scope, Selection, Snapshot } from "./migration-types.js";
+import type { Blob, Checkout, Edit, Finding, Inventory, Lookup, Proof, Receipt, Scope, Selection, Snapshot } from "./migration-types.js";
 
 const bytewise = (a: string, b: string) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical) :
@@ -162,6 +164,70 @@ interface Replay {
   inventories: Record<string, Inventory>;
   edits: Array<{ path: string; before: Blob | null; after: Blob | null; reason: string }>;
   findings: Finding[];
+}
+
+function journalEdit(edit: Edit): unknown {
+  const side = (blob: Edit["before"]) => blob ? {
+    path: blob.path,
+    mode: blob.mode,
+    bytes: blob.bytes.toString("base64"),
+    digest: blob.digest,
+  } : null;
+  return { path: edit.path, before: side(edit.before), after: side(edit.after), reason: edit.reason };
+}
+
+function evidenceEdit(path: string, bytes: Buffer, reason: string): Edit {
+  return { path, before: null, after: { path, mode: "100644", bytes, digest: createHash("sha256").update(bytes).digest("hex") }, reason };
+}
+
+function checkLocalJournals(scope: Scope, receipt: Receipt, replay: Replay): Finding[] {
+  if (!scope.store) return [];
+  let journals;
+  try { journals = migrationJournals(scope.store, receipt.migrationId); }
+  catch {
+    return [finding("local_journal_invalid", "Inspect the local migration journal; it is malformed, redirected, or belongs to another Store.")];
+  }
+  if (!journals.length) return [];
+  const problem = (detail: string) => finding("local_journal_mismatch", detail);
+  const selection = selectionFromReceipt(receipt);
+  const receiptDigest = migrationDigest("receipt", receipt);
+  if (journals.some(journal => journal.id !== receipt.migrationId || journal.receiptDigest !== receiptDigest ||
+      journal.checkouts.store.repository !== receipt.storeRepository || journal.checkouts.store.branch !== receipt.storeBranch ||
+      JSON.stringify(canonical(journal.selection)) !== JSON.stringify(canonical(selection))))
+    return [problem("A local operation journal does not match the portable import receipt, Store, or selection.")];
+  const imports = journals.filter(journal => journal.action === "import");
+  if (imports.length > 1) return [problem("More than one local import operation claims this migration ID; reconcile the competing records.")];
+  if (imports.length === 0) return [];
+  const journal = imports[0];
+  if (journal.parent !== receipt.previousStoreTip ||
+      journal.expectedAbsentRef !== `refs/heads/migration/${receipt.migrationId}/import` ||
+      journal.target.repository !== receipt.storeRepository || journal.target.branch !== receipt.storeBranch)
+    return [problem("The local import operation does not match the portable receipt parent, Store, or review ref.")];
+
+  const ids = Object.keys(receipt.components).sort(bytewise);
+  if (ids.length === Object.keys(replay.inventories).length && ids.every(id => replay.inventories[id])) {
+    const evidenceEdits = ids.map(id => {
+      const path = inventoryPath(receipt.migrationId, id);
+      return evidenceEdit(path, encodeInventory(replay.inventories[id]), `Write the canonical ${id} component inventory.`);
+    });
+    const receiptPathname = recordPath(receipt.migrationId);
+    evidenceEdits.push(evidenceEdit(receiptPathname, encodeReceipt(receipt), "Write the canonical portable group import receipt."));
+    const projectedEdits = [...replay.edits, ...evidenceEdits].sort((left, right) => bytewise(left.path, right.path));
+    const operationId = migrationDigest("operation", {
+      action: "import",
+      selection,
+      component: null,
+      parents: {
+        store: receipt.previousStoreTip,
+        components: Object.fromEntries(ids.map(id => [id, replay.inventories[id].sourceCommit])),
+      },
+      projectedEdits: projectedEdits.map(journalEdit),
+      predecessor: null,
+    });
+    if (journal.operationId !== operationId)
+      return [problem("The local operation ID does not reproduce from the complete pinned projection.")];
+  }
+  return [];
 }
 
 function replayProjection(scope: Scope, receipt: Receipt, ids: string[], evidenceRevision: string): Replay {
@@ -329,6 +395,7 @@ function verifiedProof(scope: Scope, revision: string, mode: "candidate" | "deli
   if (mode === "delivered") findings.push(...inspectImmutableHistory(scope.store!, revision, receipt));
 
   const replay = replayProjection(scope, receipt, ids, revision);
+  findings.push(...checkLocalJournals(scope, receipt, replay));
   if (receipt.findings.some(item => item.severity === "blocker"))
     findings.push(finding("receipt_blocked", "The portable receipt records a blocked or incomplete import plan."));
   if (!component && JSON.stringify(canonical(publicFindings(replay.findings, receipt.migrationId))) !== JSON.stringify(canonical(receipt.findings)))
