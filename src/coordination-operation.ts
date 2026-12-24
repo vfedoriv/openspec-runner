@@ -4,7 +4,7 @@ import { coordinationJournalPath } from "./coordination-runtime.js";
 import { existsSync } from "node:fs";
 import { CoordinationStore, stableDigest, validateId, type CoordinationEvent } from "./coordination-state.js";
 import type { MutationIdentity } from "./coordination.js";
-import { atomic, clean, git, json, locked, repository } from "./system.js";
+import { atomic, clean, git, json, locked, repository, tryAcquireLock } from "./system.js";
 import { withStoreSettingsMutation } from "./store-settings-mutation.js";
 import { pendingStoreSettingsOperations } from "./store-settings-guards.js";
 
@@ -14,14 +14,25 @@ export interface OperationJournal<T> {
 }
 
 /** A dedicated execution lease excludes duplicate side effects while short publication locks are released.
- * Order: operation lease -> Store settings guard -> Store operation lock -> execution lock.
- * Leases use locked's explicit stale-owner policy; no automatic stale removal or adoption.
+ * The Store settings lock serializes lease admission with migration confirmation, then releases before work.
+ * Transactions reacquire the settings lock before the Store operation lock. No stale lease is removed or adopted.
  */
 export function withCoordinationOperationLease<T>(store: CoordinationStore, action: string, operationId: string, work: () => T): T {
   const { version } = store.readManifest();
   for (const value of [store.featureId, action, operationId]) validateId({ value, version });
   const key = createHash("sha256").update(JSON.stringify([store.featureId, action, operationId])).digest("hex");
-  return locked(resolve(repository(store.root).stateDir, "operation-leases", key), work);
+  const lease = resolve(repository(store.root).stateDir, "operation-leases", key);
+  while (true) {
+    const release = withStoreSettingsMutation(store.root, () => tryAcquireLock(lease));
+    if (release) {
+      try { return work(); }
+      finally { release(); }
+    }
+    // Never wait for an existing long operation while holding the Store
+    // settings gate. Once it releases, loop through admission again so a
+    // migration confirmation can serialize ahead of this operation.
+    locked(lease, () => {});
+  }
 }
 
 export function storeOperationTransaction<T>(store: CoordinationStore, journalPath: string, work: (predecessors: string[]) => T,

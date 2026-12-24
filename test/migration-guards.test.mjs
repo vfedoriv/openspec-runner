@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,6 +10,8 @@ import { prepareImport } from "../dist/migration-plan.js";
 import { observeMigration, withMigrationGuards } from "../dist/migration-guards.js";
 import { resolveScope } from "../dist/migration-selection.js";
 import { repository } from "../dist/system.js";
+
+const moduleUrl = name => new URL(`../dist/${name}.js`, import.meta.url).href;
 
 function put(path, value) {
   mkdirSync(dirname(path), { recursive: true });
@@ -144,5 +148,75 @@ test("matching confirmation runs only after fresh locked observations", t => {
   assert.equal(result, "published");
   assert.equal(observedLock, true);
   assert.equal(existsSync(executionLock), false);
+});
+
+test("migration confirmation serializes operation-lease admission", async t => {
+  const f = migrationFixture(t, ["a"]);
+  const manifestPath = join(f.store, "runner", "features", "product", "manifest.yaml");
+  const role = { harness: "codex", model: "session" };
+  put(manifestPath, {
+    version: 2,
+    featureId: "product",
+    storeId: "team",
+    sharedChange: "shared",
+    coordinationBranch: "main",
+    components: {
+      other: {
+        repository: "unselected-repository",
+        change: "demo",
+        deliveryBranch: "main",
+        dependencies: [],
+        planning: { repository: "unselected-repository", openspecRoot: "components/other/openspec" },
+        settings: { implementation: role, tasks: {}, review: role, repair: role, maxFixRounds: 2, setup: [], verifyIntegration: [] },
+      },
+    },
+    taskMapping: { "1.1": [{ type: "merged", componentId: "other" }] },
+    verification: [],
+    completion: { requireAllMerged: true },
+  });
+  f.git(f.store, "add", "runner/features/product/manifest.yaml");
+  f.git(f.store, "commit", "-m", "Add unselected feature manifest");
+  const preview = prepareImport(f.input);
+  assert.ok(preview.candidate?.guardScope);
+
+  const started = join(f.dir, "lease admission started");
+  const admitted = join(f.dir, "lease admission completed");
+  const leaseKey = createHash("sha256").update(JSON.stringify(["product", "probe", "product-race"])).digest("hex");
+  const leasePath = join(repository(f.store).stateDir, "operation-leases", leaseKey, "lock.json");
+  const children = [];
+  t.after(() => children.forEach(child => child.kill()));
+  const script = `import fs from "node:fs";
+    import {CoordinationStore} from ${JSON.stringify(moduleUrl("coordination-state"))};
+    import {withCoordinationOperationLease} from ${JSON.stringify(moduleUrl("coordination-operation"))};
+    import {withStoreSettingsMutation} from ${JSON.stringify(moduleUrl("store-settings-mutation"))};
+    fs.writeFileSync(${JSON.stringify(started)}, "started");
+    const store = new CoordinationStore({root:${JSON.stringify(f.store)}, featureId:"product"});
+    withCoordinationOperationLease(store, "probe", "product-race", () =>
+      withStoreSettingsMutation(${JSON.stringify(f.store)}, () => fs.writeFileSync(${JSON.stringify(admitted)}, "admitted")));
+  `;
+  let child;
+  let output = "";
+
+  let leaseWasVisibleWhileGuarded = false;
+  const scope = preview.candidate.guardScope;
+  const result = withMigrationGuards(scope, () => {
+    child = spawn(process.execPath, ["--input-type=module", "-e", script], { cwd: f.dir, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    children.push(child);
+    child.stdout.on("data", value => output += value);
+    child.stderr.on("data", value => output += value);
+    const deadline = Date.now() + 2000;
+    while (!existsSync(started)) {
+      if (Date.now() > deadline) throw new Error("Lease admission child did not start");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    leaseWasVisibleWhileGuarded = existsSync(leasePath);
+    return "confirmed";
+  });
+  const childResult = await new Promise(resolve => child.on("close", status => resolve({ status, output })));
+  assert.equal(result, "confirmed");
+  assert.equal(leaseWasVisibleWhileGuarded, false);
+  assert.equal(childResult.status, 0, childResult.output);
+  assert.equal(existsSync(admitted), true);
 });
 

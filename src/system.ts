@@ -70,7 +70,8 @@ export function assertRepositoryIdentity(options: { root: string; repository: st
     attempt(() => git(options.root, "remote", "get-url", "origin"));
   if (!identity || identity !== options.repository) throw new Error(`Repository identity mismatch: expected ${options.repository}; set openspec-runner.repository or use its exact origin identity`);
 }
-export function locked<T>(dir: string, fn: () => T): T {
+/** Try to create an explicit local lock without waiting on another owner. */
+export function tryAcquireLock(dir: string): (() => void) | undefined {
   mkdirSync(dir, { recursive: true });
   const file = resolve(dir, "lock.json"),
     token = JSON.stringify({
@@ -78,14 +79,33 @@ export function locked<T>(dir: string, fn: () => T): T {
       host: hostname(),
       token: randomUUID(),
     });
-  const deadline = Date.now() + 3000;
+  try { writeFileSync(file, token, { flag: "wx", mode: 0o600 }); }
+  catch (error: any) {
+    if (error?.code === "EEXIST") return undefined;
+    throw new Error(
+      `Cannot create runner lock at ${file}: ${error?.code ?? error?.message}`,
+      { cause: error },
+    );
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (attempt(() => readFileSync(file, "utf8")) === token) unlinkSync(file);
+  };
+}
+
+/** Create a local lock, waiting briefly only for a live owner in another process. */
+export function acquireLock(dir: string): () => void {
+  const file = resolve(dir, "lock.json"), deadline = Date.now() + 3000;
   while (true) {
-    try { writeFileSync(file, token, { flag: "wx", mode: 0o600 }); break; }
-    catch (error: any) {
+    const release = tryAcquireLock(dir);
+    if (release) return release;
+    try {
       // A supervisor and its reporting child may reach the short
       // critical section together. Wait only for a live, other local owner;
       // never delete/adopt a stale lock or wait for our own nested acquisition.
-      if (error.code === "EEXIST" && Date.now() < deadline) {
+      if (Date.now() < deadline) {
         const owner = attempt(() => JSON.parse(readFileSync(file, "utf8")));
         if (owner?.host === hostname() && Number.isSafeInteger(owner.pid) && owner.pid > 0 && owner.pid !== process.pid &&
             attempt(() => { process.kill(owner.pid, 0); return true; })) {
@@ -96,22 +116,15 @@ export function locked<T>(dir: string, fn: () => T): T {
         // check. Retry exclusive creation only if the entry is now gone.
         if (attempt(() => !lstatSync(file, { throwIfNoEntry: false }))) continue;
       }
+    } catch { /* The owner disappeared or the lock cannot be observed; fail below. */ }
     // Stale-lock removal is explicit: unlinking automatically races another contender.
-    if (error?.code === "EEXIST")
-      throw new Error(
-        `Repository is locked: ${file}. If its owner is gone, remove the lock explicitly.`,
-      );
-    throw new Error(
-      `Cannot create runner lock at ${file}: ${error?.code ?? error?.message}`,
-      { cause: error },
-    );
-    }
+    throw new Error(`Repository is locked: ${file}. If its owner is gone, remove the lock explicitly.`);
   }
-  try {
-    return fn();
-  } finally {
-    if (attempt(() => readFileSync(file, "utf8")) === token) unlinkSync(file);
-  }
+}
+export function locked<T>(dir: string, fn: () => T): T {
+  const release = acquireLock(dir);
+  try { return fn(); }
+  finally { release(); }
 }
 export const quote = (s: string) => renderArgument(s, process.platform === "win32" ? "powershell" : "posix");
 export const shellCommand = (args: string[]) => renderCommand(args, process.platform === "win32" ? "powershell" : "posix");
