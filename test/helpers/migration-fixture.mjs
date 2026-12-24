@@ -4,6 +4,8 @@ import { dirname, join, relative } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { initializeTestRepository } from "./git-seed.mjs";
+import { migrationOwner, withdrawalDigest } from "../../dist/migration-ownership.js";
+import { migrationDigest } from "../../dist/migration-evidence.js";
 import { prepareImport } from "../../dist/migration-plan.js";
 
 import { importSelection, publishCandidate } from "../../dist/migration-publish.js";
@@ -184,6 +186,22 @@ export function migrationFixture(t, ids, options = {}) {
     commit,
     cli,
     seedImport,
+    owner(component) {
+      return migrationOwner({ root: store, common: git(store, "rev-parse", "--git-common-dir"), repository: "store-repo", branch: "main", head: git(store, "rev-parse", "HEAD") }, component, components[component].repository);
+    },
+    withdraw(component) {
+      const receipt = JSON.parse(readFileSync(join(store, `runner/migrations/${selection.id}/import.json`), "utf8"));
+      const root = roots[component];
+      const record = { schemaVersion: 1, migrationId: selection.id, component,
+        receiptDigest: migrationDigest("receipt", receipt), repository: components[component].repository,
+        restorationCommit: git(root, "rev-parse", "HEAD"), restorationTree: git(root, "rev-parse", "HEAD:openspec"),
+        priorStoreTree: git(store, "rev-parse", `HEAD:components/${component}/openspec`), reason: "Reviewed fixture withdrawal", reconciliation: [] };
+      const changes = Object.fromEntries(git(store, "ls-tree", "-r", "--name-only", "HEAD", `components/${component}`).split("\n").filter(Boolean).map(path => [path, null]));
+      changes[`runner/migrations/${selection.id}/withdrawals/${component}.json`] = JSON.stringify(record) + "\n";
+      commit(store, changes);
+      rmSync(join(store, "components", component), { recursive: true, force: true });
+      return { record, digest: withdrawalDigest(record) };
+    },
     importAndDeliver() {
       const preview = prepareImport({store, map: mapPath, file});
       const result = importSelection({store, map: mapPath, file, confirm: preview.token});

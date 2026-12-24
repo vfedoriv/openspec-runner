@@ -140,11 +140,12 @@ function selectionEntry(value: unknown, label: string): asserts value is Selecte
 
 function validateInventory(value: unknown): asserts value is Inventory {
   const item = plain(value, "Inventory");
-  closed(item, ["schemaVersion", "projectionVersion", "componentId", "sourceRepository", "sourceBranch", "sourceCommit", "sourceTree", "destinationRoot", "counts", "entries", "conversionRuleIds"], "Inventory");
+  closed(item, ["schemaVersion", "projectionVersion", "componentId", "sourceRepository", "sourceBranch", "sourceCommit", "sourceTree", "destinationRoot", "counts", "entries", "conversionRuleIds", "priorWithdrawalDigest"], "Inventory");
   if (item.schemaVersion !== 1 || item.projectionVersion !== 1) throw new Error("Unsupported inventory version");
   for (const key of ["componentId", "sourceRepository", "sourceBranch", "destinationRoot"]) text(item[key], `Inventory.${key}`);
   sha(item.sourceCommit, "Inventory.sourceCommit");
   sha(item.sourceTree, "Inventory.sourceTree", true);
+  if (item.priorWithdrawalDigest !== undefined) digest(item.priorWithdrawalDigest, "Inventory.priorWithdrawalDigest");
   const counts = plain(item.counts, "Inventory.counts");
   closed(counts, ["specs", "active", "archived", "trackedFiles"], "Inventory.counts");
   for (const key of ["specs", "active", "archived", "trackedFiles"]) count(counts[key], `Inventory.counts.${key}`);

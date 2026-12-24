@@ -1,3 +1,4 @@
+import { migrationOwner, verifyWithdrawal } from "./migration-ownership.js";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -157,6 +158,16 @@ export function prepareImport(input: PlanInput): Preview {
     if (!source) continue;
     try {
       const projection = projectComponent(scope, id, source);
+      if (scope.store) {
+        const owner = migrationOwner(scope.store, id, source.checkout.repository);
+        if (owner.kind === "blocked") findings.push(...owner.findings);
+        else if (owner.kind === "active") findings.push(groupRecordFinding("store", "component_already_owned", "Withdraw the existing ownership interval before importing this component."));
+        else if (owner.kind === "withdrawn") {
+          findings.push(...verifyWithdrawal(owner.withdrawal, source.checkout, owner.inventory));
+          if (owner.withdrawal.migrationId === scope.selection.id) findings.push(groupRecordFinding("store", "migration_id_reused", "Reimport requires a fresh migration ID."));
+          projection.inventory.priorWithdrawalDigest = owner.digest;
+        }
+      }
       projections.set(id, projection);
       findings.push(...projection.findings);
     } catch {

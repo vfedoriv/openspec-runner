@@ -129,6 +129,7 @@ export interface Inventory {
   counts: InventoryCounts;
   entries: InventoryEntry[];
   conversionRuleIds: string[];
+  priorWithdrawalDigest?: string;
 }
 
 /** Canonical portable import record. The published Store commit is intentionally absent. */

@@ -1,3 +1,4 @@
+import { migrationOwner } from "./migration-ownership.js";
 import { createHash } from "node:crypto";
 import { stableDigest } from "./coordination-state.js";
 import { migrationDigest } from "./migration-evidence.js";
@@ -44,6 +45,8 @@ export function prepareCleanup(input: CleanupInput): Preview {
     findings.push(...scope.findings, ...observeMigration(scope));
     const target = scope.components[input.component];
     if (!scope.store || !target) return blocked("Map the selected source and Store checkouts.");
+    const ownership = migrationOwner(scope.store, input.component, target.repository);
+    if (ownership.kind !== "active" || ownership.receipt.migrationId !== input.id) return blocked("This migration no longer owns the selected component.");
     const inventoryBlob = readTree(scope.store, proof.revision, `runner/migrations/${input.id}/files/${input.component}.json`)[0];
     if (!inventoryBlob) return blocked("The selected inventory is missing.");
     const inventory = JSON.parse(inventoryBlob.bytes.toString("utf8")) as Inventory;

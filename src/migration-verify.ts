@@ -1,3 +1,4 @@
+import { migrationOwner, verifyWithdrawal } from "./migration-ownership.js";
 import { createHash } from "node:crypto";
 import { parseDocument } from "yaml";
 import { git, repository } from "./system.js";
@@ -258,6 +259,13 @@ function replayProjection(scope: Scope, receipt: Receipt, ids: string[], evidenc
     if (source.tree !== inventory.sourceTree) throw new Error(`Component inventory ${id} source tree does not match its pinned commit`);
     snapshots[id] = source;
     const projection = projectComponent(parentScope, id, source);
+    const owner = migrationOwner({ ...scope.store!, head: receipt.previousStoreTip }, id, inventory.sourceRepository);
+    if (owner.kind === "blocked" || owner.kind === "active") throw new Error("Import has invalid prior component ownership");
+    if (owner.kind === "withdrawn") {
+      const findings = verifyWithdrawal(owner.withdrawal, sourceCheckout, owner.inventory);
+      if (findings.length) throw new Error("Prior withdrawal restoration does not reproduce");
+      projection.inventory.priorWithdrawalDigest = owner.digest;
+    }
     if (migrationDigest("inventory", projection.inventory) !== storedDigest)
       throw new Error(`Component inventory ${id} does not reproduce from its pinned source`);
     projections.set(id, projection);
