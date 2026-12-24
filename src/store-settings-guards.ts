@@ -7,10 +7,10 @@ import type { SettingsImpact, SettingsTarget } from "./settings-types.js";
 import { agentMayBeActive } from "./harnesses/lifecycle.js";
 import type { Config } from "./plan.js";
 import { committedBlobs, committedTreeEntries } from "./openspec-context.js";
-import { pendingMigrations } from "./migration-journal.js";
+import { pendingMigrations, type Journal } from "./migration-journal.js";
 
 /** Include journals before their first immutable event, and fail closed on malformed evidence. */
-export function pendingStoreSettingsOperations(storeRoot: string, except?: string, exceptMigrationOperation?: string): string[] {
+export function pendingStoreSettingsOperations(storeRoot: string, except?: string, exceptMigrationOperation?: Journal): string[] {
   const root = repository(storeRoot).stateDir, pending: string[] = pendingMigrations(storeRoot, exceptMigrationOperation);
   const states = new Set<string>(), features = new Set<string>(), bindings = new Set<string>();
   const walk = (path: string) => {

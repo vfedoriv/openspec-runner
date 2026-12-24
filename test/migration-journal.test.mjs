@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { migrationFixture } from "./helpers/migration-fixture.mjs";
+import { stableDigest } from "../dist/coordination-state.js";
 import { prepareImport } from "../dist/migration-plan.js";
 import { resolveScope } from "../dist/migration-selection.js";
 import { advanceJournal, openIntent, pendingMigrations, verifiedCommitMetadata } from "../dist/migration-journal.js";
@@ -25,9 +26,9 @@ test("pending intent blocks other publications", t => {
   const store = resolveScope(f.input).store;
   const journal = openIntent(store, prepareImport(f.input).candidate, metadata(f));
   assert.equal(pendingMigrations(f.store).length, 1);
-  assert.deepEqual(pendingMigrations(f.store, journal.operationId), []);
+  assert.deepEqual(pendingMigrations(f.store, journal), []);
   assert.ok(pendingStoreSettingsOperations(f.store).some(path => path.endsWith(`${journal.operationId}.json`)));
-  assert.ok(!pendingStoreSettingsOperations(f.store, undefined, journal.operationId).some(path => path.endsWith(`${journal.operationId}.json`)));
+  assert.ok(!pendingStoreSettingsOperations(f.store, undefined, journal).some(path => path.endsWith(`${journal.operationId}.json`)));
   assert.throws(() => advanceJournal(journal, { ...journal, stage: "completed" }), /transition|generation/i);
 });
 
@@ -132,4 +133,40 @@ test("truncated journal JSON blocks pending scans and terminal records remain re
   });
   assert.equal(abandoned.stage, "abandoned");
   assert.deepEqual(pendingMigrations(abandonedIntent.f.store), []);
+});
+
+test("finalize intents round trip with a source target and authenticate pending exemptions", t => {
+  const f = migrationFixture(t, ["a"]);
+  const store = resolveScope(f.input).store;
+  const imported = prepareImport(f.input).candidate;
+  const candidate = {
+    ...imported, action: "finalize", component: "a",
+    target: imported.guardScope.components.a,
+    parent: imported.guardScope.components.a.head,
+    expectedAbsentRef: `refs/heads/migration/${imported.id}/finalize/a`,
+  };
+  const journal = openIntent(store, candidate, metadata(f));
+  assert.notEqual(journal.target.common, store.common);
+  assert.equal(pendingMigrations(f.store).length, 1);
+  assert.deepEqual(pendingMigrations(f.store, journal), []);
+  assert.throws(() => pendingMigrations(f.store, journal.operationId), /authenticated|identity|journal/i);
+  for (const change of [
+    { receiptDigest: "a".repeat(64) },
+    { target: store },
+    { checkouts: { ...journal.checkouts, store: { ...store, root: `${store.root}-other` } } },
+    { input: { ...journal.input, map: `${journal.input.map}-other` } },
+    { selection: { ...journal.selection, id: "other-migration" } },
+    { metadata: { ...journal.metadata, message: "Different intent" } },
+  ]) {
+    const changed = { ...journal, ...change };
+    const { digest: _digest, ...body } = changed;
+    changed.digest = stableDigest({ value: body });
+    assert.throws(() => pendingMigrations(f.store, changed), /identity|digest|target|selection|journal/i);
+  }
+  const revision = f.git(candidate.target.root, "rev-parse", "HEAD");
+  const built = advanceJournal(journal, {
+    ...journal, generation: journal.generation + 1, stage: "built", tree: revision, commit: revision,
+  });
+  assert.equal(built.target.common, journal.target.common);
+  assert.deepEqual(pendingMigrations(f.store, built), []);
 });

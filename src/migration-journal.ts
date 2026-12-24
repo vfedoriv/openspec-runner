@@ -287,7 +287,7 @@ function validateJournal(value: unknown, expected?: { common: string; id?: strin
   if (!journal.target || !journal.checkouts?.store || !journal.selection || !journal.input || !journal.ruleVersions ||
       !journal.metadata || journal.ruleVersions.journal !== 1 || journal.ruleVersions.projection !== 1 || journal.ruleVersions.evidence !== 1)
     throw new Error("Migration journal is missing required restart fields");
-  if (journal.target.common !== expected?.common && expected)
+  if (expected && journal.checkouts.store.common !== expected.common)
     throw new Error("Migration journal belongs to another Git common directory");
   validateNestedJournal(journal);
   validateMetadata(journal.metadata);
@@ -502,8 +502,8 @@ export function readMigrationJournal(store: Checkout, id: string, operationId: s
   return readJournal(path, { common: checked.common, id, operationId });
 }
 
-/** Return all nonterminal local operations; only a validated exact operation ID can exempt itself. */
-export function pendingMigrations(storeRoot: string, exceptOperation?: string): string[] {
+/** Return nonterminal operations; only a validated matching immutable journal intent can exempt itself. */
+export function pendingMigrations(storeRoot: string, exceptOperation?: Journal): string[] {
   const store = repository(storeRoot);
   const state = resolve(store.common, "openspec-runner"), root = resolve(state, "migrations");
   ensureUnredirected(state, "state path");
@@ -526,9 +526,14 @@ export function pendingMigrations(storeRoot: string, exceptOperation?: string): 
       if (!terminal.has(journal.stage)) pending.push({ path, journal });
     }
   }
-  if (exceptOperation !== undefined && !digestPattern.test(exceptOperation))
-    throw new Error("Migration operation exemption must be a full operation digest");
-  const matching = exceptOperation ? pending.filter(item => item.journal.operationId === exceptOperation) : [];
+  if (exceptOperation !== undefined) {
+    validateJournal(exceptOperation);
+    if (exceptOperation.checkouts.store.common !== store.common)
+      throw new Error("Migration operation exemption belongs to another Store identity");
+  }
+  const matching = exceptOperation ? pending.filter(item => item.journal.operationId === exceptOperation.operationId) : [];
   if (matching.length > 1) throw new Error("Migration operation exemption is ambiguous across local journals");
+  if (exceptOperation && matching.some(item => !sameIntent(item.journal, exceptOperation)))
+    throw new Error("Migration operation exemption differs from the authenticated journal intent identity");
   return pending.filter(item => !matching.includes(item)).map(item => item.path).sort(bytewise);
 }
