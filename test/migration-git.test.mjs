@@ -90,6 +90,20 @@ test("missing promised blobs fail offline without invoking a remote helper", t =
   }
 });
 
+test("prefix-limited inspection ignores a gitlink outside the selected project", t => {
+  const f = migrationFixture(t, ["a"]);
+  const root = f.roots.a;
+  const targetCommit = f.git(root, "rev-parse", "HEAD");
+  f.git(root, "update-index", "--add", "--cacheinfo", `160000,${targetCommit},vendor/module`);
+  f.git(root, "commit", "-m", "Add unrelated gitlink");
+  const a = resolveScope(f.input).components.a;
+
+  const files = readTree(a, a.head, "openspec");
+  assert.ok(files.some(file => file.path === "openspec/specs/a.md"));
+  assert.deepEqual(observeCheckout(a, ["openspec"]), []);
+  assert.throws(() => readTree(a, a.head, "vendor"), /submodule/i);
+});
+
 test("checkout observation blocks staged and working changes and untracked ignored files", t => {
   const f = migrationFixture(t, ["a"]);
   const root = f.roots.a;

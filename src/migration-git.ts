@@ -92,8 +92,9 @@ function revisionCommit(repo: Checkout, revision: string): string {
   return resolved;
 }
 
-function treeEntries(repo: Checkout, revision: string, prefix?: string): TreeEntry[] {
-  const selectedPrefix = normalizePrefix(prefix);
+function treeEntries(repo: Checkout, revision: string, prefixes?: string[]): TreeEntry[] {
+  const selectedPrefixes = prefixes?.map(prefix => normalizePrefix(prefix)!);
+  const prefixBytes = selectedPrefixes?.map(prefix => Buffer.from(prefix, "utf8"));
   const commit = revisionCommit(repo, revision);
   const output = git(repo, ["ls-tree", "-r", "-z", "--full-tree", commit]);
   const entries: TreeEntry[] = [];
@@ -107,13 +108,18 @@ function treeEntries(repo: Checkout, revision: string, prefix?: string): TreeEnt
     const header = record.subarray(0, tab).toString("ascii");
     const match = /^(100644|100755|120000|160000) (blob|commit) ([a-f0-9]{40}|[a-f0-9]{64})$/.exec(header);
     if (!match) throw new Error("Unsupported or malformed Git tree entry");
-    const path = text(record.subarray(tab + 1), "tree path");
+    const pathBytes = record.subarray(tab + 1);
+    const selected = !prefixBytes || prefixBytes.some(prefix => pathBytes.equals(prefix) ||
+      (pathBytes.length > prefix.length && pathBytes.subarray(0, prefix.length).equals(prefix) && pathBytes[prefix.length] === 47));
+    if (!selected) {
+      offset = terminator + 1;
+      continue;
+    }
+    const path = text(pathBytes, "tree path");
     if (!validPath(path)) throw new Error(`Unsafe Git tree path: ${path}`);
     if (match[2] !== "blob") throw new Error(`Unsupported Git submodule entry at ${path}`);
-    if (!selectedPrefix || path === selectedPrefix || path.startsWith(`${selectedPrefix}/`)) {
-      entries.push({ path, mode: match[1], object: match[3] });
-      if (entries.length > maxTreeEntries) throw new Error(`Git tree exceeds the ${maxTreeEntries} entry read limit`);
-    }
+    entries.push({ path, mode: match[1], object: match[3] });
+    if (entries.length > maxTreeEntries) throw new Error(`Git tree exceeds the ${maxTreeEntries} entry read limit`);
     offset = terminator + 1;
   }
   entries.sort((a, b) => bytewise(a.path, b.path));
@@ -161,7 +167,8 @@ function toBlob(entry: TreeEntry): Blob {
 
 /** Read a pinned tree and its raw blob bytes without checking out or converting content. */
 export function readTree(repo: Checkout, revision: string, prefix?: string): Blob[] {
-  return readBlobBatch(repo, treeEntries(repo, revision, prefix)).map(toBlob);
+  const prefixes = prefix === undefined ? undefined : [prefix];
+  return readBlobBatch(repo, treeEntries(repo, revision, prefixes)).map(toBlob);
 }
 
 function blocker(code: string, path: string | undefined, remediation: string): Finding {
@@ -359,7 +366,7 @@ export function observeCheckout(repo: Checkout, paths: string[]): Finding[] {
   if (!selected.length) return [];
   const findings: Finding[] = [];
   let tree: TreeEntry[];
-  try { tree = treeEntries(repo, repo.head).filter(entry => matching(entry.path, selected)); }
+  try { tree = treeEntries(repo, repo.head, selected); }
   catch (error) {
     return [blocker("tree_unavailable", undefined, `Restore the selected commit and its local objects before migration: ${error instanceof Error ? error.message : String(error)}`)];
   }
