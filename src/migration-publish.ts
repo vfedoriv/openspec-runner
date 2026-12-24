@@ -13,7 +13,7 @@ export interface Publication {
   confirm: string;
   preview: () => Preview;
   validate: (candidate: Candidate, commit: string) => Proof;
-  stage?: (stage: JournalStage, journal: Journal) => void;
+  stage?: (stage: JournalStage | "ref_created", journal: Journal) => void;
 }
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const approvalLine = (confirm: string) => `Migration-Approval-Digest: ${digest(confirm)}`;
@@ -71,6 +71,7 @@ export function publishCandidate(input: Publication): Result {
       // Recheck after the test boundary as well; no callback runs between this check and the transaction.
       if (input.preview().token !== input.confirm) throw new Error("Selected inputs changed at publication boundary");
       publishMigrationRef(candidate.target, candidate.expectedAbsentRef, built.commit);
+      input.stage?.("ref_created", journal!);
       if (migrationRef(candidate.target, candidate.expectedAbsentRef) !== built.commit) throw new Error("Published ref could not be observed exactly");
       advance("published", { observations: [...journal!.observations, { at: new Date().toISOString(), stage: "published",
         outcome: "published", ref: candidate.expectedAbsentRef, commit: built.commit, detail: "Observed expected-absent transaction result." }] });

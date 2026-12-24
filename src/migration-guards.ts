@@ -228,3 +228,10 @@ export function withMigrationGuards<T>(scope: Scope, work: () => T, journal?: ()
     for (const path of previousHeld) heldLocks.add(path);
   }
 }
+
+/** Read-only observation exemption, authenticated by pendingMigrations against exact saved intent. */
+export function withMigrationJournalObservation<T>(journal: Journal, work: () => T): T {
+  const previous = exemptJournal;
+  try { exemptJournal = () => journal; return work(); }
+  finally { exemptJournal = previous; }
+}

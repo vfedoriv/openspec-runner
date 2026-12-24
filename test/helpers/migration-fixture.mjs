@@ -6,6 +6,9 @@ import { fileURLToPath } from "node:url";
 import { initializeTestRepository } from "./git-seed.mjs";
 import { prepareImport } from "../../dist/migration-plan.js";
 
+import { publishCandidate } from "../../dist/migration-publish.js";
+import { verifyTree } from "../../dist/migration-verify.js";
+
 const runGit = (cwd, args, env = undefined, input = undefined) => execFileSync("git", args, {
   cwd,
   env: env ? { ...process.env, ...env } : process.env,
@@ -181,6 +184,17 @@ export function migrationFixture(t, ids, options = {}) {
     commit,
     cli,
     seedImport,
+    interrupt(stage) {
+      const preview = prepareImport({store, map: mapPath, file});
+      let operation;
+      publishCandidate({scope: preview.candidate.guardScope, confirm: preview.token,
+        preview: () => prepareImport({store, map: mapPath, file}),
+        validate: (candidate, commit) => verifyTree(candidate.guardScope, commit, "candidate"),
+        stage(observed, journal) { operation = journal.operationId; if (observed === stage) throw new Error("Injected interruption"); },
+      });
+      if (!operation) throw new Error("Publication never persisted intent");
+      return operation;
+    },
     deliver,
     rewriteRef,
     rebaseRef,

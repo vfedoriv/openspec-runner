@@ -423,7 +423,7 @@ function validateAdvance(previous: Journal, next: Journal): void {
     built: ["publishing", "abandoned"],
     publishing: ["published", "rejected"],
     published: ["completed"],
-    completed: [], rejected: [], abandoned: [],
+    completed: [], rejected: ["publishing", "abandoned"], abandoned: [],
   };
   if (!allowed[previous.stage].includes(next.stage)) throw new Error(`Invalid migration journal transition: ${previous.stage} → ${next.stage}`);
   if (!Array.isArray(next.observations) || !Array.isArray(next.repairHints) || next.repairHints.some(value => typeof value !== "string"))
