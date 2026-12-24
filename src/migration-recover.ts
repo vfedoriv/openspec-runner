@@ -49,11 +49,15 @@ export function recoverJournal(input: RecoveryInput, original: Journal, reproduc
         (other.predecessor === journal.operationId || other.expectedAbsentRef === journal.expectedAbsentRef)))
       throw new Error("Dependent or superseding migration evidence requires manual inspection");
     let repair: "resume" | "complete" | "abandon";
+    let retainedHistory: string | null = null;
     if (input.abandon) {
       if (!["intent", "built", "rejected"].includes(journal.stage) || ref !== null)
         throw new Error("Publication cannot be proved absent");
-      if (journal.commit && gitRaw(journal.target.root, "for-each-ref", `--contains=${journal.commit}`, "--format=%(refname)").trim())
-        throw new Error("Candidate exists in reachable history");
+      // Reflogs retain prior publication even after a ref moves away from the candidate.
+      // Traverse their ancestors too: a reflog may retain only a descendant of the candidate.
+      retainedHistory = gitRaw(journal.target.root, "rev-list", "--all", "--reflog");
+      if (journal.commit && retainedHistory.split("\n").includes(journal.commit))
+        throw new Error("Candidate exists in retained ref or reflog history");
       repair = "abandon";
     } else if (ref !== null) {
       if (ref !== journal.commit || !journal.tree ||
@@ -69,7 +73,7 @@ export function recoverJournal(input: RecoveryInput, original: Journal, reproduc
       repair = "resume";
     }
     const token = digest({ kind: "migration-recovery-v1", journal: journal.digest, refs, repair,
-      abandon: input.abandon === true, preview: preview.token });
+      abandon: input.abandon === true, retainedHistory, preview: preview.token });
     return { journal, preview, candidate, repair, token };
   };
   try {

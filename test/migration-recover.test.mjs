@@ -96,3 +96,20 @@ test("superseding work prevents recovery of old intent",t=>{
  openIntent(scope.store,candidate,verifiedCommitMetadata(scope.store,"Superseding fixture intent"));
  assert.equal(recoverOperation({...f.lookup,operation,dryRun:true}).token,undefined);
 });
+test("retained reflog publication evidence prevents abandonment", t => {
+  const f = migrationFixture(t, ["a"]);
+  const operation = f.interrupt("built");
+  const checkout = prepareImport(f.input).candidate.target;
+  const journal = readMigrationJournal(checkout, f.selection.id, operation);
+  const args = { ...f.lookup, operation, abandon: true };
+  const approvedPreview = recoverOperation({ ...args, dryRun: true });
+  assert.ok(approvedPreview.token);
+  const ref = "refs/heads/temporary-review";
+  f.git(f.store, "update-ref", "--create-reflog", ref, journal.commit);
+  f.git(f.store, "update-ref", ref, journal.parent, journal.commit);
+  assert.ok(f.git(f.store, "reflog", "show", "--format=%H", ref).includes(journal.commit));
+  const preview = recoverOperation({ ...args, dryRun: true });
+  assert.equal(preview.token, undefined);
+  assert.equal(preview.state, "recovery_required");
+  assert.equal(recoverOperation({ ...args, confirm: approvedPreview.token }).state, "recovery_required");
+});
