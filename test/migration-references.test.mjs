@@ -66,6 +66,54 @@ test("reference reports include inbound and outbound paths", t => {
   assert.ok(!JSON.stringify(findings).includes("/source a/"));
 });
 
+test("runner-resolved inputs are distinct from advisory prose mentions", t => {
+  const f = migrationFixture(t, ["a"]);
+  f.commit(f.roots.a, {
+    "openspec/runner.yaml": JSON.stringify({
+      version: 2,
+      defaultAgent: "codex",
+      agents: { codex: { defaultModel: "session", planningRules: "openspec/planning-rules/team.md" } },
+      setup: [["node", "check.mjs", "openspec/specs/a.md"]],
+    }),
+    "openspec/planning-rules/team.md": "Use the team planning supplement.\n",
+    "README.md": "The original files are documented in openspec/runner.yaml and openspec/planning-rules/team.md.\n",
+  });
+  const scope = resolveScope(f.input);
+  const sources = Object.fromEntries(Object.entries(scope.components).map(([id, checkout]) => [id, inventorySource(checkout)]));
+  const findings = scanReferences(scope, sources);
+
+  const runnerInput = findings.find(item => item.code === "runner_input_reference");
+  assert.ok(runnerInput);
+  assert.equal(runnerInput.severity, "blocker");
+  assert.equal(runnerInput.path, "openspec/runner.yaml");
+  assert.match(runnerInput.destination, /^components\/a\/openspec\/planning-rules\/team\.md @ [a-f0-9]{40,64}$/);
+
+  const prose = findings.find(item => item.code === "old_root_reference" && item.path === "README.md");
+  assert.ok(prose);
+  assert.equal(prose.severity, "info");
+  assert.equal(prose.handling, "Review this visible OpenSpec-root string in context. Embedded code strings are not semantically interpreted.");
+  assert.ok(!findings.some(item => item.code === "runner_input_reference" && item.path === "README.md"));
+
+  const command = findings.find(item => item.code === "runner_command_reference");
+  assert.ok(command);
+  assert.equal(command.severity, "warning");
+  assert.equal(command.path, "openspec/runner.yaml");
+
+  f.commit(f.roots.a, {
+    "openspec/runner.yaml": JSON.stringify({
+      version: 2,
+      defaultAgent: "codex",
+      agents: { codex: { defaultModel: "session", planningRules: "openspec/planning-rules/missing.md" } },
+    }),
+  });
+  const changedScope = resolveScope(f.input);
+  const changedSources = Object.fromEntries(Object.entries(changedScope.components).map(([id, checkout]) => [id, inventorySource(checkout)]));
+  const missing = scanReferences(changedScope, changedSources).find(item => item.code === "runner_input_missing");
+  assert.ok(missing);
+  assert.equal(missing.severity, "blocker");
+  assert.equal(missing.destination, "openspec/planning-rules/missing.md");
+});
+
 test("review edits retain complete metadata and redact displayed content", () => {
   const before = blob("openspec/runner.yaml", "apiToken: old-secret-value\nOPENAI_API_KEY: old-api-secret\nauthorization: Bearer old-bearer-value\nurl: https://alice:old-pass@example.invalid/team.git\nroot: /home/alice/private/project\nterminal: \u001b[31mred\u001b[0m\n");
   const after = blob("openspec/runner.yaml", `apiToken: new-secret-value\nOPENAI_API_KEY: new-api-secret\nauthorization: Bearer new-bearer-value\nurl: https://alice:new-pass@example.invalid/team.git\nroot: /home/alice/private/project\nterminal: \u001b[31mred\u001b[0m\n${"setting: value\n".repeat(2400)}`);

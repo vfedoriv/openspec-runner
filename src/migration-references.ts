@@ -1,6 +1,8 @@
 import { posix } from "node:path";
 import { isMap, isScalar, isSeq, parseDocument } from "yaml";
 import { readTree } from "./migration-git.js";
+import { configFrom } from "./plan.js";
+import { validatePlanningSupplementPath } from "./planning-supplement-path.js";
 import type { Blob, Edit, Finding, Scope, Snapshot } from "./migration-types.js";
 
 const MAX_FILE_DIFF_BYTES = 16 * 1024;
@@ -45,13 +47,14 @@ function addFinding(
     destination?: string;
     sourceRepository?: string;
     originRevision?: string;
+    phase?: string;
     handling: string;
   },
 ): void {
   findings.push({
     code: options.code,
     severity: options.severity,
-    phase: "import",
+    phase: options.phase ?? "import",
     scope: "source",
     ...(options.component ? { component: options.component } : {}),
     ...(options.path ? { path: options.path } : {}),
@@ -349,6 +352,120 @@ function isExternalPresetPath(path: string): boolean {
   return resolved !== "openspec" && !resolved.startsWith("openspec/");
 }
 
+function oldRootTokens(text: string): string[] {
+  const pattern = /(?:(?:[A-Za-z][A-Za-z\d+.-]*:\/\/)|(?:\.\.?\/)+)?[^\s"'`<>()]*?openspec\/(?:specs|changes|schemas|templates|config\.ya?ml|runner\.yaml|planning-rules)(?:\/[A-Za-z0-9._-]+)*/gim;
+  return [...text.matchAll(pattern)].map(match => match[0].replace(/[.,;]+$/g, ""));
+}
+
+function mappedDestination(value: string, current: string, scope: Scope): string {
+  const peer = selectedTarget(value, current, scope);
+  if (peer) return `components/${peer.id}/openspec/${peer.suffix} @ ${sourcesRevision(scope, peer.id)}`;
+  const own = ownTarget(value, current);
+  if (own) return `${own} @ ${sourcesRevision(scope, current)}`;
+  return displayDestination(value);
+}
+
+function scanRunnerSettings(findings: ReferenceCandidate[], scope: Scope, id: string, snapshot: Snapshot, blob: Blob, text: string, tracked: Blob[]): void {
+  let config: ReturnType<typeof configFrom>;
+  try {
+    const document = parseDocument(text, { uniqueKeys: true });
+    if (document.errors.length) throw new Error("Invalid runner settings");
+    config = configFrom(document.toJS());
+  } catch {
+    addFinding(findings, {
+      code: "reference_scan_gap",
+      severity: "blocker",
+      component: id,
+      path: blob.path,
+      sourceRepository: scope.selection.components[id]?.repository,
+      originRevision: snapshot.checkout.head,
+      handling: "Resolve the invalid runner settings before reviewing runner-resolved inputs.",
+    });
+    return;
+  }
+
+  if (config.version === 2) {
+    for (const [agent, settings] of Object.entries(config.agents)) {
+      const input = settings.planningRules;
+      if (!input) continue;
+      let target: string;
+      try {
+        target = validatePlanningSupplementPath(input).replaceAll("\\", "/");
+      } catch {
+        addFinding(findings, {
+          code: "runner_input_invalid",
+          severity: "blocker",
+          phase: "verification",
+          component: id,
+          path: blob.path,
+          destination: displayDestination(input),
+          sourceRepository: scope.selection.components[id]?.repository,
+          originRevision: snapshot.checkout.head,
+          handling: `The ${agent} planningRules setting is not a portable project path; correct it before verification.`,
+        });
+        continue;
+      }
+      if (!tracked.some(item => item.path === target)) {
+        addFinding(findings, {
+          code: "runner_input_missing",
+          severity: "blocker",
+          phase: "verification",
+          component: id,
+          path: blob.path,
+          destination: displayDestination(target),
+          sourceRepository: scope.selection.components[id]?.repository,
+          originRevision: snapshot.checkout.head,
+          handling: `The ${agent} planningRules setting resolves to a missing tracked input; restore it or update the setting before verification.`,
+        });
+      } else if (!target.startsWith("openspec/")) {
+        addFinding(findings, {
+          code: "runner_input_not_imported",
+          severity: "blocker",
+          phase: "verification",
+          component: id,
+          path: blob.path,
+          destination: displayDestination(target),
+          sourceRepository: scope.selection.components[id]?.repository,
+          originRevision: snapshot.checkout.head,
+          handling: `The ${agent} planningRules input is outside the imported OpenSpec project; include it in a reviewed project change or update the setting before verification.`,
+        });
+      } else {
+        addFinding(findings, {
+          code: "runner_input_reference",
+          severity: "blocker",
+          phase: "verification",
+          component: id,
+          path: blob.path,
+          destination: mappedDestination(target, id, scope),
+          sourceRepository: scope.selection.components[id]?.repository,
+          originRevision: snapshot.checkout.head,
+          handling: `The ${agent} planningRules setting resolves this required input. Update it to the projected Store path and verify the file after import.`,
+        });
+      }
+    }
+  }
+
+  for (const [name, commands] of [["setup", config.setup], ["verifyIntegration", config.verifyIntegration]] as const) {
+    for (const command of commands) {
+      for (const argument of command) {
+        for (const target of oldRootTokens(argument)) {
+          addFinding(findings, {
+            code: "runner_command_reference",
+            severity: "warning",
+            phase: "verification",
+            component: id,
+            path: blob.path,
+            destination: mappedDestination(target, id, scope),
+            sourceRepository: scope.selection.components[id]?.repository,
+            originRevision: snapshot.checkout.head,
+            handling: `The ${name} command argument mentions this old planning path. Review the command in context; migration does not execute or interpret commands.`,
+          });
+        }
+      }
+    }
+  }
+}
+
 /** Reports visible cross-project references and explicit limits in the tracked source scan. */
 export function scanReferences(scope: Scope, sources: Record<string, Snapshot>): Finding[] {
   const findings: ReferenceCandidate[] = [];
@@ -395,6 +512,10 @@ export function scanReferences(scope: Scope, sources: Record<string, Snapshot>):
       tracked = snapshot.blobs;
     }
 
+    const runner = tracked.find(item => item.path === "openspec/runner.yaml");
+    const runnerText = runner && (runner.mode === "100644" || runner.mode === "100755") ? decodeText(runner.bytes) : undefined;
+    if (runner && runnerText !== undefined) scanRunnerSettings(findings, scope, id, snapshot, runner, runnerText, tracked);
+
     for (const blob of tracked) {
       if (blob.mode !== "100644" && blob.mode !== "100755") {
         addFinding(findings, {
@@ -422,23 +543,23 @@ export function scanReferences(scope: Scope, sources: Record<string, Snapshot>):
         continue;
       }
 
+      if (blob.path === "openspec/runner.yaml") continue;
       scanPresetConfiguration(findings, scope, id, snapshot, blob, content);
       if (/\.(?:md|mdx)$/i.test(blob.path))
         for (const href of plainMarkdownLinks(content)) addReference(findings, scope, id, snapshot, blob.path, href, true);
 
       // This is a literal scan for visible old roots, not semantic analysis of code or configuration.
-      const oldRootToken = /(?:(?:[A-Za-z][A-Za-z\d+.-]*:\/\/)|(?:\.\.?\/)+)?[^\s"'`<>()]*?openspec\/(?:specs|changes|schemas|templates|config\.ya?ml|runner\.yaml)(?:\/[A-Za-z0-9._-]+)*/gim;
-      for (const match of content.matchAll(oldRootToken)) {
-        const value = match[0].replace(/[.,;]+$/g, "");
-        if (selectedTarget(value, id, scope) || ownTarget(value, id)) {
+      for (const value of oldRootTokens(content)) {
+        if (selectedTarget(value, id, scope)) {
           addReference(findings, scope, id, snapshot, blob.path, value, false);
         } else {
+          const destination = ownTarget(value, id);
           addFinding(findings, {
             code: "old_root_reference",
             severity: "info",
             component: id,
             path: blob.path,
-            destination: `unresolved ${displayDestination(value)}`,
+            destination: destination ? `${destination} @ ${snapshot.checkout.head}` : `unresolved ${displayDestination(value)}`,
             sourceRepository: scope.selection.components[id]?.repository,
             originRevision: snapshot.checkout.head,
             handling: "Review this visible OpenSpec-root string in context. Embedded code strings are not semantically interpreted.",
