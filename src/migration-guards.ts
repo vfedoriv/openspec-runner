@@ -203,7 +203,7 @@ export function withMigrationGuards<T>(scope: Scope, work: () => T, journal?: ()
       exemptJournal = journal;
       for (const dir of stateDirs) heldLocks.add(resolve(dir, "lock.json"));
       try {
-        const current = resolveScope(scope.input!);
+        const current = scope.refreshScope ? scope.refreshScope() : resolveScope(scope.input!);
         if (stableDigest({ value: scopeIdentity(current) }) !== stableDigest({ value: scopeIdentity(scope) }))
           throw new Error("Migration scope or repository identity changed; review a fresh preview");
         if (stableDigest({ value: stateLockDirs(current) }) !== stableDigest({ value: stateDirs }))

@@ -1,3 +1,4 @@
+import { prepareCleanup, verifyCleanupCandidate } from "./migration-cleanup.js";
 import { stableDigest } from "./coordination-state.js";
 import { buildMigrationCommit, migrationRef, publishMigrationRef } from "./migration-git.js";
 import { withMigrationGuards, withMigrationJournalObservation } from "./migration-guards.js";
@@ -13,7 +14,7 @@ const digest = (value: unknown) => stableDigest({ value });
 const summary = (journal: Journal, state = "recovery_required"): Result => ({
   version: 1, action: journal.action, migrationId: journal.id, operationId: journal.operationId,
   receiptDigest: journal.receiptDigest, state, components: {}, findings: [], nextActions: [],
-  observedHeads: {}, effects: [], scope: Object.keys(journal.selection.components), verifiedComponentIds: [],
+  observedHeads: {}, effects: [], scope: journal.component ? [journal.component] : Object.keys(journal.selection.components), verifiedComponentIds: [],
 });
 
 /** Action-neutral engine: callers reproduce their own exact candidate and proof. */
@@ -136,6 +137,9 @@ export function recoverOperation(input: RecoveryInput): Result {
   const placeholder = { ...local, repository: "", branch: "", head: "" };
   const journal = readMigrationJournal(placeholder, input.id, input.operation);
   if (!journal) throw new Error("Requested migration operation is missing");
+  if (journal.action === "finalize" && journal.component) return recoverJournal(input, journal,
+    () => prepareCleanup({ store: input.store, map: input.map, id: journal.id, component: journal.component!,
+      ...(journal.predecessor ? { supersede: journal.predecessor } : {}) }), verifyCleanupCandidate);
   if (journal.action !== "import") return { ...summary(journal), findings: [{ code: "unsupported_recovery_action",
     severity: "blocker", phase: "recovery", scope: "group", remediation: "Use the action's recovery adapter." }] };
   return recoverJournal(input, journal, () => prepareImport({ ...journal.input, store: input.store, map: input.map }),

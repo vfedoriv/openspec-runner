@@ -61,6 +61,8 @@ export interface Scope {
   /** Original local inputs and approval state are process-private guard context. */
   input?: PlanInput;
   previewToken?: string;
+  /** Action-specific read-only scope reproduction for scoped source operations. */
+  refreshScope?: () => Scope;
 }
 
 export interface Blob {

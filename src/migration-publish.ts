@@ -47,12 +47,18 @@ export function publishCandidate(input: Publication): Result {
         if (journal.stage === "completed" && observed === journal.commit) {
           const proof = input.validate(candidate, journal.commit!);
           if (proof.findings.some(item => item.severity === "blocker")) throw new Error("Existing candidate no longer verifies");
-          return journalResult(journal, "import_prepared", false);
+          return journalResult(journal, journal.action === "finalize" ? "cleanup_prepared" : "import_prepared", false);
         }
         return journalResult(journal, "recovery_required", observed === journal.commit);
       }
       if (migrationRef(candidate.target, candidate.expectedAbsentRef)) throw new Error("Migration review ref is occupied");
-      const metadata = verifiedCommitMetadata(store, `Prepare migration ${candidate.id}\n\n${approvalLine(input.confirm)}`);
+      const trailers = candidate.action === "finalize" ? [
+        `Migration-Id: ${candidate.id}`, `Migration-Component: ${candidate.component}`,
+        `Migration-Operation: ${candidate.operationId}`, `Migration-Receipt: ${candidate.receiptDigest}`,
+        `Migration-Store: ${candidate.guardScope.store!.head}`, `Migration-Parent: ${candidate.parent}`,
+        ...(candidate.predecessor ? [`Migration-Supersedes: ${candidate.predecessor}`] : []),
+      ] : [];
+      const metadata = verifiedCommitMetadata(candidate.target, `Prepare migration ${candidate.id}\n\n${approvalLine(input.confirm)}${trailers.length ? `\n${trailers.join("\n")}` : ""}`);
       journal = openIntent(store, candidate, metadata);
       const advance = (stage: JournalStage, extra: Partial<Journal> = {}) => {
         journal = advanceJournal(journal!, { ...journal!, ...extra, stage, generation: journal!.generation + 1 });
@@ -76,7 +82,7 @@ export function publishCandidate(input: Publication): Result {
       advance("published", { observations: [...journal!.observations, { at: new Date().toISOString(), stage: "published",
         outcome: "published", ref: candidate.expectedAbsentRef, commit: built.commit, detail: "Observed expected-absent transaction result." }] });
       advance("completed");
-      return { ...journalResult(journal!, "import_prepared", true), verifiedComponentIds: proof.verifiedComponentIds };
+      return { ...journalResult(journal!, journal!.action === "finalize" ? "cleanup_prepared" : "import_prepared", true), verifiedComponentIds: proof.verifiedComponentIds };
     }, () => journal);
   } catch {
     if (result) result.findings = [...result.findings, { code: "publication_blocked", severity: "blocker", phase: "publication", scope: "group",
@@ -84,7 +90,7 @@ export function publishCandidate(input: Publication): Result {
     if (journal) return journalResult(journal, "recovery_required", migrationRef(journal.target, journal.expectedAbsentRef) === journal.commit);
     if (result) return result;
     const preview = input.preview();
-    return { ...publicResult(preview), action: "import", state: "blocked", effects: [], token: undefined };
+    return { ...publicResult(preview), action: preview.candidate?.action ?? "import", state: "blocked", effects: [], token: undefined };
   }
 }
 

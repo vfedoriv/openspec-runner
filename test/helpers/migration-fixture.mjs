@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { initializeTestRepository } from "./git-seed.mjs";
 import { prepareImport } from "../../dist/migration-plan.js";
 
-import { publishCandidate } from "../../dist/migration-publish.js";
+import { importSelection, publishCandidate } from "../../dist/migration-publish.js";
 import { verifyTree } from "../../dist/migration-verify.js";
 
 const runGit = (cwd, args, env = undefined, input = undefined) => execFileSync("git", args, {
@@ -184,6 +184,13 @@ export function migrationFixture(t, ids, options = {}) {
     commit,
     cli,
     seedImport,
+    importAndDeliver() {
+      const preview = prepareImport({store, map: mapPath, file});
+      const result = importSelection({store, map: mapPath, file, confirm: preview.token});
+      if (result.state !== "import_prepared") throw new Error(JSON.stringify(result));
+      deliver(store, preview.candidate.expectedAbsentRef);
+      return result;
+    },
     interrupt(stage) {
       const preview = prepareImport({store, map: mapPath, file});
       let operation;
