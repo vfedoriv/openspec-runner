@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { parse } from "yaml";
 import { decodeManifest } from "./coordination-state.js";
 import { safeContextPath } from "./openspec-context.js";
-import { observeCheckout, readTree } from "./migration-git.js";
+import { measureTree, observeCheckout, readTree, type TreeMeasure } from "./migration-git.js";
 import { storeId, unredirectedStorePath } from "./planning-source.js";
 import type { Blob, Checkout, Finding, InventoryCounts, Scope, Snapshot } from "./migration-types.js";
 
@@ -227,23 +227,67 @@ function prefixMatches(path: string, prefix: string): boolean {
   return path === prefix || path.startsWith(`${prefix}/`);
 }
 
-interface RunningBudget { bytes: number; entries: number }
+interface RunningBudget { bytes: number; entries: number; exceeded: boolean }
 
-function storeBudgetFindings(blobs: Blob[], running: RunningBudget, limits: InventoryLimits, aggregate: boolean): Finding[] {
-  running.bytes += blobs.reduce((sum, blob) => sum + blob.bytes.length, 0);
-  running.entries += blobs.length;
-  const findings: Finding[] = [];
-  const scope = aggregate ? "group" : "store";
-  for (const blob of blobs) if (blob.bytes.length > limits.maxBlobBytes)
-    findings.push(finding(aggregate ? "inventory_group_blob_limit" : "store_inventory_blob_limit", blob.path,
-      `Store files must not exceed ${limits.maxBlobBytes} bytes each. Resolve this output or select a smaller group.`, scope));
-  if (running.bytes > limits.maxTotalBytes)
-    findings.push(finding(aggregate ? "inventory_group_size_limit" : "store_inventory_size_limit", undefined,
-      `The selected group has read ${running.bytes} bytes; the limit is ${limits.maxTotalBytes}. Resolve the target in a smaller explicit selection.`, scope));
-  if (running.entries > limits.maxEntries)
-    findings.push(finding(aggregate ? "inventory_group_entry_limit" : "store_inventory_entry_limit", undefined,
-      `The selected group has read ${running.entries} files; the limit is ${limits.maxEntries}. Resolve the target in a smaller explicit selection.`, scope));
-  return findings;
+function groupLimit(code: string, remediation: string, component?: string): Finding {
+  return { ...finding(code, undefined, remediation, "group"), ...(component ? { component } : {}) };
+}
+
+function measureOverLimit(measure: TreeMeasure, budget: RunningBudget, limits: InventoryLimits): string[] {
+  const codes: string[] = [];
+  if (measure.maxBlobBytes > limits.maxBlobBytes) codes.push("inventory_group_blob_limit");
+  if (budget.bytes + measure.bytes > limits.maxTotalBytes) codes.push("inventory_group_size_limit");
+  if (budget.entries + measure.entries > limits.maxEntries) codes.push("inventory_group_entry_limit");
+  return codes;
+}
+
+function storeReadWithBudget(
+  store: Checkout,
+  prefix: string,
+  limits: InventoryLimits,
+  budget: RunningBudget,
+  aggregate: boolean,
+  findings: Finding[],
+): Blob[] {
+  let measure: TreeMeasure;
+  try { measure = measureTree(store, store.head, prefix); }
+  catch (error) {
+    if (isReadLimit(error)) {
+      const detail = error instanceof Error ? error.message : String(error);
+      const entryLimit = /entry read limit/i.test(detail);
+      const code = aggregate ? (entryLimit ? "inventory_group_entry_limit" : "inventory_group_size_limit") : "store_inventory_limit";
+      findings.push(finding(code, prefix,
+        `Store inspection exceeds the bounded read limits. Use a smaller explicit selection. Detail: ${detail}`,
+        aggregate ? "group" : "store"));
+      budget.exceeded = true;
+    } else findings.push(storeReadFinding("store_tree_unavailable", prefix, "Restore readable Store inputs", error));
+    return [];
+  }
+
+  const limitCodes = measureOverLimit(measure, budget, limits);
+  if (limitCodes.length) {
+    budget.exceeded = true;
+    for (const code of limitCodes) {
+      const remediation = code === "inventory_group_blob_limit"
+        ? `A Store file is ${measure.maxBlobBytes} bytes; the per-file limit is ${limits.maxBlobBytes}. Resolve it or select a smaller group.`
+        : code === "inventory_group_size_limit"
+          ? `The selected group would read ${budget.bytes + measure.bytes} bytes; the limit is ${limits.maxTotalBytes}. Reduce file sizes or select fewer components.`
+          : `The selected group would read ${budget.entries + measure.entries} files; the limit is ${limits.maxEntries}. Select fewer components.`;
+      findings.push(finding(aggregate ? code : code.replace("inventory_group_", "store_inventory_"), prefix, remediation,
+        aggregate ? "group" : "store"));
+    }
+    return [];
+  }
+
+  try {
+    const blobs = readTree(store, store.head, prefix);
+    budget.bytes += measure.bytes;
+    budget.entries += measure.entries;
+    return blobs;
+  } catch (error) {
+    findings.push(storeReadFinding("store_tree_unavailable", prefix, "Restore readable Store inputs", error));
+    return [];
+  }
 }
 
 function validateStorePath(root: string, path: string, directory: boolean): void {
@@ -298,19 +342,19 @@ function inspectDestinationWithBudget(scope: Scope, component: string, limits: I
   let manifestTree: Blob[] = [];
   let sharedTree: Blob[] = [];
   let metadataTree: Blob[] = [];
-  try { componentTree = readTree(store, store.head, "components"); }
-  catch (error) { findings.push(storeReadFinding("store_tree_unavailable", undefined, "Restore readable Store components", error)); }
-  try {
-    featureTree = readTree(store, store.head, "runner/features");
-    manifestTree = featureTree.filter(blob => /(?:^|\/)manifest\.yaml$/.test(blob.path));
-  }
-  catch (error) { findings.push(storeReadFinding("store_manifest_unavailable", undefined, "Restore readable Store manifests", error)); }
-  try { sharedTree = readTree(store, store.head, "openspec/runner.yaml"); }
-  catch (error) { findings.push(storeReadFinding("store_output_unavailable", "openspec/runner.yaml", "Restore the shared Store output", error)); }
-  try { metadataTree = readTree(store, store.head, ".openspec-store/store.yaml"); }
-  catch (error) { findings.push(storeReadFinding("store_metadata_unavailable", ".openspec-store/store.yaml", "Restore Store metadata", error)); }
-  for (const batch of [componentTree, featureTree, sharedTree, metadataTree])
-    findings.push(...storeBudgetFindings(batch, budget, limits, aggregate));
+  componentTree = storeReadWithBudget(store, "components", limits, budget, aggregate, findings);
+  if (budget.exceeded) return ordered([...findings, finding("inventory_scope_unscanned", undefined,
+    "Store destination checks stopped at the group read limit; rerun with fewer selected components.", aggregate ? "group" : "store")]);
+  featureTree = storeReadWithBudget(store, "runner/features", limits, budget, aggregate, findings);
+  if (budget.exceeded) return ordered([...findings, finding("inventory_scope_unscanned", undefined,
+    "Store manifest checks stopped at the group read limit; rerun with fewer selected components.", aggregate ? "group" : "store")]);
+  manifestTree = featureTree.filter(blob => /(?:^|\/)manifest\.yaml$/.test(blob.path));
+  sharedTree = storeReadWithBudget(store, "openspec/runner.yaml", limits, budget, aggregate, findings);
+  if (budget.exceeded) return ordered([...findings, finding("inventory_scope_unscanned", undefined,
+    "Shared output checks stopped at the group read limit; rerun with fewer selected components.", aggregate ? "group" : "store")]);
+  metadataTree = storeReadWithBudget(store, ".openspec-store/store.yaml", limits, budget, aggregate, findings);
+  if (budget.exceeded) return ordered([...findings, finding("inventory_scope_unscanned", undefined,
+    "Store metadata checks stopped at the group read limit; rerun with fewer selected components.", aggregate ? "group" : "store")]);
 
   findings.push(...aliasFindings([...componentTree, ...featureTree, ...sharedTree, ...metadataTree].map(blob => blob.path), "store"));
   const idKey = component.normalize("NFC").toUpperCase();
@@ -367,12 +411,18 @@ function inspectDestinationWithBudget(scope: Scope, component: string, limits: I
 
 /** Check one target with a fresh budget. Group callers should use inventorySelection. */
 export function inspectDestination(scope: Scope, component: string): Finding[] {
-  return inspectDestinationWithBudget(scope, component, defaultLimits, { bytes: 0, entries: 0 });
+  return inspectDestinationWithBudget(scope, component, defaultLimits, { bytes: 0, entries: 0, exceeded: false });
+}
+
+export interface UnscannedInventoryScope {
+  component: string;
+  scope: "source" | "destination";
 }
 
 export interface SelectionInventory {
   sources: Record<string, Snapshot>;
   destinations: Record<string, Finding[]>;
+  unscannedScopes: UnscannedInventoryScope[];
   findings: Finding[];
 }
 
@@ -383,36 +433,88 @@ export function inventorySelection(scope: Scope, limits: InventoryLimits = defau
   const sources: Record<string, Snapshot> = {};
   const destinations: Record<string, Finding[]> = {};
   const findings = [...scope.findings];
-  const sourceBudget: RunningBudget = { bytes: 0, entries: 0 };
-  const groupBudget: RunningBudget = { bytes: 0, entries: 0 };
+  const sourceBudget: RunningBudget = { bytes: 0, entries: 0, exceeded: false };
+  const groupBudget: RunningBudget = { bytes: 0, entries: 0, exceeded: false };
+  const unscannedScopes: UnscannedInventoryScope[] = [];
+  const unscannedKeys = new Set<string>();
+  const markUnscanned = (component: string, kind: "source" | "destination", reason: string) => {
+    const key = `${component}\0${kind}`;
+    if (unscannedKeys.has(key)) return;
+    unscannedKeys.add(key);
+    unscannedScopes.push({ component, scope: kind });
+    const item = groupLimit("inventory_scope_unscanned", `${kind} scope for ${component} was not fully inspected. ${reason}`, component);
+    findings.push(item);
+    if (kind === "destination") destinations[component] = [...(destinations[component] ?? []), item];
+  };
+  const markRemainder = (start: number, reason: string) => {
+    for (const component of sourceIds.slice(start)) {
+      markUnscanned(component, "source", reason);
+      markUnscanned(component, "destination", reason);
+    }
+  };
 
-  for (const component of sourceIds) {
+  for (let index = 0; index < sourceIds.length; index++) {
+    const component = sourceIds[index];
     const checkout = scope.components[component];
     if (checkout) {
+      let measured: TreeMeasure | undefined;
+      try { measured = measureTree(checkout, checkout.head, "openspec"); }
+      catch (error) {
+        if (isReadLimit(error)) {
+          const detail = error instanceof Error ? error.message : String(error);
+          const entryLimit = /entry read limit/i.test(detail);
+          findings.push(groupLimit(entryLimit ? "inventory_group_entry_limit" : "inventory_group_size_limit",
+            `Cannot inspect the selected source within the bounded group limit. Reduce file sizes or select fewer components. Detail: ${detail}`, component));
+          markRemainder(index, "The cumulative group limit was reached before this scope could be read.");
+          break;
+        }
+      }
+
+      if (measured) {
+        const exceeded = measureOverLimit(measured, groupBudget, limits);
+        if (exceeded.length) {
+          for (const code of exceeded) findings.push(groupLimit(code,
+            code === "inventory_group_blob_limit"
+              ? `A source file is ${measured.maxBlobBytes} bytes; the per-file limit is ${limits.maxBlobBytes}. Reduce it or select a smaller group.`
+              : code === "inventory_group_size_limit"
+                ? `The next source would bring the selected group to ${groupBudget.bytes + measured.bytes} bytes; the limit is ${limits.maxTotalBytes}. Reduce files or select fewer components.`
+                : `The next source would bring the selected group to ${groupBudget.entries + measured.entries} files; the limit is ${limits.maxEntries}. Select fewer components.`, component));
+          markRemainder(index, "The cumulative group limit was reached before this scope could be read.");
+          break;
+        }
+        sourceBudget.bytes += measured.bytes;
+        sourceBudget.entries += measured.entries;
+        groupBudget.bytes += measured.bytes;
+        groupBudget.entries += measured.entries;
+      }
+
       const snapshot = inventorySource(checkout, limits);
       sources[component] = snapshot;
-      sourceBudget.bytes += snapshot.blobs.reduce((total, blob) => total + blob.bytes.length, 0);
-      sourceBudget.entries += snapshot.blobs.length;
-      groupBudget.bytes += snapshot.blobs.reduce((total, blob) => total + blob.bytes.length, 0);
-      groupBudget.entries += snapshot.blobs.length;
       findings.push(...snapshot.findings.map(item => ({ ...item, component })));
+    } else {
+      markUnscanned(component, "source", "The selected checkout is unavailable; restore it before inventory.");
     }
+
     const componentFindings = inspectDestinationWithBudget(scope, component, limits, groupBudget, true)
       .map(item => item.scope === "group" ? item : ({ ...item, component }));
     destinations[component] = componentFindings;
     findings.push(...componentFindings);
+    if (groupBudget.exceeded) {
+      markUnscanned(component, "destination", "Store destination inspection stopped at the cumulative group limit.");
+      markRemainder(index + 1, "The cumulative group limit was reached before this scope could be read.");
+      break;
+    }
   }
 
   if (sourceBudget.bytes > limits.maxTotalBytes)
-    findings.push(finding("inventory_group_size_limit", undefined,
-      `The selected source group contains ${sourceBudget.bytes} bytes; the limit is ${limits.maxTotalBytes}. Reduce file sizes or select fewer components.`, "group"));
+    findings.push(groupLimit("inventory_group_size_limit", `The selected source group contains ${sourceBudget.bytes} bytes; the limit is ${limits.maxTotalBytes}. Reduce file sizes or select fewer components.`));
   if (sourceBudget.entries > limits.maxEntries)
-    findings.push(finding("inventory_group_entry_limit", undefined,
-      `The selected source group contains ${sourceBudget.entries} files; the limit is ${limits.maxEntries}. Select fewer components or reduce the inventory.`, "group"));
+    findings.push(groupLimit("inventory_group_entry_limit", `The selected source group contains ${sourceBudget.entries} files; the limit is ${limits.maxEntries}. Select fewer components or reduce the inventory.`));
 
   return {
     sources: Object.fromEntries(Object.entries(sources).sort(([a], [b]) => bytewise(a, b))),
     destinations: Object.fromEntries(Object.entries(destinations).sort(([a], [b]) => bytewise(a, b))),
+    unscannedScopes: unscannedScopes.sort((a, b) => bytewise(a.component, b.component) || bytewise(a.scope, b.scope)),
     findings: ordered(findings),
   };
 }

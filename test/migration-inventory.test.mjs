@@ -173,21 +173,29 @@ test("destination detects an existing manifest that claims the target for anothe
 });
 
 test("selected inventory enforces cumulative source and Store budgets", t => {
+  const sourceFixture = migrationFixture(t, ["a", "b"]);
+  sourceFixture.commit(sourceFixture.roots.a, { "openspec/specs/a.md": "#\n" });
+  sourceFixture.commit(sourceFixture.roots.b, { "openspec/specs/b.md": "#\n" });
+  const sourceLimited = inventorySelection(resolveScope(sourceFixture.input), { maxBlobBytes: 10, maxTotalBytes: 3, maxEntries: 1 });
+  assert.deepEqual(Object.keys(sourceLimited.sources), ["a"]);
+  assert.ok(sourceLimited.findings.some(x => x.code === "inventory_group_size_limit"));
+  assert.ok(sourceLimited.findings.some(x => x.code === "inventory_group_entry_limit"));
+  assert.deepEqual(sourceLimited.unscannedScopes, [
+    { component: "b", scope: "destination" },
+    { component: "b", scope: "source" },
+  ]);
+
   const f = migrationFixture(t, ["a", "b"]);
   f.commit(f.roots.a, { "openspec/specs/a.md": "#\n" });
   f.commit(f.roots.b, { "openspec/specs/b.md": "#\n" });
   f.commit(f.store, { "components/other/openspec/runner.yaml": "x\n" });
-  const scope = resolveScope(f.input);
-  const sourceLimited = inventorySelection(scope, { maxBlobBytes: 10, maxTotalBytes: 3, maxEntries: 1 });
-  assert.ok(sourceLimited.findings.some(x => x.code === "inventory_group_size_limit"));
-  assert.ok(sourceLimited.findings.some(x => x.code === "inventory_group_entry_limit"));
-
-  const result = inventorySelection(scope, { maxBlobBytes: 10, maxTotalBytes: 5, maxEntries: 3 });
-  assert.deepEqual(Object.keys(result.sources), ["a", "b"]);
+  const result = inventorySelection(resolveScope(f.input), { maxBlobBytes: 10, maxTotalBytes: 7, maxEntries: 3 });
   assert.ok(result.findings.some(x => x.code === "inventory_group_size_limit"));
   assert.ok(result.findings.some(x => x.code === "inventory_group_entry_limit"));
+  assert.deepEqual(Object.keys(result.sources), ["a", "b"]);
   assert.ok(result.destinations.b.some(x => x.code === "inventory_group_size_limit"));
   assert.ok(result.destinations.b.some(x => x.code === "inventory_group_entry_limit"));
+  assert.ok(result.unscannedScopes.some(x => x.component === "b" && x.scope === "destination"));
   assert.equal(result.sources.a.blobs.length, 1);
   assert.equal(result.sources.b.blobs.length, 1);
 });

@@ -19,6 +19,12 @@ interface TreeEntry {
   bytes?: Buffer;
 }
 
+export interface TreeMeasure {
+  entries: number;
+  bytes: number;
+  maxBlobBytes: number;
+}
+
 function git(repo: Checkout, args: string[], input?: Buffer, maxBuffer = maxBatchBytes): Buffer {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of Object.keys(env)) if (/^GIT_/i.test(key)) delete env[key];
@@ -153,6 +159,35 @@ function readBlobBatch(repo: Checkout, entries: TreeEntry[]): TreeEntry[] {
   }
   if (offset !== output.length) throw new Error("Unexpected trailing Git blob batch output");
   return entries.map(entry => ({ ...entry, bytes: byObject.get(entry.object)! }));
+}
+
+/** Measure a pinned tree with object metadata only, before allocating blob buffers. */
+export function measureTree(repo: Checkout, revision: string, prefix?: string): TreeMeasure {
+  const prefixes = prefix === undefined ? undefined : [prefix];
+  const entries = treeEntries(repo, revision, prefixes);
+  if (!entries.length) return { entries: 0, bytes: 0, maxBlobBytes: 0 };
+  const objects = entries.map(entry => entry.object);
+  const output = git(repo, ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],
+    Buffer.from(`${objects.join("\n")}\n`, "ascii"), 16 * 1024 * 1024);
+  const lines = output.toString("ascii").split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  if (lines.length !== entries.length) throw new Error("Malformed Git batch object-size response");
+  let bytes = 0, maxBlobBytes = 0;
+  for (let index = 0; index < entries.length; index++) {
+    const object = entries[index].object;
+    const line = lines[index];
+    const match = /^([a-f0-9]{40}|[a-f0-9]{64}) blob (\d+)$/.exec(line);
+    if (!match || match[1] !== object) {
+      if (line === `${object} missing`) throw new Error(`Git object is missing or promised but unavailable: ${object}`);
+      throw new Error(`Invalid or unavailable Git blob size in batch response: ${object}`);
+    }
+    const size = Number(match[2]);
+    if (!Number.isSafeInteger(size) || size < 0 || !Number.isSafeInteger(bytes + size))
+      throw new Error(`Invalid Git blob size in batch response: ${object}`);
+    bytes += size;
+    maxBlobBytes = Math.max(maxBlobBytes, size);
+  }
+  return { entries: entries.length, bytes, maxBlobBytes };
 }
 
 function toBlob(entry: TreeEntry): Blob {
