@@ -1,5 +1,5 @@
 import { migrationOwner } from "./migration-ownership.js";
-import { createHash } from "node:crypto";
+import { projectCleanupEdits } from "./migration-cleanup-edits.js";
 import { stableDigest } from "./coordination-state.js";
 import { migrationDigest } from "./migration-evidence.js";
 import { migrationRef, observeCheckout, readTree } from "./migration-git.js";
@@ -12,14 +12,10 @@ import { resolveSelectionScope } from "./migration-selection.js";
 import { verifyImport } from "./migration-verify.js";
 import { assertStoreCodeTree } from "./store-submission.js";
 import { gitRaw } from "./system.js";
-import type { Blob, Candidate, Edit, Finding, Inventory, Lookup, Preview, Proof, Result, Selection } from "./migration-types.js";
+import type { Candidate, Finding, Inventory, Lookup, Preview, Proof, Result, Selection } from "./migration-types.js";
 
 export type CleanupInput = Lookup & { component: string; supersede?: string };
-const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const digest = (value: unknown) => stableDigest({ value: JSON.parse(JSON.stringify(value)) });
-const start = "<!-- openspec-runner:migration -->";
-const end = "<!-- /openspec-runner:migration -->";
-const order = (a: { path: string }, b: { path: string }) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path));
 
 /** Reproduce one component from portable evidence; no peer checkout is required. */
 export function prepareCleanup(input: CleanupInput): Preview {
@@ -58,28 +54,8 @@ export function prepareCleanup(input: CleanupInput): Preview {
     if (current.some(blob => !covered.has(blob.path))) return blocked("Inventory does not cover every source entry.");
     const all = readTree(target, target.head);
     if (all.some(blob => /^(?:\.openspec-runner)(?:\/|$)/i.test(blob.path))) return blocked("Resolve tracked runner runtime before cleanup; it is outside the inventoried removals.");
-    const edits: Edit[] = current.map(before => ({ path: before.path, before, after: null, reason: "Remove the exact inventoried planning file after Store delivery." }));
-    const docs = ["AGENTS.md", ...["README.md", "CLAUDE.md"].filter(path => all.some(blob => blob.path === path && /openspec/i.test(blob.bytes.toString("utf8"))))];
-    for (const path of docs) {
-      const before = all.find(blob => blob.path === path) ?? null;
-      if (before && !["100644", "100755"].includes(before.mode)) return blocked(`Resolve redirected guidance ${path}.`);
-      const text = before ? new TextDecoder("utf-8", { fatal: true }).decode(before.bytes) : "";
-      const starts = text.split(start).length - 1, ends = text.split(end).length - 1;
-      if (starts !== ends || starts > 1 || starts === 1 && text.indexOf(start) > text.indexOf(end)) return blocked(`Resolve malformed migration markers in ${path}.`);
-      const nl = text.includes("\r\n") ? "\r\n" : "\n";
-      const block = [start, `Migration: ${input.id}; component: ${input.component}.`,
-        `Planning ownership: Store ${receipt.storeRepository}, branch ${receipt.storeBranch}, path components/${input.component}/openspec/.`,
-        `Read and edit planning in the Store. Historical archives are in components/${input.component}/openspec/changes/archive/.`,
-        `Receipt: runner/migrations/${input.id}/import.json. Review documentation and tests before delivering this transition.`, end].join(nl);
-      const next = starts ? text.slice(0, text.indexOf(start)) + block + text.slice(text.indexOf(end) + end.length) : text + (text && !text.endsWith("\n") ? nl : "") + block + nl;
-      const outside = starts ? text.slice(0, text.indexOf(start)) + text.slice(text.indexOf(end) + end.length) : text;
-      outside.split(/\r?\n/).forEach((line, index) => { if (/openspec/i.test(line)) findings.push({ code: "stale_source_guidance", severity: "warning", phase: "cleanup", scope: "component", component: input.component, path,
-        remediation: `Review existing OpenSpec prose at line ${index + 1}; confirmation acknowledges documentation review.` }); });
-      const bytes = Buffer.from(next);
-      const after: Blob = { path, mode: before?.mode ?? "100644", bytes, digest: sha(bytes) };
-      edits.push({ path, before, after, reason: "Record reviewed Store planning ownership in managed guidance." });
-    }
-    edits.sort(order);
+    const { edits, docs, findings: projectedFindings } = projectCleanupEdits(all, receipt, input.component);
+    findings.push(...projectedFindings);
     findings.push(...observeCheckout(target, ["openspec", ...docs]));
     const previous = migrationJournals(scope.store, input.id).filter(journal => journal.action === "finalize" && journal.component === input.component);
     const predecessor = input.supersede ? previous.find(journal => journal.operationId === input.supersede) : undefined;

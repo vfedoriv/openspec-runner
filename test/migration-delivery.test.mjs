@@ -101,3 +101,20 @@ test("delivery rejects a syntactically valid substituted operation identity", t 
   f.git(f.roots.x, "commit", "--amend", "-m", message);
   assert.equal(f.delivery("x").state, "blocked");
 });
+
+test("preparation and delivery share CRLF guidance replacement and executable modes", t => {
+  const f = migrationFixture(t, ["x"]);
+  const prefix = "Keep surrounding project guidance\r\n";
+  const suffix = "\r\nKeep the final paragraph\r\n";
+  f.commit(f.roots.x, {".gitattributes": "AGENTS.md -text\n", "AGENTS.md": prefix + "<!-- openspec-runner:migration -->\r\nOld managed text\r\n<!-- /openspec-runner:migration -->" + suffix});
+  f.chmod(f.roots.x, "AGENTS.md", 0o755);
+  f.git(f.roots.x, "update-index", "--chmod=+x", "AGENTS.md");
+  f.git(f.roots.x, "commit", "-m", "Preserve executable project guidance");
+  f.importAndDeliver();
+  f.transition("x", "squash");
+  assert.equal(f.delivery("x").state, "transitioned");
+  const text = f.git(f.roots.x, "show", "HEAD:AGENTS.md");
+  assert.ok(text.startsWith(prefix));
+  assert.ok(text.endsWith(suffix.trimEnd()));
+  assert.match(f.git(f.roots.x, "ls-tree", "HEAD", "AGENTS.md"), /^100755 /);
+});

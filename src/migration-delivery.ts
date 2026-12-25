@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { projectCleanupEdits } from "./migration-cleanup-edits.js";
 import { stableDigest } from "./coordination-state.js";
 import { migrationDigest } from "./migration-evidence.js";
 import { readTree } from "./migration-git.js";
@@ -6,34 +6,9 @@ import { migrationOwner } from "./migration-ownership.js";
 import { verifyTree } from "./migration-verify.js";
 import { assertStoreCodeHistory, assertStoreCodeTree } from "./store-submission.js";
 import { git } from "./system.js";
-import type { Blob, Checkout, Edit, Inventory, Observation, Receipt, Scope } from "./migration-types.js";
+import type { Checkout, Inventory, Observation, Scope } from "./migration-types.js";
 
 const digest = (value: unknown) => stableDigest({ value: JSON.parse(JSON.stringify(value)) });
-
-/** Reproduce the complete managed edits from the original reviewed parent. */
-function cleanupEdits(source: Checkout, parent: string, receipt: Receipt, component: string): Edit[] {
-  const all = readTree(source, parent);
-  const edits: Edit[] = all.filter(blob => blob.path.startsWith("openspec/")).map(before => ({ path: before.path, before, after: null, reason: "Remove the exact inventoried planning file after Store delivery." }));
-  const start = "<!-- openspec-runner:migration -->", end = "<!-- /openspec-runner:migration -->";
-  const docs = ["AGENTS.md", ...["README.md", "CLAUDE.md"].filter(path => all.some(blob => blob.path === path && /openspec/i.test(blob.bytes.toString("utf8"))))];
-  for (const path of docs) {
-    const before = all.find(blob => blob.path === path) ?? null;
-    if (before && !["100644", "100755"].includes(before.mode)) throw new Error("Redirected cleanup guidance.");
-    const text = before ? new TextDecoder("utf-8", { fatal: true }).decode(before.bytes) : "";
-    const starts = text.split(start).length - 1, ends = text.split(end).length - 1;
-    if (starts !== ends || starts > 1 || starts === 1 && text.indexOf(start) > text.indexOf(end)) throw new Error("Malformed managed guidance.");
-    const nl = text.includes("\r\n") ? "\r\n" : "\n";
-    const block = [start, `Migration: ${receipt.migrationId}; component: ${component}.`,
-      `Planning ownership: Store ${receipt.storeRepository}, branch ${receipt.storeBranch}, path components/${component}/openspec/.`,
-      `Read and edit planning in the Store. Historical archives are in components/${component}/openspec/changes/archive/.`,
-      `Receipt: runner/migrations/${receipt.migrationId}/import.json. Review documentation and tests before delivering this transition.`, end].join(nl);
-    const next = starts ? text.slice(0, text.indexOf(start)) + block + text.slice(text.indexOf(end) + end.length) : text + (text && !text.endsWith("\n") ? nl : "") + block + nl;
-    const bytes = Buffer.from(next);
-    const after: Blob = { path, mode: before?.mode ?? "100644", bytes, digest: createHash("sha256").update(bytes).digest("hex") };
-    edits.push({ path, before, after, reason: "Record reviewed Store planning ownership in managed guidance." });
-  }
-  return edits.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
-}
 
 /** Reconstruct delivery solely from local immutable objects, never runtime approval state. */
 export function observeDelivery(store: Checkout, source: Checkout, id: string, component: string): Observation {
@@ -80,7 +55,7 @@ export function observeDelivery(store: Checkout, source: Checkout, id: string, c
     if (actualParents.length !== 1) throw new Error("Cleanup must retain a unique original parent.");
     ancestor(source, parent, actualParents[0]);
     if (signature(source, inventory.sourceCommit, "openspec") !== signature(source, parent, "openspec") || signature(source, parent, "openspec") !== signature(source, actualParents[0], "openspec")) throw new Error("Source planning changed before cleanup delivery.");
-    const edits = cleanupEdits(source, parent, receipt, component);
+    const { edits, docs } = projectCleanupEdits(readTree(source, parent), receipt, component);
     const expectedOperation = digest({ kind: "migration-cleanup-v1", id, component, parent,
       store: pinned, receiptDigest: migrationDigest("receipt", receipt), edits, predecessor: trailers["Migration-Supersedes"] ?? null });
     if (trailers["Migration-Operation"] !== expectedOperation) throw new Error("Cleanup operation identity does not reproduce.");
@@ -105,15 +80,6 @@ export function observeDelivery(store: Checkout, source: Checkout, id: string, c
       if (signature(store, proof.revision, inventory.destinationRoot) !== signature(store, revision, inventory.destinationRoot)) throw new Error("Frozen Store project changed in intervening history.");
     }
     assertStoreCodeTree(source.root, commit);
-    const block = ["<!-- openspec-runner:migration -->", `Migration: ${id}; component: ${component}.`,
-      `Planning ownership: Store ${receipt.storeRepository}, branch ${receipt.storeBranch}, path components/${component}/openspec/.`,
-      `Read and edit planning in the Store. Historical archives are in components/${component}/openspec/changes/archive/.`,
-      `Receipt: runner/migrations/${id}/import.json. Review documentation and tests before delivering this transition.`, "<!-- /openspec-runner:migration -->"].join("\n");
-    const docs = ["AGENTS.md", ...readTree(source, parent).filter(blob => ["README.md", "CLAUDE.md"].includes(blob.path) && /openspec/i.test(blob.bytes.toString("utf8"))).map(blob => blob.path)];
-    for (const path of docs) {
-      const guidance = readTree(source, commit, path).find(blob => blob.path === path)?.bytes.toString("utf8").replace(/\r\n/g, "\n") ?? "";
-      if (!guidance.includes(block) || guidance.split("<!-- openspec-runner:migration -->").length !== 2) throw new Error(`Expected Store guidance is missing or duplicated at delivery in ${path}.`);
-    }
     const firstParents = raw(source, "rev-list", "--first-parent", "--reverse", source.head).split(/\s+/);
     const boundary = firstParents.find(rev => { try { ancestor(source, commit, rev); return true; } catch { return false; } });
     if (!boundary) throw new Error("Cleanup has no first-parent integration boundary.");
