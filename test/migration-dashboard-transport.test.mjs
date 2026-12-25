@@ -1,0 +1,54 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { migrationArgs, runDashboardMigration, validateMigrationResponse } from "../dist/dashboard-migration-transport.js";
+const location = {store:"Team Store",map:"repos.json"};
+test("dashboard cleanup preview explicitly targets one component", () => {
+  const args = migrationArgs(location,{action:"finalize",id:"batch",component:"docs",dryRun:true});
+  assert.deepEqual(args.slice(0,4),["store","migrate","finalize","batch"]);
+  assert.equal(args[args.indexOf("--component")+1],"docs");
+  assert.ok(args.includes("--dry-run") && !args.includes("--confirm"));
+  assert.equal(args[args.indexOf("--store")+1],"Team Store");
+});
+test("typed transport rejects action mismatch and preserves full membership", () => {
+  const request={action:"status",id:"batch",component:"docs"};
+  const result={version:1,action:"status",migrationId:"batch",state:"unassessed",components:{},findings:[],nextActions:[],observedHeads:{},effects:[],scope:["docs"],verifiedComponentIds:[]};
+  assert.deepEqual(validateMigrationResponse(JSON.stringify(result),"",request),result);
+  assert.throws(()=>validateMigrationResponse(JSON.stringify({...result,action:"verify"}),"",request),/action/);
+  assert.throws(()=>validateMigrationResponse(JSON.stringify({...result,scope:["other"]}),"",request),/scope/);
+  assert.throws(()=>validateMigrationResponse(JSON.stringify(result),"Output truncated",request),/CLI/);
+  assert.throws(()=>validateMigrationResponse('{',"",request),/incomplete/);
+  assert.throws(()=>validateMigrationResponse('x'.repeat(1048577),"",request),/CLI/);
+});
+test("scoped review-ref and exact action flags are enforced",()=>{
+  assert.ok(migrationArgs(location,{action:"verify",id:"batch",component:"docs",reviewRef:"refs/heads/review"}).includes("--review-ref"));
+  assert.throws(()=>migrationArgs(location,{action:"status",id:"batch",confirm:"pasted"}),/option/);
+  assert.throws(()=>migrationArgs(location,{action:"verify",id:"batch",reviewRef:"refs/heads/review"}),/component/);
+});
+test("abort and unobserved cross-component confirmation cannot launch writes",async()=>{
+  const controller=new AbortController();controller.abort();
+  await assert.rejects(runDashboardMigration(location,{action:"status",id:"batch"},controller.signal),/cancelled/);
+  await assert.rejects(runDashboardMigration(location,{action:"finalize",id:"batch",component:"other",confirm:"pasted"},new AbortController().signal),/preview/);
+});
+
+import { migrationFixture } from "./helpers/migration-fixture.mjs";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+test("bundled CLI transport preserves declared IDs and pairs import with original selection",async t=>{
+  const f=migrationFixture(t,["docs","api"]);
+  const loc={store:f.store,map:f.mapPath};
+  const signal=new AbortController().signal;
+  const preview=await runDashboardMigration(loc,{action:"plan",file:f.file},signal);
+  assert.deepEqual(Object.keys(preview.components).sort(),["api","docs"]);
+  assert.ok(preview.token);
+  await assert.rejects(runDashboardMigration(loc,{action:"finalize",id:preview.migrationId,component:"api",confirm:preview.token},signal),/preview/);
+  const result=await runDashboardMigration(loc,{action:"import",file:f.file,confirm:preview.token},signal);
+  assert.equal(result.state,"import_prepared");
+  await assert.rejects(runDashboardMigration(loc,{action:"import",file:f.file,confirm:preview.token},signal),/preview/);
+});
+test("nonzero diagnostic JSON remains a structured blocked preview",async t=>{
+  const f=migrationFixture(t,["docs"]);
+  writeFileSync(join(f.roots.docs,"openspec","specs","docs.md"),"uncommitted drift\n");
+  const result=await runDashboardMigration({store:f.store,map:f.mapPath},{action:"plan",file:f.file},new AbortController().signal);
+  assert.equal(result.state,"blocked");
+  assert.ok(result.findings.some(finding=>finding.severity==="blocker"));
+});
