@@ -52,3 +52,41 @@ test("nonzero diagnostic JSON remains a structured blocked preview",async t=>{
   assert.equal(result.state,"blocked");
   assert.ok(result.findings.some(finding=>finding.severity==="blocker"));
 });
+
+test("closed response validation rejects unknown fields and malformed nested values",()=>{
+  const request={action:"status",id:"batch"};
+  const result={version:1,action:"status",migrationId:"batch",state:"unassessed",components:{},findings:[],nextActions:[],observedHeads:{},effects:[],scope:[],verifiedComponentIds:[]};
+  for (const patch of [
+    {state:"unsupported"}, {extra:true}, {findings:[null]},
+    {components:{docs:{componentId:"docs",repository:"repo",branch:"main",state:"unsupported",observedRevisions:{},findings:[],nextActions:[]}}},
+    {findings:[{code:"x",severity:"unknown",phase:"x",scope:"x",remediation:"x"}]},
+    {effects:[{repository:"x",branch:"main",head:"abc",privatePath:"secret"}]},
+    {preview:{files:[],diffs:[],observations:[],candidate:{}}},
+    {preview:{files:[],diffs:[],observations:[],evidence:{complete:true,inventories:{},inventoryDigests:{},totals:{specs:0,active:0,archived:0,trackedFiles:0},unscannedScopes:[{component:"docs",scope:"unknown"}]}}},
+  ]) assert.throws(()=>validateMigrationResponse(JSON.stringify({...result,...patch}),"",request),/closed envelope/);
+});
+
+test("lost cleanup output requires observation of the original component",async t=>{
+  const f=migrationFixture(t,["aa","bb"]);
+  f.importAndDeliver();
+  const loc={store:f.store,map:f.mapPath};
+  const signal=new AbortController().signal;
+  const first={action:"finalize",id:f.selection.id,component:"aa",dryRun:true};
+  const preview=await runDashboardMigration(loc,first,signal);
+  assert.ok(preview.token);
+  const controller=new AbortController();
+  const mutation=runDashboardMigration(loc,{action:"finalize",id:f.selection.id,component:"aa",confirm:preview.token},controller.signal);
+  controller.abort();
+  await assert.rejects(mutation,/outcome is unknown/);
+  const second={action:"finalize",id:f.selection.id,component:"bb",dryRun:true};
+  const peer=await runDashboardMigration(loc,second,signal);
+  assert.ok(peer.token);
+  await runDashboardMigration(loc,{action:"status",id:f.selection.id,component:"bb"},signal);
+  await assert.rejects(runDashboardMigration(loc,{action:"finalize",id:f.selection.id,component:"bb",confirm:peer.token},signal),/Previous confirmation outcome is unknown/);
+  await assert.rejects(runDashboardMigration(loc,{action:"status",id:"unrelated"},signal));
+  await assert.rejects(runDashboardMigration(loc,{action:"finalize",id:f.selection.id,component:"bb",confirm:peer.token},signal),/Previous confirmation outcome is unknown/);
+  await runDashboardMigration(loc,{action:"status",id:f.selection.id,component:"aa"},signal);
+  const refreshed=await runDashboardMigration(loc,second,signal);
+  const completed=await runDashboardMigration(loc,{action:"finalize",id:f.selection.id,component:"bb",confirm:refreshed.token},signal);
+  assert.equal(completed.state,"cleanup_prepared");
+});

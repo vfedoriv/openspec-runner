@@ -23,7 +23,7 @@ function journalResult(journal: Journal, state: string, effects: boolean): Resul
     nextActions: state === "recovery_required" ? ["Inspect the operation with migration recovery before another write."] : [],
     observedHeads: {}, effects: effects && journal.commit ? [{ repository: journal.target.repository,
       branch: journal.target.branch, head: journal.commit, ref: journal.expectedAbsentRef }] : [],
-    scope: Object.keys(journal.selection.components), verifiedComponentIds: [], operationId: journal.operationId,
+    scope: journal.component ? [journal.component] : Object.keys(journal.selection.components), verifiedComponentIds: [], operationId: journal.operationId,
     receiptDigest: journal.receiptDigest };
 }
 
