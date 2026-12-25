@@ -83,3 +83,31 @@ test("deleting targets without a reviewed withdrawal blocks reuse", t => {
   f.commit(f.store, Object.fromEntries(paths.map(path => [path, null])));
   assert.equal(f.owner("one").kind, "blocked");
 });
+
+test("standalone withdrawal verification requires original inventory", async t => {
+  const { verifyWithdrawal } = await import("../dist/migration-ownership.js");
+  const f = migrationFixture(t, ["one"]);
+  f.importAndDeliver();
+  const { record } = f.withdraw("one");
+  const source = { root: f.roots.one, repository: "source-one", head: record.restorationCommit };
+  assert.equal(verifyWithdrawal(record, source)[0].severity, "blocker");
+});
+
+test("unquoted YAML component references prevent withdrawal", t => {
+  const f = migrationFixture(t, ["one"]);
+  f.importAndDeliver();
+  f.commit(f.store, { "runner/features/live.yaml": "participants:\n  - one\n" });
+  f.withdraw("one");
+  assert.equal(f.owner("one").kind, "blocked");
+});
+
+test("source cleanup trailers block direct classification without receipt", async t => {
+  const { migrationOwner } = await import("../dist/migration-ownership.js");
+  const f = migrationFixture(t, ["one"]);
+  f.git(f.roots.one, "commit", "--allow-empty", "-m", "Cleanup\n\nMigration-Component: one\nMigration-Receipt: missing");
+  const clone = `${f.dir}/cleanup clone`;
+  f.git(f.dir, "clone", "--no-local", f.roots.one, clone);
+  const source = { root: clone, repository: "source-one", head: f.git(clone, "rev-parse", "HEAD") };
+  const store = { root: f.store, repository: "store-repo", head: f.git(f.store, "rev-parse", "HEAD") };
+  assert.equal(migrationOwner(store, "one", "source-one", source).kind, "blocked");
+});

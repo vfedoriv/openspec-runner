@@ -159,7 +159,7 @@ export function prepareImport(input: PlanInput): Preview {
     try {
       const projection = projectComponent(scope, id, source);
       if (scope.store) {
-        const owner = migrationOwner(scope.store, id, source.checkout.repository);
+        const owner = migrationOwner(scope.store, id, source.checkout.repository, source.checkout);
         if (owner.kind === "blocked") findings.push(...owner.findings);
         else if (owner.kind === "active") findings.push(groupRecordFinding("store", "component_already_owned", "Withdraw the existing ownership interval before importing this component."));
         else if (owner.kind === "withdrawn") {

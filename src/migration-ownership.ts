@@ -48,6 +48,7 @@ function validate(value: Withdrawal): void {
 export function verifyWithdrawal(value: Withdrawal, source: Checkout, inventory?: Inventory): Finding[] {
   try {
     validate(value);
+    if (!inventory) throw new Error("Original inventory is required for complete withdrawal verification");
     if (source.repository !== value.repository) throw new Error("Withdrawal source identity differs");
     if (raw(source, "rev-parse", `${value.restorationCommit}:openspec`) !== value.restorationTree || !readTree(source, value.restorationCommit, "openspec").length) throw new Error("Restoration planning tree differs or is empty");
     raw(source, "merge-base", "--is-ancestor", value.restorationCommit, source.head);
@@ -62,7 +63,7 @@ export function verifyWithdrawal(value: Withdrawal, source: Checkout, inventory?
   } catch (error) { return [fail(value?.component ?? "unknown", error instanceof Error ? error.message : "Restoration unavailable")]; }
 }
 /** Replay immutable evidence in first-parent order, independently of runtime files. */
-export function migrationOwner(store: Checkout, component: string, repository: string): Ownership {
+export function migrationOwner(store: Checkout, component: string, repository: string, source?: Checkout): Ownership {
   try {
     if (raw(store, "rev-parse", "--is-shallow-repository") !== "false") throw new Error("Complete Store history is required");
     const history = raw(store, "rev-list", "--first-parent", "--reverse", store.head).split(/\s+/).filter(Boolean);
@@ -103,7 +104,22 @@ export function migrationOwner(store: Checkout, component: string, repository: s
         const root = `components/${component}/openspec`;
         if (raw(store, "rev-parse", `${previous}:${root}`) !== withdrawal.priorStoreTree || readTree(store, revision, `components/${component}`).length) throw new Error("Withdrawal must simultaneously remove the complete component project");
         const remaining = readTree(store, revision).filter(item => !item.path.startsWith("runner/migrations/") && !item.path.startsWith(".git"));
-        if (remaining.some(item => /\.(?:yaml|yml|json)$/.test(item.path) && new RegExp(`(?:components/${component}/|["']${component}["'])`).test(item.bytes.toString("utf8")))) throw new Error("Retire active component references before withdrawal");
+        if (remaining.some(item => {
+          if (!/\.(?:yaml|yml|json)$/.test(item.path)) return false;
+          const document = parseDocument(item.bytes.toString("utf8"), { uniqueKeys: true });
+          if (document.errors.length) throw new Error("Cannot assess malformed reference record");
+          const references = (value: unknown, field = ""): boolean => {
+            if (typeof value === "string") return value.includes(`components/${component}/`) || (["component", "componentId", "components", "participants", "dependencies", "dependsOn"].includes(field) && value === component);
+            if (Array.isArray(value)) return value.some(entry => references(entry, field));
+            if (value && typeof value === "object") {
+              const object = value as Record<string, unknown>;
+              if (object.status === "retired" || object.state === "retired") return false;
+              return Object.entries(object).some(([key, entry]) => references(entry, key) || (["components", "participants", "dependencies"].includes(key) && entry !== null && typeof entry === "object" && Object.hasOwn(entry, component)));
+            }
+            return false;
+          };
+          return references(document.toJS());
+        })) throw new Error("Retire active component references before withdrawal");
         const inventoryBlob = records.find(item => item.path === `runner/migrations/${withdrawal.migrationId}/files/${component}.json`)!;
         const inventory = record<Inventory>(inventoryBlob.bytes);
         const original = new Map(inventory.entries.filter(entry => entry.sourcePath).map(entry => [entry.sourcePath, entry.sourceDigest]));
@@ -113,6 +129,16 @@ export function migrationOwner(store: Checkout, component: string, repository: s
       if (owner.kind === "active" && !readTree(store, revision, `components/${component}/openspec`).length) throw new Error("Component target deleted without a withdrawal");
       for (const [path, digest] of current) evidence.set(path, digest);
       previous = revision;
+    }
+    if (owner.kind === "direct") {
+      const unresolved = readTree(store, store.head).some(blob => /cleanup|transition/i.test(blob.path) && blob.bytes.toString("utf8").includes(component));
+      if (unresolved) throw new Error("Cleanup evidence exists without canonical import ownership");
+      if (source) {
+        if (source.repository !== repository) throw new Error("Source evidence identity differs");
+        const messages = raw(source, "log", "--format=%B", source.head);
+        if (messages.split(/\r?\n/).some(line => line === `Migration-Component: ${component}`)) throw new Error("Source cleanup evidence exists without canonical import receipt");
+        if (readTree(source, source.head, "AGENTS.md").some(blob => blob.bytes.toString("utf8").includes(`component: ${component}.`))) throw new Error("Source guidance records unresolved migration ownership");
+      }
     }
     return owner;
   } catch (error) { return { kind: "blocked", findings: [fail(component, error instanceof Error ? error.message : "Ownership unavailable")] }; }
