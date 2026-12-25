@@ -56,6 +56,7 @@ function executeMigration(args: string[]): Result {
 export function runMigration(args: string[]): Result {
   let result: Result;
   try { result = executeMigration(args); } catch {
+    if (args[0] === "plan") throw new Error("Unable to verify store migrate plan. Use store migrate plan --store PATH --map FILE --file FILE [--json]; check the local selection, map, and selected branches.");
     throw new Error("Migration request could not be verified. Check the action, required options, local map, selected branches, and migration evidence.");
   }
   const clean = publicResult({ migrationId: result.migrationId, files: [], diffs: [], observations: Object.values(result.components),
