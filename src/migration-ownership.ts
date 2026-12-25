@@ -67,12 +67,22 @@ export function migrationOwner(store: Checkout, component: string, repository: s
   try {
     if (raw(store, "rev-parse", "--is-shallow-repository") !== "false") throw new Error("Complete Store history is required");
     const history = raw(store, "rev-list", "--first-parent", "--reverse", store.head).split(/\s+/).filter(Boolean);
+    // Discover relevant intervals across history before replay, so tampering or deletion
+    // of an owned receipt remains detectable without inspecting unrelated migrations.
+    const relevantIds = new Set<string>();
+    for (const revision of history) for (const blob of readTree(store, revision, "runner/migrations")) {
+      if (!/^runner\/migrations\/[^/]+\/import\.json$/.test(blob.path)) continue;
+      try {
+        const receipt = record<Receipt>(blob.bytes);
+        if (receipt.components && (Object.hasOwn(receipt.components, component) || Object.values(receipt.components).some(value => value.repository === repository))) relevantIds.add(blob.path.split("/")[2]);
+      } catch { /* Relevant malformed replacements are rejected during replay below. */ }
+    }
     let owner: Ownership = { kind: "direct" };
     const evidence = new Map<string, string>();
     const seenIds = new Set<string>();
     let previous: string | undefined;
     for (const revision of history) {
-      const records = readTree(store, revision, "runner/migrations");
+      const records = readTree(store, revision, "runner/migrations").filter(blob => relevantIds.has(blob.path.split("/")[2]) && (blob.path.endsWith("/import.json") || blob.path.endsWith(`/files/${component}.json`) || blob.path.endsWith(`/withdrawals/${component}.json`)));
       const current = new Map(records.map(blob => [blob.path, `${blob.mode}:${blob.digest}`]));
       for (const [path, digest] of evidence) if (current.get(path) !== digest) throw new Error("Migration evidence was changed or deleted");
       for (const blob of records) {

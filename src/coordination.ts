@@ -1,3 +1,4 @@
+import { assertMigrationReady } from "./migration-readiness.js";
 import { runnerReferences, observedEvents, nextRunnerEvent, offerRunnerEvent } from "./runner-hooks.js";
 import { sharedOwner } from "./lifecycle-journal.js";
 import { coordinatedApply, hasActions, missingCompletions, portableWorkflows, requireClear } from "./lifecycle-workflow.js";
@@ -142,7 +143,9 @@ export class Coordination {
   }
   private settingsObservation(inputs?: ApprovalInputs) {
     const paths = inputs ? [inputs.contract, ...(inputs.references ?? [])] : [];
-    return Object.entries(this.repositories).sort(([a], [b]) => a.localeCompare(b)).map(([id, root]) => {
+    const manifest = inputs && "manifest" in inputs ? (inputs as ApprovalInputs & { manifest: FeatureManifest }).manifest : (() => { try { return this.store.readManifest(); } catch { return undefined; } })();
+    const relevant = new Set([...paths.map(input => input.repository), ...Object.values(manifest?.components ?? {}).map(component => component.repository)]);
+    return Object.entries(this.repositories).filter(([id, root]) => root === this.store.root || relevant.has(id)).sort(([a], [b]) => a.localeCompare(b)).map(([id, root]) => {
       const selectors = paths.filter(input => input.repository === id).flatMap(input => "context" in input
         ? [input.context.planningRoot, ...input.context.artifactPaths] : [input.root]);
       const planning = ["openspec", "components", "runner", ".openspec-store", ...selectors.map(path => relative(root, path) || ".")];
@@ -256,6 +259,13 @@ export class Coordination {
       return this.freshContract({ contract: expected }).fingerprint === expected.fingerprint;
     } catch { return false; }
   }
+  private migrationReady(snapshot: CoordinationSnapshot, componentId: string, base: string) {
+    if (snapshot.manifest.version !== 2) return;
+    const definition = snapshot.manifest.components[componentId];
+    assertMigrationReady({ storeRoot: this.store.root, storeRevision: snapshot.head, storeId: snapshot.manifest.storeId,
+      component: componentId, repository: definition.repository, deliveryBranch: definition.deliveryBranch,
+      codeRoot: this.mapped(definition.repository), base });
+  }
   approvalPreview(options: ApprovalInputs) {
     const snapshot = this.snapshot(), manifest = snapshot.manifest, contract = this.pinned(options, manifest);
     decodeManifest({ value: manifest, sharedTasks: this.sharedTasks(contract) });
@@ -268,6 +278,7 @@ export class Coordination {
       if (planningSource) validateStorePlanReadiness({ storeRoot: this.store.root, source: planningSource, execute: this.execute, repositories: this.repositories });
       else { portablePresetPaths(root); assertCommitted(root, plan); if (!resolveInstructionSnapshot(root, definition.change, this.execute, this.repositories)) readiness(root, definition.change); run("openspec", ["validate", definition.change, "--strict", "--json"], root); }
       const base = git(root, "rev-parse", "HEAD");
+      this.migrationReady(snapshot, componentId, base);
       const { satisfiedTasks, historical } = satisfiedTaskSnapshot({ snapshot, componentId, plan, root, base, source: planningSource, contract });
       const { implementation, tasks, review, repair } = resolveFeatureApprovalSettings({ plan, input: definition.settings,
         historical, satisfied: task => satisfiedTasks.some(done => done.task === task) });
@@ -372,6 +383,7 @@ export class Coordination {
     if (digest(inputIdentity(preview)) !== digest(inputIdentity({ ...approval, token: approval.consent.token, head: snapshot.head }))) throw new Error("Approved inputs drifted; renew approval");
     const component = approval.components[options.componentId];
     if (!component) throw new Error("Unknown component");
+    this.migrationReady(snapshot, options.componentId, component.base);
     if (snapshot.manifest.version === 2 && status.phase === "awaiting-approval") throw new Error(status.blocker ?? "Approved contract drifted; renew approval");
     if (status.components[options.componentId].assignmentId) throw new Error("Component already has an active assignment");
       const historical = status.components[options.componentId].mergedHistory?.at(-1);
