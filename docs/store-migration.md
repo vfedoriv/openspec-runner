@@ -106,3 +106,35 @@ openspec-runner store migrate recover initial-import --operation '<operation ID>
 ```
 
 Review the displayed state, findings and effects before copying any confirmation token. Human and JSON modes use the same authority and scope.
+
+## Dashboard operator flow
+
+The Store settings scope screen exposes **Migrate projects** on `g`. Launch
+with an explicit Store and map; an empty Store can use the same selection file
+as the CLI. Browsing the dashboard does not collect migration state. In the
+migration panel, `f` accepts a selection path, `p` previews it and Enter confirms
+the exact import. For existing records, `i` accepts the migration ID and `x`
+explicitly reads status. The panel uses the bundled CLI's typed JSON transport.
+
+Search (`/`), state filters (`t`) and stable ID pages (left/right) affect only
+visibility. They never remove members from an import. Edit the selection file
+and obtain a fresh preview to change membership. Counts concern the selected
+group; available mappings are evidenced by returned revisions, and unavailable
+or unobserved components do not receive positive credit. No unrelated machine
+map checkout is probed just to populate a count.
+
+Use `l` to inspect targets, findings and diffs; scroll with arrows, then refresh
+the appropriate preview before Enter. Navigation and refreshed observations
+invalidate confirmation. Use `v` for Store verification, `e` for candidate
+verification, `d` for delivery verification of the highlighted visible component,
+and `r` followed by `w` to verify that component's explicit review ref. Cleanup
+is always separate: `c` previews one visible highlighted component and Enter
+confirms it. `s` sets an optional prior operation ID for supersession.
+
+Use `o` to enter an operation ID; `k` previews recovery, `b` previews abandonment,
+and Enter confirms the reviewed operation. Cancellation, lost output and unknown
+mutation outcomes require status or recovery before further writes. There are
+no automatic retries. If response limits prevent full inspection, use the CLI.
+The dashboard creates local prepared review refs; the maintainer still delivers
+branches, retains trailers and backups, coordinates the planning freeze, and
+verifies delivered evidence. Prepared never means delivered.

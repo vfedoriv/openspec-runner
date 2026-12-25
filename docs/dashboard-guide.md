@@ -1791,3 +1791,45 @@ Passive refresh reads summary handles. Inspection runs only when selected.
 If a report export fails, retry the scoped command with `--export` and a fresh
 directory. Leave implementation, review and archive untouched.
 See the [delivery summary guide](delivery-summary-guide.md#inspect-delivery-evidence).
+
+## Migrate existing projects
+
+On the **Store settings** scope screen, press `g` (**Migrate projects**).
+Connect an explicit `--store PATH` and `--map FILE` first; `m` opens THIS MACHINE
+if a connection is missing. Opening the migration screen performs no migration
+reads or writes. Parent settings shortcuts are suspended while it is open.
+
+Press `f`, type a selection file path and Enter, then `p` to plan the entire
+selection. Alternatively press `i`, type an existing migration ID and Enter,
+then `x` for status. The selection file controls membership: `/` search, `t`
+state filters and arrow navigation only change what you see. Up/down selects
+IDs; left/right moves a page in stable ID order. Counts describe the selected
+group, available mapped observations and observed components, not unrelated
+entries in your machine map. Scoped observations retain the other listed IDs.
+
+Press `l` for findings, file summaries, redacted diffs, reviewed targets,
+revisions and next actions; arrow keys scroll even at 40×10. `?` lists all keys.
+Read the details and resolve findings before refreshing the preview with `p`.
+Enter confirms its exact file and token once. Navigation, edits, filtering,
+cancellation, a refreshed dashboard observation or connection changes discard
+confirmation. The CLI independently checks revisions when confirming; a file
+edited on disk requires a fresh preview.
+
+For an existing migration, `v` verifies Store delivery and `e` verifies the
+candidate. Highlight a visible component and use `d` for its delivered cleanup
+verification. Set a fully qualified review ref with `r`, then use `w` to verify
+that component's review ref. `c` previews cleanup only for the highlighted
+visible component; Enter confirms that component alone. An import approval
+never authorizes cleanup. `s` supplies an optional superseded **operation ID**.
+
+Set an operation ID with `o`, then `k` previews recovery or `b` previews
+abandonment. Review and Enter confirm separately. A lost mutation response or
+cancellation after launch has an unknown outcome: inspect `x` status or matching
+recovery before another write. The dashboard never retries a mutation. Large
+responses and truncated output require the CLI for complete inspection.
+
+Prepared refs and verified delivery appear separately. Deliver review branches
+outside the dashboard, preserve trailers, keep planning frozen while peers are
+pending, and verify each component before starting new work. See the full
+[operator migration workflow](store-migration.md) for backups, delivery,
+withdrawal and recovery responsibilities.

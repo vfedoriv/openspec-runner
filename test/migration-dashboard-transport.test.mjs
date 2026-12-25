@@ -90,3 +90,21 @@ test("lost cleanup output requires observation of the original component",async 
   const completed=await runDashboardMigration(loc,{action:"finalize",id:f.selection.id,component:"bb",confirm:refreshed.token},signal);
   assert.equal(completed.state,"cleanup_prepared");
 });
+
+test("an unfinished confirmation blocks writes from a reopened panel", async t => {
+  const f = migrationFixture(t, ["aa", "bb"]);
+  f.importAndDeliver();
+  const loc = { store: f.store, map: f.mapPath }, signal = new AbortController().signal;
+  const preview = await runDashboardMigration(loc, { action: "finalize", id: f.selection.id, component: "aa", dryRun: true }, signal);
+  const peer = await runDashboardMigration(loc, { action: "finalize", id: f.selection.id, component: "bb", dryRun: true }, signal);
+  const controller = new AbortController();
+  const mutation = runDashboardMigration(loc, { action: "finalize", id: f.selection.id, component: "aa", confirm: preview.token }, controller.signal);
+  const lost = assert.rejects(mutation, /outcome is unknown/);
+  controller.abort();
+  await assert.rejects(runDashboardMigration(loc, { action: "finalize", id: f.selection.id, component: "bb", confirm: peer.token }, signal), /confirmation is still in flight/);
+  await lost;
+  await assert.rejects(runDashboardMigration(loc, { action: "finalize", id: f.selection.id, component: "bb", confirm: peer.token }, signal), /Previous confirmation outcome is unknown/);
+  await runDashboardMigration(loc, { action: "status", id: f.selection.id, component: "aa" }, signal);
+  const refreshed = await runDashboardMigration(loc, { action: "finalize", id: f.selection.id, component: "bb", dryRun: true }, signal);
+  assert.equal((await runDashboardMigration(loc, { action: "finalize", id: f.selection.id, component: "bb", confirm: refreshed.token }, signal)).state, "cleanup_prepared");
+});

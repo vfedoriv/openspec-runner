@@ -1,3 +1,4 @@
+import { DashboardMigrationPanel } from "./dashboard-migration.js";
 import { OpenSpecView } from "./dashboard-openspec.js";
 import stringWidth from "string-width";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -192,6 +193,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
   const [checkResult, setCheckResult] = useState<string[]>();
   const [health, setHealth] = useState(false);
   const [machine, setMachine] = useState(false);
+  const [migration, setMigration] = useState(false);
   const [scopeIndex, setScopeIndex] = useState(0), [targetId, setTargetId] = useState<string>();
   const target = targets.find(item => item.id === targetId);
   const [document, setDocument] = useState<SettingsDocument>();
@@ -272,7 +274,8 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
     return edit ? edit.remove ? undefined : edit.value : target?.kind === "planning-rules" ? document?.explicit : valueAt(document?.explicit, field.path) ?? valueAt(document?.effective, field.path);
   };
   useInput((input, key) => {
-    if (health || machine) return;
+    if (health || machine || migration) return;
+    if (screen === "scope" && input === "g" && !busy) { setMigration(true); setPreview(undefined); return; }
     if (screen === "scope" && input === "o" && !busy) { setHealth(true); setPreview(undefined); return; }
     if (screen === "scope" && input === "p" && onPlanning) { const selected = targets[scopeIndex]?.selection; onPlanning(selected ? { kind: "store", storeRoot: selected.storeRoot, ...(selected.componentId ? { componentId: selected.componentId } : {}) } : undefined); return; }
 
@@ -416,7 +419,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
     setModelIndex(undefined);
   });
   const help = {
-    scope: "o OpenSpec health · ↑↓ scopes · Enter open · m THIS MACHINE · i pinned evidence · Esc close",
+    scope: "g Migrate projects · o OpenSpec health · ↑↓ scopes · Enter open · m THIS MACHINE · i pinned evidence · Esc close",
     fields: "↑↓ field · Enter edit · d restore default · p preview · a separate approval/roles · n artifact/shared mapping · u Use connection (map) · Esc scopes",
     edit: multiline ? "Type/paste · arrows move · Enter newline · Ctrl+S stage · Esc cancel" : "Type value · ↑↓ choose · Enter stage · Esc cancel",
     artifact: "Enter artifact ID · Enter add · Esc cancel",
@@ -433,7 +436,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
   if (screen === "artifact") lines = [`Artifact ID: ${text}`];
   else if (screen === "scope") {
     lines = targets.map((item, index) => `${index === scopeIndex ? ">" : " "} ${item.kind === "coordination" ? `Feature ${item.selection.featureId}` : item.selection.componentId ?? "shared"} · ${item.selection.change ? `Change ${item.selection.change} · ` : ""}${item.kind} · ${item.path} ${item.editable && ["runner", "openspec", "planning-rules", "execution", "coordination", "metadata", "machine-map"].includes(item.kind) ? "" : `· ${item.reason ?? "Later phase"}`}`);
-    if (!lines.length) lines = [selectedStoreRoot ?? "No Store selected · use --store PATH", "--map PATH optional · m THIS MACHINE", "No settings inventory. Refresh; no project is initialized automatically."];
+    if (!lines.length) lines = ["g Migrate projects", selectedStoreRoot ?? "No Store selected · use --store PATH", "--map PATH optional · m THIS MACHINE", "No settings inventory. Refresh; no project is initialized automatically."];
     const start = Math.max(0, scopeIndex - capacity + 1); lines = lines.slice(start, start + capacity);
   } else if (screen === "fields") {
     lines = fields.map((item, index) => {
@@ -479,6 +482,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
     const start = Math.min(offset, Math.max(0, wrapped.length - capacity)); lines = wrapped.slice(start, start + capacity);
   }
   const refs = target?.references?.map(reference => `${reference.featureId}/${reference.componentId ?? "shared"}`).join(", ");
+  if (migration) return <DashboardMigrationPanel location={{ store: selectedStoreRoot ?? "", map: snapshot.storeContext?.map ?? targets.find(item => item.selection.storeRoot === selectedStoreRoot && item.selection.mapPath)?.selection.mapPath ?? "" }} observationKey={snapshot.collectedAt} signal={signal} onClose={() => setMigration(false)} onSaved={onSaved} />;
   if (health) return <OpenSpecView snapshot={snapshot} signal={signal} target={targets[scopeIndex]} onClose={() => setHealth(false)} />;
   if (machine) return <DashboardConnectionsPanel framed={framed} root={snapshot.repository.root} signal={signal} onClose={() => setMachine(false)} onSaved={onSaved} />;
   if (framed) {
@@ -488,7 +492,7 @@ export function DashboardSettingsPanel({ snapshot, onClose, onSaved, onRoles, on
       filters: `${target?.path ?? selectedStoreRoot ?? "No Store selected · --store PATH"}${refs ? ` · ${refs}` : ""}`,
       error: error || (snapshot.settings?.stale ? "Stale settings inventory; refresh before saving" : document?.errors.join("; ") || target?.reason || ""),
       lines, footer: [
-        screen === "scope" ? "o OpenSpec health · ↑↓ Enter · p Planning & Models · m machine" : screen === "fields" ? "↑↓ fields · Enter edit · Esc back" : screen === "preview" ? preview && editable && settingsPreviewConfirmable(preview.result) ? "↑↓ scroll · Enter save · Esc cancel" : "↑↓ scroll · Esc cancel" : screen === "edit" || screen === "cell" ? multiline ? "Arrows move · Ctrl+S stage · Esc back" : "Type · ↑↓ choose · Enter · Esc back" : screen === "collection" ? "↑↓ ←→ · Enter edit · s stage · Esc" : "↑↓ scroll · Esc back",
+        screen === "scope" ? "g Migrate projects · o health · ↑↓ Enter · m machine" : screen === "fields" ? "↑↓ fields · Enter edit · Esc back" : screen === "preview" ? preview && editable && settingsPreviewConfirmable(preview.result) ? "↑↓ scroll · Enter save · Esc cancel" : "↑↓ scroll · Esc cancel" : screen === "edit" || screen === "cell" ? multiline ? "Arrows move · Ctrl+S stage · Esc back" : "Type · ↑↓ choose · Enter · Esc back" : screen === "collection" ? "↑↓ ←→ · Enter edit · s stage · Esc" : "↑↓ scroll · Esc back",
         screen === "scope" ? "←→ views · r refresh · q exit · m THIS MACHINE · i pinned evidence" : footer,
       ],
     });

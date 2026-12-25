@@ -104,6 +104,8 @@ const approvals = new Map<string, string>();
 const previewScopes = new Map<string, Uncertain>();
 type Uncertain = { id: string; component?: string; operation?: string };
 const uncertainLocations = new Map<string, Uncertain>();
+// Survives panel unmounts: cancellation may discard output while publication still runs.
+const inFlightLocations = new Set<string>();
 function approvalKey(location: Location, request: MigrationRequest): string {
   const { action, ...fields } = request;
   const normalized = { ...fields } as Record<string, unknown>;
@@ -120,12 +122,14 @@ export async function runDashboardMigration(location: Location, request: Migrati
   const confirmation = "confirm" in request ? request.confirm : undefined;
   const key = approvalKey(location, request);
   const locationKey = JSON.stringify([resolve(location.store), resolve(location.map)]);
+  if (confirmation && inFlightLocations.has(locationKey)) throw new Error("Previous confirmation is still in flight; wait for its outcome before another write");
   const pending = uncertainLocations.get(locationKey);
   const repairsPending = request.action === "recover" && pending?.id === request.id && pending.operation === request.operation;
   if (confirmation && pending && !repairsPending) throw new Error("Previous confirmation outcome is unknown; inspect status or recovery before another write");
   if (confirmation && approvals.get(confirmation) !== key) throw new Error("Confirmation requires the original dashboard preview for this selection and action");
   const uncertainScope = confirmation ? previewScopes.get(confirmation) : undefined;
   if (confirmation) { approvals.delete(confirmation); previewScopes.delete(confirmation); }
+  if (confirmation) inFlightLocations.add(locationKey);
   try {
     const output = await dashboardChild(process.execPath, [fileURLToPath(new URL("../bin/openspec-runner.js", import.meta.url)), ...args],
       process.cwd(), signal, Boolean(confirmation), undefined, true, dashboardChildTimeoutMs, true);
@@ -147,5 +151,7 @@ export async function runDashboardMigration(location: Location, request: Migrati
     if (confirmation && uncertainScope) uncertainLocations.set(locationKey, uncertainScope);
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(confirmation ? `${detail}. Confirmation outcome is unknown; inspect status or recover before another write. No automatic retry.` : /exceeded 1 MiB/.test(detail) ? `${detail}; use the CLI for complete output` : detail);
+  } finally {
+    if (confirmation) inFlightLocations.delete(locationKey);
   }
 }

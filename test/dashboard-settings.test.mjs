@@ -373,7 +373,7 @@ test("typed map keyboard saves refresh only and failed Use connection retains cu
     return { settingsPreview: result };
   };
   const app = render(React.createElement(settings.DashboardSettingsPanel, { snapshot, signal: new AbortController().signal, onClose() {}, onSaved() { saved++; }, onConnectionChange(value) { switches.push(value); }, runAction }), { stdin, stdout, stderr: stdout, exitOnCtrlC: false }); t.after(() => app.unmount());
-  const pause = () => new Promise(resolve => setTimeout(resolve, 45)), key = async value => { stdin.write(value); await pause(); };
+  const pause = () => new Promise(resolve => setTimeout(resolve, 45)), key = async value => { stdin.write(value); await pause(); await app.waitUntilRenderFlush(); };
   await pause(); await key("\r"); await key("\r"); await key("x"); await key("s"); await key("p");
   assert.deepEqual(calls.at(-1).patch, { changes: [{ path: ["api"], remove: true }] });
   await key("\r"); assert.equal(saved, 1); assert.deepEqual(switches, []);
