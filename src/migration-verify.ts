@@ -106,7 +106,8 @@ function inspectImmutableHistory(repo: Checkout, revision: string, receipt: Rece
     findings.push(finding("inventory_missing", "A required migration record is missing at first delivery.", undefined, path));
   for (const later of history.slice(1)) {
     const records = new Map(readTree(repo, later, root).map(blob => [blob.path, `${blob.mode}:${blob.digest}`]));
-    if (records.size !== baseRecords.size || [...baseRecords].some(([path, value]) => records.get(path) !== value))
+    const allowedWithdrawals = new Set(Object.keys(receipt.components).map(id => `${root}/withdrawals/${id}.json`));
+    if ([...records.keys()].some(path => !baseRecords.has(path) && !allowedWithdrawals.has(path)) || [...baseRecords].some(([path, value]) => records.get(path) !== value))
       findings.push(finding("receipt_rewritten", "The complete migration record directory changed after first delivery; reconcile this Store history.", undefined, root));
     for (const path of paths) {
       const current = readBlob(repo, later, path)?.bytes ?? null;
@@ -116,6 +117,10 @@ function inspectImmutableHistory(repo: Checkout, revision: string, receipt: Rece
           "Migration receipt and inventory records are immutable after their first delivery; reconcile this Store history.", undefined, path));
       }
     }
+  }
+  for (const [id, selected] of Object.entries(receipt.components)) {
+    const owner = migrationOwner({ ...repo, head: revision }, id, selected.repository);
+    if (owner.kind === "blocked") findings.push(...owner.findings);
   }
   return findings;
 }
@@ -258,6 +263,7 @@ function replayProjection(scope: Scope, receipt: Receipt, ids: string[], evidenc
     const source = pinnedSnapshot(sourceCheckout);
     if (source.tree !== inventory.sourceTree) throw new Error(`Component inventory ${id} source tree does not match its pinned commit`);
     snapshots[id] = source;
+    parentScope.components = { ...parentScope.components, [id]: sourceCheckout };
     const projection = projectComponent(parentScope, id, source);
     const owner = migrationOwner({ ...scope.store!, head: receipt.previousStoreTip }, id, inventory.sourceRepository, sourceCheckout);
     if (owner.kind === "blocked" || owner.kind === "active") throw new Error("Import has invalid prior component ownership");

@@ -33,7 +33,7 @@ import { initStore, storeProjectRoot } from "./store-setup.js";
 import { checkStoreSettingsConnection, discoverStoreSettings, editStoreSettings, readStoreSettings, editUpstreamStoreSettings, readUpstreamStoreSettings } from "./store-settings.js";
 import { readStoreConnections, editStoreConnections } from "./openspec-settings.js";
 import type { SettingsPatch } from "./settings-types.js";
-import { renderMigration, runMigration } from "./migration-cli.js";
+import { renderMigration, runMigration, migrationExitCode } from "./migration-cli.js";
 export const help = `openspec-runner — explicit OpenSpec task batches in isolated harness worktrees
 
 init [--agent ID|all]          Create runner.yaml and install selected project skills
@@ -50,6 +50,12 @@ lifecycle start CHANGE --kind create|apply [--preset NAME | --schema NAME] --ope
 lifecycle advance CHANGE --operation ID [--outcome created|failed] (--dry-run | --confirm TOKEN) --json
 lifecycle list|history CHANGE --json
 store migrate plan --store PATH --map FILE --file FILE [--json]
+store migrate import --store PATH --map FILE --file FILE --confirm TOKEN [--json]
+store migrate status ID --store PATH --map FILE [--component ID] [--json]
+store migrate verify ID --store PATH --map FILE [--candidate | --delivery] [--component ID] [--json]
+store migrate verify ID --store PATH --map FILE --component ID --review-ref REF [--json]
+store migrate finalize ID --store PATH --map FILE --component ID (--dry-run | --confirm TOKEN) [--supersede OPERATION] [--json]
+store migrate recover ID --store PATH --map FILE --operation OPERATION (--dry-run | --confirm TOKEN) [--abandon] [--json]
 lifecycle decide|claim|report|recover CHANGE --operation ID --file INPUT (--dry-run | --confirm TOKEN) --json
 conflicts CHANGE [--json]   Inspect advisory planning overlaps offline
 conflicts --feature ID --store PATH --map FILE [--json]
@@ -214,7 +220,7 @@ export async function main(args = process.argv.slice(2)) {
     if (args[0] === "store" && args[1] === "migrate") {
       const result = runMigration(args.slice(2));
       console.log(args.includes("--json") ? JSON.stringify(result, null, 2) : renderMigration(result));
-      if (result.state === "blocked") process.exitCode = 1;
+      process.exitCode = migrationExitCode(result);
       return;
     }
     if (["execution-profile", "runner-settings"].includes(args[0])) {
