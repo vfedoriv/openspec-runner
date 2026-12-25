@@ -4,6 +4,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { migrationFixture } from "./helpers/migration-fixture.mjs";
+import { encodeReceipt } from "../dist/migration-evidence.js";
+import { prepareCleanup } from "../dist/migration-cleanup.js";
 import { prepareImport } from "../dist/migration-plan.js";
 import { resolveScope, resolveSelectionScope } from "../dist/migration-selection.js";
 import { verifyImport, verifyTree, verifiedInventory } from "../dist/migration-verify.js";
@@ -61,9 +63,8 @@ test("candidate and delivered proofs survive a squash and a partial checkout", t
   assert.throws(() => verifyImport(f.lookup), /not delivered/i);
 
   f.deliver(f.store, ref, "squash");
-  f.git(f.store, "branch", "conflicting-copy");
-  assert.throws(() => verifyImport(f.lookup), /conflicting.*branch/i);
-  f.git(f.store, "branch", "-D", "conflicting-copy");
+  f.git(f.store, "branch", "ordinary-work");
+  assert.deepEqual(verifyImport(f.lookup).verifiedComponentIds, ["docs", "pkg"]);
   const map = JSON.parse(readFileSync(f.mapPath, "utf8"));
   delete map[f.selection.components.docs.repository];
   writeFileSync(f.mapPath, JSON.stringify(map, null, 2) + "\n");
@@ -76,6 +77,40 @@ test("candidate and delivered proofs survive a squash and a partial checkout", t
     components: scoped.receipt.components,
   }, ["pkg"]);
   assert.deepEqual(verifyTree(scope, f.git(f.store, "rev-parse", "HEAD"), "delivered", "pkg").verifiedComponentIds, ["pkg"]);
+});
+
+test("different receipts on other branches remain conflicting or ambiguous", t => {
+  const f = migrationFixture(t, ["pkg"]);
+  f.importAndDeliver();
+  const path = `runner/migrations/${f.lookup.id}/import.json`;
+  const receipt = JSON.parse(readFileSync(join(f.store, path), "utf8"));
+  f.git(f.store, "branch", "conflicting-copy");
+  f.rewriteRef("refs/heads/conflicting-copy", {
+    [path]: encodeReceipt({ ...receipt, storeId: "another-store" }),
+  });
+  assert.throws(() => verifyImport(f.lookup), /conflicting.*branch/i);
+  f.rewriteRef("refs/heads/conflicting-copy", {
+    [path]: encodeReceipt({ ...receipt, storeBranch: "conflicting-copy" }),
+  });
+  assert.throws(() => verifyImport(f.lookup), /ambiguous.*branches/i);
+});
+
+test("a later import candidate permits verification and cleanup of a pending earlier component", t => {
+  const f = migrationFixture(t, ["alpha", "beta"]);
+  const components = { ...f.selection.components };
+  f.selection.components = { alpha: components.alpha };
+  writeFileSync(f.file, JSON.stringify(f.selection));
+  f.importAndDeliver();
+  f.selection.id = "later-group";
+  f.selection.components = { beta: components.beta };
+  writeFileSync(f.file, JSON.stringify(f.selection));
+  const ref = f.seedImport();
+  assert.equal(ref, "refs/heads/migration/later-group/import");
+  assert.deepEqual(verifyImport(f.lookup).verifiedComponentIds, ["alpha"]);
+  const cleanup = prepareCleanup({ ...f.lookup, component: "alpha" });
+  assert.ok(cleanup.token);
+  assert.ok(cleanup.candidate);
+  assert.ok(!cleanup.findings.some(item => item.severity === "blocker"));
 });
 
 test("an undelivered candidate is not a delivered proof while historical branch pins remain verifiable", t => {

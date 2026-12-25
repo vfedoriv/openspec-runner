@@ -494,10 +494,10 @@ export function verifyImport(input: Lookup & { candidate?: boolean }): Proof {
     if (matches.length !== 1) throw new Error(matches.length ? "Migration receipt is ambiguous across local Store branches" : "Migration receipt is not delivered on its selected Store branch");
     receipt = matches[0].receipt;
     const selectedRef = matches[0].ref;
-    const candidateRef = `refs/heads/migration/${input.id}/import`;
     for (const item of found) {
       if (item.ref === selectedRef) continue;
-      if (item.ref === candidateRef && migrationDigest("receipt", item.receipt) === migrationDigest("receipt", receipt)) continue;
+      // Ordinary branches and later import candidates inherit the same delivered receipt.
+      if (migrationDigest("receipt", item.receipt) === migrationDigest("receipt", receipt)) continue;
       throw new Error("Conflicting migration receipt found on another local Store branch");
     }
     revision = offlineGit(initialStore, "rev-parse", "--verify", `${selectedRef}^{commit}`);
