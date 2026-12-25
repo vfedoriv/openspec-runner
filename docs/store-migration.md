@@ -95,3 +95,14 @@ If verification reports source drift, stop cleanup and reconcile against pinned 
 ## Begin new work
 
 Migration retains historical planning and task states as evidence; it transfers no worker state, bindings, approvals, assignments or task execution evidence. After verifying delivery, create a fresh shared change and a v2 manifest referencing the imported component planning path. Follow [the Store-only workflow](store-only-workflow.md) to initialize coordination, preview and approve the exact manifest, assign a component at its verified code base, then inspect and import that fresh assignment. Only participating components need transitioned bases. Setup, providers and external commands are part of this ordinary workflow, never migration. Add later groups with a new migration ID and preserve existing receipts.
+
+For human-readable previews and observations, omit `--json` from the corresponding action. For example:
+
+```sh
+openspec-runner store migrate import --file migration.json --store "$STORE" --map "$MAP" --dry-run
+openspec-runner store migrate verify initial-import --store "$STORE" --map "$MAP"
+openspec-runner store migrate finalize initial-import --component library --store "$STORE" --map "$MAP" --dry-run
+openspec-runner store migrate recover initial-import --operation '<operation ID>' --store "$STORE" --map "$MAP" --dry-run
+```
+
+Review the displayed state, findings and effects before copying any confirmation token. Human and JSON modes use the same authority and scope.

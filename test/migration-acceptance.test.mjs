@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { resolveBoundExecutionContext } from "../dist/execution-context.js";
+import { prepareImport } from "../dist/migration-plan.js";
+import { Feature } from "../dist/feature.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -31,6 +35,13 @@ for (const count of [1, 20]) test(`planning preserves 1300 files across ${count}
   const plan = f.cli("store", "migrate", "plan", "--file", f.file, "--store", f.store, "--map", f.mapPath, "--json");
   assert.equal(plan.exit, 0, plan.stderr || plan.stdout);
   assert.ok(plan.json.token);
+  const projection = prepareImport(f.input);
+  const files = projection.candidate.edits.filter(edit => /specs\/file-\d+\.md$/.test(edit.path));
+  assert.equal(files.length, 1300);
+  for (const edit of files) {
+    const [, id, ...source] = edit.path.split("/");
+    assert.deepEqual(edit.after.bytes, execFileSync("git", ["show", `HEAD:${source.join("/")}`], { cwd: f.roots[id] }));
+  }
   assert.equal(f.git(f.store, "rev-parse", "HEAD"), before);
   assert.equal(f.git(f.store, "status", "--porcelain"), "");
 });
@@ -39,14 +50,14 @@ test("delivered evidence survives clone remapping and later independent groups",
   const f = migrationFixture(t, ["alpha", "beta"]);
   const components = { ...f.selection.components };
   const original = f.git(f.roots.alpha, "rev-parse", "HEAD");
-  const bytes = f.git(f.roots.alpha, "show", "HEAD:openspec/specs/alpha.md");
+  const bytes = execFileSync("git", ["show", "HEAD:openspec/specs/alpha.md"], { cwd: f.roots.alpha });
   writeFileSync(join(f.roots.alpha, "unrelated.txt"), "Keep local dirt\n");
   f.selection.components = { alpha: components.alpha };
   writeFileSync(f.file, JSON.stringify(f.selection));
   f.onboardByCli(["alpha"]);
   const receipt = readFileSync(join(f.store, "runner/migrations/initial-import/import.json"));
   assert.equal(f.git(f.roots.alpha, "merge-base", "--is-ancestor", original, "HEAD"), "");
-  assert.equal(f.git(f.roots.alpha, "show", `${original}:openspec/specs/alpha.md`), bytes);
+  assert.deepEqual(execFileSync("git", ["show", "HEAD:components/alpha/openspec/specs/alpha.md"], { cwd: f.store }), bytes);
   assert.equal(readFileSync(join(f.roots.alpha, "unrelated.txt"), "utf8"), "Keep local dirt\n");
   assert.equal(f.git(f.roots.alpha, "ls-tree", "--name-only", "HEAD", "openspec", ".openspec-runner"), "");
   f.selection.id = "later-group"; f.selection.components = { beta: components.beta };
@@ -73,6 +84,11 @@ test("verified migration hands off to fresh v2 CLI approval assignment and impor
     "openspec/changes/demo/tasks.md": "- [ ] 1.1 Fresh implementation\n",
     "openspec/changes/demo/execution.yaml": 'version: 2\ntasks:\n  "1.1": {}\n',
   });
+  const oldRuntime = join(f.roots.library, ".git/openspec-runner");
+  mkdirSync(join(oldRuntime, "features"), { recursive: true });
+  const historical = { approval: { id: "historical-approval", approvedBy: "old-owner" }, attempts: [{ id: "historical-task", session: "historical-session", phase: "completed", task: "1.1" }], jobs: [{ id: "historical-review", phase: "completed" }] };
+  writeFileSync(join(oldRuntime, "demo.json"), JSON.stringify(historical));
+  writeFileSync(join(oldRuntime, "features/demo.json"), JSON.stringify(historical));
   f.onboardByCli(["library"]);
   const bin = join(f.dir, "openspec-bin"); mkdirSync(bin);
   const executable = join(bin, "openspec");
@@ -106,7 +122,13 @@ else console.log('{"state":"ready","items":[]}');
   const inspected = run("component", "inspect", ...component);
   const imported = run("component", "import", ...component, "--expected-head", head(), "--confirm", inspected.token);
   assert.equal(imported.phase ?? imported.binding?.phase, "ready");
-  assert.equal(imported.attempts?.length ?? 0, 0);
+  const context = resolveBoundExecutionContext({ implementationRoot: f.roots.library, storeRoot: f.store, featureId: "fresh", componentId: "library", change: "demo" });
+  const feature = new Feature(f.roots.library, undefined, context);
+  assert.deepEqual(feature.runner.read("demo").attempts, []);
+  assert.deepEqual(feature.read("demo").approval.satisfiedTasks, []);
+  assert.doesNotMatch(JSON.stringify(feature.read("demo")), /historical-approval|historical-session|historical-task/);
+  assert.deepEqual(JSON.parse(readFileSync(join(oldRuntime, "demo.json"))), historical);
+  assert.doesNotMatch(JSON.stringify(feature.runner.read("demo")), /historical-approval|historical-session|historical-task/);
   assert.doesNotMatch(JSON.stringify(imported), /historical-approval|historical-session/);
 });
 
