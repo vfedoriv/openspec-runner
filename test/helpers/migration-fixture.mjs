@@ -9,6 +9,8 @@ import { migrationDigest } from "../../dist/migration-evidence.js";
 import { prepareImport } from "../../dist/migration-plan.js";
 
 import { importSelection, publishCandidate } from "../../dist/migration-publish.js";
+import { prepareCleanup, finalizeComponent } from "../../dist/migration-cleanup.js";
+import { observeDelivery } from "../../dist/migration-delivery.js";
 import { verifyTree } from "../../dist/migration-verify.js";
 
 const runGit = (cwd, args, env = undefined, input = undefined) => execFileSync("git", args, {
@@ -186,6 +188,27 @@ export function migrationFixture(t, ids, options = {}) {
     commit,
     cli,
     seedImport,
+    transition(component, mode = "merge") {
+      const input = { store, map: mapPath, id: selection.id, component };
+      const preview = prepareCleanup(input);
+      const result = finalizeComponent({ ...input, confirm: preview.token });
+      if (result.state !== "cleanup_prepared") throw new Error(JSON.stringify(result));
+      const root = roots[component], ref = preview.candidate.expectedAbsentRef;
+      if (mode === "merge") deliver(root, ref);
+      else if (mode === "squash") {
+        const message = git(root, "show", "-s", "--format=%B", ref);
+        runGit(root, ["merge", "--squash", ref]);
+        runGit(root, ["commit", "-m", message]);
+      } else if (mode === "rebase") {
+        commit(root, { "delivery-code.txt": "Independent code advance before replay\n" });
+        runGit(root, ["cherry-pick", ref]);
+      } else throw new Error(`Unsupported transition mode ${mode}`);
+      return result;
+    },
+    delivery(component) {
+      const checkout = (root, repository, branch) => ({root, common: git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"), repository, branch, head: git(root, "rev-parse", "HEAD")});
+      return observeDelivery(checkout(store, "store-repo", "main"), checkout(roots[component], components[component].repository, components[component].branch), selection.id, component);
+    },
     owner(component) {
       return migrationOwner({ root: store, common: git(store, "rev-parse", "--git-common-dir"), repository: "store-repo", branch: "main", head: git(store, "rev-parse", "HEAD") }, component, components[component].repository);
     },
