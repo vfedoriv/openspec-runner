@@ -84,9 +84,32 @@ test("CLI recovery uses exclusive preview consent and validates malformed maps",
   assert.notEqual(statusRun(f, ["verify", "--candidate"]).exit, 0);
 });
 
-test("seven transitions two blockers and one missing observation retain ten entries", () => {
-  const observations = [...Array(7).fill("transitioned"), "blocked", "blocked", "unobserved"].map((state, i) => ({ componentId: String(i), state }));
-  assert.equal(new Set(observations.map(item => item.componentId)).size, 10);
-  assert.equal(summarizeStates(observations), "partially_delivered");
-  assert.equal(observations.filter(item => item.state === "transitioned").length, 7);
+test("ten-component CLI status retains seven transitions two blockers and one missing observation", t => {
+  const ids = Array.from({ length: 10 }, (_, i) => `c${i}`);
+  const f = migrationFixture(t, ids); f.importAndDeliver();
+  for (const id of ids.slice(0, 7)) f.transition(id);
+  for (const id of ids.slice(7, 9)) f.commit(f.roots[id], { "openspec/specs/extra.md": "Unreviewed source planning.\n" });
+  const map = JSON.parse(readFileSync(f.mapPath)); delete map[f.selection.components.c9.repository];
+  writeFileSync(f.mapPath, JSON.stringify(map));
+  const result = statusRun(f, ["status"]);
+  assert.equal(result.exit, 0);
+  assert.deepEqual(Object.keys(result.json.components).sort(), ids);
+  const states = Object.values(result.json.components).map(item => item.state);
+  assert.equal(states.filter(state => state === "transitioned").length, 7);
+  assert.equal(states.filter(state => state === "blocked").length, 2);
+  assert.equal(states.filter(state => state === "unobserved").length, 1);
+  assert.equal(result.json.state, "partially_delivered");
+});
+
+test("status preserves shared evidence blockers after unauthorized record additions", t => {
+  const f = migrationFixture(t, ["a", "b"]); f.importAndDeliver();
+  f.commit(f.store, { [`runner/migrations/${f.selection.id}/extra.json`]: "{}\n" });
+  const verified = statusRun(f, ["verify"]); assert.notEqual(verified.exit, 0);
+  const status = statusRun(f, ["status"]);
+  assert.equal(status.exit, 0); assert.equal(status.json.state, "blocked");
+  assert.ok(status.json.findings.some(item => item.severity === "blocker"));
+  const map = JSON.parse(readFileSync(f.mapPath)); delete map[f.selection.components.b.repository];
+  writeFileSync(f.mapPath, JSON.stringify(map));
+  assert.equal(statusRun(f, ["status"]).json.state, "blocked");
+  assert.notEqual(statusRun(f, ["verify", "--delivery", "--component", "a"]).exit, 0);
 });

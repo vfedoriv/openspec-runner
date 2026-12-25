@@ -17,6 +17,7 @@ if (!Number.isSafeInteger(timeout) || timeout <= 0) throw new Error("OPENSPEC_TE
 // Sequential integrations need enough time for their own child deadlines,
 // diagnostics and native cleanup. Reuse these budgets as scheduling estimates.
 const integrationTimeouts = new Map([
+  [fileURLToPath(new URL("../migration-cli.test.mjs", import.meta.url)), 900000],
   [fileURLToPath(new URL("../coordination-delivery.test.mjs", import.meta.url)), 600000],
   [fileURLToPath(new URL("../coordination-runtime.test.mjs", import.meta.url)), 480000],
   [fileURLToPath(new URL("../coordination-settings.test.mjs", import.meta.url)), 360000],

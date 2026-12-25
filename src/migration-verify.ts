@@ -125,6 +125,15 @@ function inspectImmutableHistory(repo: Checkout, revision: string, receipt: Rece
   return findings;
 }
 
+/** Verify shared durable history without requiring any source checkout. */
+export function verifyMigrationHistory(store: Checkout, id: string): Finding[] {
+  try {
+    return inspectImmutableHistory(store, store.head, receiptAt(store, store.head, id));
+  } catch {
+    return [finding("store_delivery_invalid", "Reconcile canonical Store delivery evidence before continuing.")];
+  }
+}
+
 function counts(blobs: Blob[]) {
   const active = new Set<string>(), archived = new Set<string>();
   let specs = 0;
