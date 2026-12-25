@@ -1,10 +1,39 @@
+import { createHash } from "node:crypto";
+import { stableDigest } from "./coordination-state.js";
 import { migrationDigest } from "./migration-evidence.js";
 import { readTree } from "./migration-git.js";
 import { migrationOwner } from "./migration-ownership.js";
 import { verifyTree } from "./migration-verify.js";
 import { assertStoreCodeHistory, assertStoreCodeTree } from "./store-submission.js";
 import { git } from "./system.js";
-import type { Checkout, Inventory, Observation, Scope } from "./migration-types.js";
+import type { Blob, Checkout, Edit, Inventory, Observation, Receipt, Scope } from "./migration-types.js";
+
+const digest = (value: unknown) => stableDigest({ value: JSON.parse(JSON.stringify(value)) });
+
+/** Reproduce the complete managed edits from the original reviewed parent. */
+function cleanupEdits(source: Checkout, parent: string, receipt: Receipt, component: string): Edit[] {
+  const all = readTree(source, parent);
+  const edits: Edit[] = all.filter(blob => blob.path.startsWith("openspec/")).map(before => ({ path: before.path, before, after: null, reason: "Remove the exact inventoried planning file after Store delivery." }));
+  const start = "<!-- openspec-runner:migration -->", end = "<!-- /openspec-runner:migration -->";
+  const docs = ["AGENTS.md", ...["README.md", "CLAUDE.md"].filter(path => all.some(blob => blob.path === path && /openspec/i.test(blob.bytes.toString("utf8"))))];
+  for (const path of docs) {
+    const before = all.find(blob => blob.path === path) ?? null;
+    if (before && !["100644", "100755"].includes(before.mode)) throw new Error("Redirected cleanup guidance.");
+    const text = before ? new TextDecoder("utf-8", { fatal: true }).decode(before.bytes) : "";
+    const starts = text.split(start).length - 1, ends = text.split(end).length - 1;
+    if (starts !== ends || starts > 1 || starts === 1 && text.indexOf(start) > text.indexOf(end)) throw new Error("Malformed managed guidance.");
+    const nl = text.includes("\r\n") ? "\r\n" : "\n";
+    const block = [start, `Migration: ${receipt.migrationId}; component: ${component}.`,
+      `Planning ownership: Store ${receipt.storeRepository}, branch ${receipt.storeBranch}, path components/${component}/openspec/.`,
+      `Read and edit planning in the Store. Historical archives are in components/${component}/openspec/changes/archive/.`,
+      `Receipt: runner/migrations/${receipt.migrationId}/import.json. Review documentation and tests before delivering this transition.`, end].join(nl);
+    const next = starts ? text.slice(0, text.indexOf(start)) + block + text.slice(text.indexOf(end) + end.length) : text + (text && !text.endsWith("\n") ? nl : "") + block + nl;
+    const bytes = Buffer.from(next);
+    const after: Blob = { path, mode: before?.mode ?? "100644", bytes, digest: createHash("sha256").update(bytes).digest("hex") };
+    edits.push({ path, before, after, reason: "Record reviewed Store planning ownership in managed guidance." });
+  }
+  return edits.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
+}
 
 /** Reconstruct delivery solely from local immutable objects, never runtime approval state. */
 export function observeDelivery(store: Checkout, source: Checkout, id: string, component: string): Observation {
@@ -51,13 +80,22 @@ export function observeDelivery(store: Checkout, source: Checkout, id: string, c
     if (actualParents.length !== 1) throw new Error("Cleanup must retain a unique original parent.");
     ancestor(source, parent, actualParents[0]);
     if (signature(source, inventory.sourceCommit, "openspec") !== signature(source, parent, "openspec") || signature(source, parent, "openspec") !== signature(source, actualParents[0], "openspec")) throw new Error("Source planning changed before cleanup delivery.");
+    const edits = cleanupEdits(source, parent, receipt, component);
+    const expectedOperation = digest({ kind: "migration-cleanup-v1", id, component, parent,
+      store: pinned, receiptDigest: migrationDigest("receipt", receipt), edits, predecessor: trailers["Migration-Supersedes"] ?? null });
+    if (trailers["Migration-Operation"] !== expectedOperation) throw new Error("Cleanup operation identity does not reproduce.");
+    for (const edit of edits) {
+      const actual = readTree(source, commit, edit.path).find(blob => blob.path === edit.path);
+      if (edit.after ? !actual || actual.mode !== edit.after.mode || actual.digest !== edit.after.digest : actual !== undefined) throw new Error(`Reviewed cleanup content differs at ${edit.path}.`);
+    }
     ancestor(store, pinned, store.head);
     const scope: Scope = { selection: { version: 1, id, store: { id: receipt.storeId, repository: receipt.storeRepository, branch: receipt.storeBranch }, components: receipt.components }, store, components: { [component]: source }, mapPath: "", mapIdentity: null, findings: [] };
     const proof = verifyTree(scope, pinned, "delivered", component);
     if (!proof.verifiedComponentIds.includes(component) || proof.findings.some(f => f.severity === "blocker")) throw new Error(`Pinned Store projection does not verify: ${proof.findings.filter(f => f.severity === "blocker").map(f => f.remediation).join("; ")}`);
     if (signature(store, proof.revision, inventory.destinationRoot) !== signature(store, pinned, inventory.destinationRoot)) throw new Error("Frozen Store project changed before cleanup approval.");
     const changed = raw(source, "diff-tree", "--no-commit-id", "--name-only", "-r", actualParents[0], commit).split(/\r?\n/).filter(Boolean);
-    if (changed.some(path => !path.startsWith("openspec/") && !["AGENTS.md", "README.md", "CLAUDE.md"].includes(path))) throw new Error("Cleanup changes uncovered source files.");
+    const allowed = new Set(edits.map(edit => edit.path));
+    if (changed.some(path => !allowed.has(path))) throw new Error("Cleanup changes uncovered source files.");
     const refs = raw(source, "for-each-ref", "--format=%(objectname)", `refs/heads/migration/${id}`).split(/\s+/).filter(Boolean);
     for (const revision of refs) {
       const message = raw(source, "show", "-s", "--format=%B", revision);
@@ -95,4 +133,37 @@ export function observeDelivery(store: Checkout, source: Checkout, id: string, c
     observation.nextActions = ["Reconcile delivery evidence and inspect the selected branch history."];
   }
   return observation;
+}
+
+export interface DeliveryCheck {
+  operationId: string;
+  cleanupRevision: string;
+  sourceRevision: string;
+  storeRevision: string;
+  observation: Observation;
+}
+
+/** Explicit final read-only freeze check immediately before a maintainer delivers a review.
+ * This observation authorizes no writes and does not infer cross-repository ordering.
+ */
+export function checkDeliveryReady(store: Checkout, source: Checkout, id: string, component: string, ref: string): DeliveryCheck {
+  const raw = (repo: Checkout, ...args: string[]) => git(repo.root, "--no-replace-objects", ...args).trim();
+  const cleanupRevision = raw(source, "rev-parse", "--verify", `${ref}^{commit}`);
+  const observation = observeDelivery(store, { ...source, head: cleanupRevision }, id, component);
+  if (observation.state !== "transitioned" || observation.findings.some(f => f.code === "current_project_drift" || f.severity === "blocker")) throw new Error(`Cleanup delivery check failed: ${observation.findings.map(f => f.remediation).join("; ")}`);
+  const owner = migrationOwner(store, component, source.repository, source);
+  if (owner.kind !== "active") throw new Error("Cleanup ownership is unavailable.");
+  const root = `components/${component}/openspec`;
+  const signature = (repo: Checkout, revision: string, path: string) => JSON.stringify(readTree(repo, revision, path).map(blob => [blob.path, blob.mode, blob.digest]));
+  for (const revision of [store.head, ...raw(store, "rev-list", "--ancestry-path", `${observation.observedRevisions.verifiedStore}..${store.head}`).split(/\s+/).filter(Boolean)]) {
+    if (signature(store, owner.introduction, root) !== signature(store, revision, root)) throw new Error("Store planning freeze changed before delivery.");
+  }
+  raw(source, "merge-base", "--is-ancestor", observation.observedRevisions.originalParent, source.head);
+  if (signature(source, source.head, "openspec") !== signature(source, observation.observedRevisions.originalParent, "openspec")) throw new Error("Source planning changed before delivery.");
+  const operationId = /^Migration-Operation: (.+)$/m.exec(raw(source, "show", "-s", "--format=%B", cleanupRevision))?.[1];
+  if (!operationId) throw new Error("Missing operation identity.");
+  observation.state = "delivery_ready";
+  observation.observedRevisions.source = source.head;
+  observation.nextActions = ["Deliver the reviewed cleanup immediately while maintaining the planning freeze; preserve all migration trailers."];
+  return { operationId, cleanupRevision, sourceRevision: source.head, storeRevision: store.head, observation };
 }

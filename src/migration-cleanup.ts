@@ -98,7 +98,7 @@ export function prepareCleanup(input: CleanupInput): Preview {
     if (findings.some(item => item.severity === "blocker")) return blocked("Resolve cleanup observations before confirmation.");
     const receiptDigest = migrationDigest("receipt", receipt);
     const operationId = digest({ kind: "migration-cleanup-v1", id: input.id, component: input.component, parent: target.head,
-      store: scope.store.head, receiptDigest, edits, predecessor: predecessorObservation });
+      store: scope.store.head, receiptDigest, edits, predecessor: input.supersede ?? null });
     const ref = `refs/heads/migration/${input.id}/cleanup-${input.component}-${operationId}`;
     const own = previous.find(journal => journal.operationId === operationId);
     const predecessorChain = new Set<string>();

@@ -56,3 +56,48 @@ test("pending components retain ongoing Store freeze checks", t => {
   f.commit(f.store, {"components/x/openspec/specs/x.md": "Unreviewed planning advance\n"});
   assert.equal(f.delivery("x").state, "blocked");
 });
+
+for (const mode of ["squash", "rebase"]) test(`rewritten ${mode} rejects documentation outside the reviewed managed edit`, async t => {
+  const f = migrationFixture(t, ["x"]);
+  f.commit(f.roots.x, { "README.md": "Original project prose mentioning openspec\n" });
+  f.importAndDeliver();
+  f.transition("x", mode);
+  const message = f.git(f.roots.x, "show", "-s", "--format=%B", "HEAD");
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const readme = fs.readFileSync(path.join(f.roots.x, "README.md"), "utf8");
+  f.commit(f.roots.x, { "README.md": readme.replace("Original project prose", "Arbitrary rewritten prose") });
+  f.git(f.roots.x, "reset", "--soft", "HEAD~2");
+  f.git(f.roots.x, "commit", "-m", message);
+  assert.equal(f.delivery("x").state, "blocked");
+});
+
+test("final delivery check rejects Store drift after cleanup preparation", async t => {
+  const { prepareCleanup, finalizeComponent } = await import("../dist/migration-cleanup.js");
+  const { checkDeliveryReady } = await import("../dist/migration-delivery.js");
+  const f = migrationFixture(t, ["x"]);
+  f.importAndDeliver();
+  const input = { ...f.lookup, component: "x" };
+  const preview = prepareCleanup(input);
+  assert.equal(finalizeComponent({ ...input, confirm: preview.token }).state, "cleanup_prepared");
+  const checkout = (root, repository, branch) => ({root, repository, branch, common: f.git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"), head: f.git(root, "rev-parse", "HEAD")});
+  const source = checkout(f.roots.x, "source-x", "delivery-x");
+  const ready = () => checkDeliveryReady(checkout(f.store, "store-repo", "main"), source, f.selection.id, "x", preview.candidate.expectedAbsentRef);
+  assert.equal(ready().sourceRevision, source.head);
+  assert.equal(ready().observation.state, "delivery_ready");
+  const original = f.git(f.store, "show", "HEAD:components/x/openspec/specs/x.md") + "\n";
+  f.commit(f.store, {"components/x/openspec/specs/x.md": "Advance after cleanup approval\n"});
+  assert.throws(ready, /delivery check|freeze/i);
+  f.commit(f.store, {"components/x/openspec/specs/x.md": original});
+  assert.throws(ready, /freeze/i);
+});
+
+
+test("delivery rejects a syntactically valid substituted operation identity", t => {
+  const f = migrationFixture(t, ["x"]);
+  f.importAndDeliver();
+  f.transition("x", "squash");
+  const message = f.git(f.roots.x, "show", "-s", "--format=%B", "HEAD").replace(/^Migration-Operation: .+$/m, `Migration-Operation: ${"a".repeat(64)}`);
+  f.git(f.roots.x, "commit", "--amend", "-m", message);
+  assert.equal(f.delivery("x").state, "blocked");
+});

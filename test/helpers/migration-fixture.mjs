@@ -10,7 +10,7 @@ import { prepareImport } from "../../dist/migration-plan.js";
 
 import { importSelection, publishCandidate } from "../../dist/migration-publish.js";
 import { prepareCleanup, finalizeComponent } from "../../dist/migration-cleanup.js";
-import { observeDelivery } from "../../dist/migration-delivery.js";
+import { checkDeliveryReady, observeDelivery } from "../../dist/migration-delivery.js";
 import { verifyTree } from "../../dist/migration-verify.js";
 
 const runGit = (cwd, args, env = undefined, input = undefined) => execFileSync("git", args, {
@@ -194,6 +194,8 @@ export function migrationFixture(t, ids, options = {}) {
       const result = finalizeComponent({ ...input, confirm: preview.token });
       if (result.state !== "cleanup_prepared") throw new Error(JSON.stringify(result));
       const root = roots[component], ref = preview.candidate.expectedAbsentRef;
+      const checkout = (path, repository, branch) => ({root: path, common: git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"), repository, branch, head: git(path, "rev-parse", "HEAD")});
+      checkDeliveryReady(checkout(store, "store-repo", "main"), checkout(root, components[component].repository, components[component].branch), selection.id, component, ref);
       if (mode === "merge") deliver(root, ref);
       else if (mode === "squash") {
         const message = git(root, "show", "-s", "--format=%B", ref);
