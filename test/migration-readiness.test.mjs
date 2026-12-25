@@ -109,3 +109,13 @@ test("approval combines independently migrated and direct components", async t =
   const { coordinator, inputs } = await coordinatorFor(f, ["aa", "bb", "cc"]);
   assert.ok(coordinator.approvalPreview(inputs).token);
 });
+
+test("direct readiness accepts a Store identified by its exact origin URL", t => {
+  const f = migrationFixture(t, ["direct"]);
+  f.git(f.store, "config", "--unset", "openspec-runner.repository");
+  f.git(f.store, "remote", "add", "origin", "https://example.invalid/team/store.git");
+  assert.doesNotThrow(() => assertMigrationReady({ storeRoot: f.store,
+    storeRevision: f.git(f.store, "rev-parse", "HEAD"), storeId: "team", component: "direct",
+    repository: "source-direct", deliveryBranch: "delivery-direct", codeRoot: f.roots.direct,
+    base: f.git(f.roots.direct, "rev-parse", "HEAD") }));
+});

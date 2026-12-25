@@ -1,13 +1,15 @@
 import { migrationOwner } from "./migration-ownership.js";
 import { observeDelivery } from "./migration-delivery.js";
 import { assertStoreCodeHistory, assertStoreCodeTree } from "./store-submission.js";
-import { git, repository } from "./system.js";
+import { attempt, git, repository } from "./system.js";
 import type { Checkout } from "./migration-types.js";
 
 /** Validate only this participating component, using immutable Store evidence and local branch history. */
 export function assertMigrationReady(input: { storeRoot: string; storeRevision: string; storeId: string; component: string; repository: string; deliveryBranch: string; codeRoot: string; base: string }): void {
   const checkout = (root: string, identity: string, branch: string, head: string): Checkout => ({ root, common: repository(root).common, repository: identity, branch, head });
-  const store = checkout(input.storeRoot, git(input.storeRoot, "config", "--get", "openspec-runner.repository"), "", input.storeRevision);
+  const storeIdentity = attempt(() => git(input.storeRoot, "config", "--get", "openspec-runner.repository")) ??
+    git(input.storeRoot, "remote", "get-url", "origin");
+  const store = checkout(input.storeRoot, storeIdentity, "", input.storeRevision);
   const source = checkout(input.codeRoot, input.repository, input.deliveryBranch, input.base);
   const owner = migrationOwner(store, input.component, input.repository, source);
   if (owner.kind === "direct") return;
