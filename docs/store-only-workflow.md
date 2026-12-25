@@ -285,3 +285,5 @@ new binding. Verify the retained checkout before moving it separately (use
 metadata or remaining local binding data. If `partialEffects` is true, inspect
 the project, binding file, registration and checkout before doing anything else.
 The runner performs no rollback or automatic retry.
+
+For existing repositories, follow the [managed Store migration guide](store-migration.md) before creating fresh assignments.

@@ -25,7 +25,16 @@ const runGit = (cwd, args, env = undefined, input = undefined) => execFileSync("
 /** Build isolated Store/source repositories and an external selection plus machine map. */
 export function migrationFixture(t, ids, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), "managed migration "));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => {
+    const unlock = path => {
+      const stat = lstatSync(path);
+      if (stat.isSymbolicLink()) return;
+      chmodSync(path, stat.isDirectory() ? 0o755 : 0o644);
+      if (stat.isDirectory()) for (const name of readdirSync(path)) unlock(join(path, name));
+    };
+    unlock(dir);
+    rmSync(dir, { recursive: true, force: true });
+  });
 
   const store = join(dir, "store checkout");
   mkdirSync(store, { recursive: true });
@@ -72,10 +81,11 @@ export function migrationFixture(t, ids, options = {}) {
   const cli = (...args) => {
     const executable = fileURLToPath(new URL("../../bin/openspec-runner.js", import.meta.url));
     const result = spawnSync(process.execPath, [executable, ...args], {
-      cwd: dir,
+      cwd: store,
       encoding: "utf8",
       windowsHide: true,
-      timeout: 30_000,
+      timeout: 60_000,
+      maxBuffer: 16 * 1024 * 1024,
     });
     let json;
     try { json = JSON.parse((result.stdout.trim() || result.stderr.trim())); } catch { /* Invalid CLI output remains inspectable as stderr. */ }
@@ -226,6 +236,29 @@ export function migrationFixture(t, ids, options = {}) {
       commit(store, changes);
       rmSync(join(store, "components", component), { recursive: true, force: true });
       return { record, digest: withdrawalDigest(record) };
+    },
+    onboardByCli(ids = Object.keys(components)) {
+      const run = (action, flags = [], positional = true) => {
+        const result = cli("store", "migrate", action, ...(positional ? [selection.id] : []),
+          "--store", store, "--map", mapPath, "--json", ...flags);
+        if (result.exit !== 0) throw new Error(JSON.stringify(result));
+        return result.json;
+      };
+      const plan = run("plan", ["--file", file], false);
+      const imported = run("import", ["--file", file, "--confirm", plan.token], false);
+      run("verify", ["--candidate"]);
+      deliver(store, imported.effects[0].ref);
+      run("verify");
+      for (const component of ids) {
+        const preview = run("finalize", ["--component", component, "--dry-run"]);
+        const prepared = run("finalize", ["--component", component, "--confirm", preview.token]);
+        const ref = prepared.effects[0].ref;
+        run("verify", ["--component", component, "--review-ref", ref]);
+        deliver(roots[component], ref);
+        run("verify", ["--delivery", "--component", component]);
+      }
+      run("status");
+      return run("verify", ["--delivery"]);
     },
     importAndDeliver() {
       const preview = prepareImport({store, map: mapPath, file});

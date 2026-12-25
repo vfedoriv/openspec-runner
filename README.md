@@ -1976,3 +1976,5 @@ for prompt-free evidence and the untested authenticated live/resume boundary.
 For a shorter development check, run `pnpm test:fast`. It builds and runs tests outside the native integration timeout list and reports how many files it omits. Use `pnpm test` for complete coverage. You can run selected files with `node test/helpers/run-tests.mjs test/store-execution.test.mjs` after building.
 
 Set `OPENSPEC_TEST_FULL_HARNESS_MATRIX=1` to run complete Store implementation, review and repair lifecycles for both Copilot adapters. The default Store matrix runs the complete CLI lifecycle and VS Code implementation and scoped-hook checks. Native Windows harness tests cover the full lifecycle for both adapters.
+
+For existing repositories, follow the [managed Store migration guide](docs/store-migration.md) before creating fresh assignments.
