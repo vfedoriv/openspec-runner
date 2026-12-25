@@ -10,7 +10,8 @@ import { committedBlobs, committedTreeEntries } from "./openspec-context.js";
 import { pendingMigrations, type Journal } from "./migration-journal.js";
 
 /** Include journals before their first immutable event, and fail closed on malformed evidence. */
-export function pendingStoreSettingsOperations(storeRoot: string, except?: string, exceptMigrationOperation?: Journal): string[] {
+export function pendingStoreSettingsOperations(storeRoot: string, except?: string, exceptMigrationOperation?: Journal,
+  options: { migration?: boolean } = {}): string[] {
   const root = repository(storeRoot).stateDir, pending: string[] = pendingMigrations(storeRoot, exceptMigrationOperation);
   const states = new Set<string>(), features = new Set<string>(), bindings = new Set<string>();
   const walk = (path: string) => {
@@ -24,8 +25,8 @@ export function pendingStoreSettingsOperations(storeRoot: string, except?: strin
       // A scoped v2 operation may retry its own established journal despite an unrelated legacy collision.
       if (except && dirname(dirname(path)) === root && basename(dirname(path)) === basename(dirname(except)) && basename(path) === basename(except)) return;
       const value = JSON.parse(readFileSync(path, "utf8"));
-      if (states.has(dirname(path)) && !Array.isArray(value?.attempts) && !value?.transaction && !value?.delegated ||
-          features.has(dirname(path)) && !Array.isArray(value?.jobs) && !value?.delegated && !value?.transaction ||
+      if (states.has(dirname(path)) && !Array.isArray(value?.attempts) && !value?.transaction ||
+          features.has(dirname(path)) && !Array.isArray(value?.jobs) && !value?.transaction ||
           bindings.has(dirname(path)) && (typeof value?.assignmentId !== "string" || !["reserved", "ready", "retiring", "retired"].includes(value.phase)))
         throw new Error(`Malformed expected Store execution state: ${path}`);
       if (value && typeof value === "object" && "input" in value && "expectedHead" in value && !value.completed) {
@@ -46,7 +47,8 @@ export function pendingStoreSettingsOperations(storeRoot: string, except?: strin
         }
         if (!finished) pending.push(path);
       }
-      if (value?.delegated || value?.transaction || value?.archive && !value.archive.completed || value?.assignmentId && ["reserved", "ready", "retiring"].includes(value.phase) ||
+      const activeBinding = value?.assignmentId && (["reserved", "retiring"].includes(value.phase) || options.migration && value.phase === "ready");
+      if (options.migration && value?.delegated || value?.transaction || value?.archive && !value.archive.completed || activeBinding ||
           [...(value?.attempts ?? []), ...(value?.jobs ?? [])].some((entry: any) =>
             ["preparing", "manual", "launching", "running"].includes(entry.phase) || agentMayBeActive(entry) ||
             entry.phase === "completed" && entry.report?.outcome === "completed" && (!entry.role || entry.role === "repair"))) pending.push(path);

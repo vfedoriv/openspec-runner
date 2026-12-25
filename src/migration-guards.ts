@@ -134,7 +134,8 @@ export function observeMigration(scope: Scope): Finding[] {
   for (const [component, checkout] of Object.entries(scope.components)) repositories.push({ checkout, scope: "component", component });
   for (const item of repositories) {
     try {
-      const pending = pendingStoreSettingsOperations(item.checkout.root, undefined, item.scope === "store" ? exemptJournal?.() : undefined);
+      const pending = pendingStoreSettingsOperations(item.checkout.root, undefined,
+        item.scope === "store" ? exemptJournal?.() : undefined, { migration: true });
       if (pending.length) findings.push(finding("active_work", item.scope, item.component,
         "Finish or reconcile pending runner operations, leases, workers and transactions in the selected repository before migration."));
     } catch {

@@ -10,6 +10,7 @@ import { prepareImport } from "../dist/migration-plan.js";
 import { observeMigration, withMigrationGuards } from "../dist/migration-guards.js";
 import { resolveScope } from "../dist/migration-selection.js";
 import { repository } from "../dist/system.js";
+import { pendingStoreSettingsOperations } from "../dist/store-settings-guards.js";
 
 const moduleUrl = name => new URL(`../dist/${name}.js`, import.meta.url).href;
 
@@ -38,7 +39,7 @@ test("migration observes unresolved jobs, delegated v1 work, and active bindings
   put(join(dir, "demo.json"), { attempts: [{ phase: "running" }] });
   assert.ok(prepareImport(f.input).findings.some(x => x.code === "active_work"));
 
-  put(join(dir, "features", "legacy.json"), { delegated: { featureId: "legacy", assignmentId: "assigned" } });
+  put(join(dir, "features", "legacy.json"), { jobs: [], delegated: { featureId: "legacy", assignmentId: "assigned" } });
   assert.ok(prepareImport(f.input).findings.some(x => x.code === "active_work"));
 
   put(join(dir, "components", "demo.json"), { version: 1, phase: "ready", assignmentId: "assigned" });
@@ -61,6 +62,18 @@ test("retired bindings remain local without blocking migration", t => {
   const preview = prepareImport(f.input);
   assert.ok(preview.token);
   assert.ok(!preview.findings.some(x => x.code === "active_work"));
+});
+
+test("delegated and ready runtime checks are scoped to migration callers", t => {
+  const f = migrationFixture(t, ["a"]);
+  const dir = repository(f.roots.a).stateDir;
+  put(join(dir, "components", "demo.json"), { version: 1, phase: "ready", assignmentId: "assigned" });
+  assert.deepEqual(pendingStoreSettingsOperations(f.roots.a), []);
+  assert.equal(pendingStoreSettingsOperations(f.roots.a, undefined, undefined, { migration: true }).length, 1);
+
+  put(join(dir, "features", "legacy.json"), { jobs: [], delegated: { featureId: "legacy", assignmentId: "assigned" } });
+  assert.deepEqual(pendingStoreSettingsOperations(f.roots.a), []);
+  assert.equal(pendingStoreSettingsOperations(f.roots.a, undefined, undefined, { migration: true }).length, 2);
 });
 
 test("stale execution locks block and remain untouched", t => {
@@ -219,4 +232,3 @@ test("migration confirmation serializes operation-lease admission", async t => {
   assert.equal(childResult.status, 0, childResult.output);
   assert.equal(existsSync(admitted), true);
 });
-
