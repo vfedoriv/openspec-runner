@@ -11,7 +11,8 @@ const execute = promisify(execFile);
 const success = (models, id = "catalog") => JSON.stringify({ type: "control_response", response: { request_id: id, subtype: "success", response: { models } } });
 async function fixture(t, stream, { hidden = false, configured, split = false, exitCode = 0, timeout = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "claude-catalog-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // Windows may retain the child's working directory handle briefly after exit.
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: process.platform === "win32" ? 5 : 0 }));
   const cwd = join(root, "checkout with spaces"), bin = join(root, "bin");
   mkdirSync(cwd); mkdirSync(bin);
   writeFileSync(join(root, "package.json"), '{"type":"module"}');

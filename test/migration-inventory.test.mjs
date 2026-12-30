@@ -23,7 +23,7 @@ test("inventory keeps bytewise files, separates counts, and ignores unrelated di
     "outside.txt": "unrelated local edit\n",
   });
   f.chmod(f.roots.a, "openspec/specs/z.md", 0o755);
-  f.git(f.roots.a, "add", "openspec/specs/z.md");
+  f.git(f.roots.a, "add", "--chmod=+x", "openspec/specs/z.md");
   f.git(f.roots.a, "commit", "-m", "Set executable mode");
   writeFileSync(join(f.roots.a, "outside.txt"), "unrelated unstaged dirt\n");
   const result = inventorySource(resolveScope(f.input).components.a);
@@ -61,13 +61,19 @@ test("dirty index, working files, and empty change directories are reported", t 
 test("links, hard links, and portable path aliases block inventory", t => {
   const f = migrationFixture(t, ["a"]);
   const root = f.roots.a;
-  writeFileSync(join(root, "openspec/specs/Readme.md"), "one\n");
+  if (process.platform !== "win32") writeFileSync(join(root, "openspec/specs/Readme.md"), "one\n");
   writeFileSync(join(root, "openspec/specs/README.md"), "two\n");
   const external = join(f.dir, "external.txt");
   writeFileSync(external, "linked\n");
   linkSync(external, join(root, "openspec/specs/hard-link.md"));
-  symlinkSync(external, join(root, "openspec/specs/symbolic-link.md"));
+  if (process.platform !== "win32") symlinkSync(external, join(root, "openspec/specs/symbolic-link.md"));
   f.git(root, "add", "openspec");
+  if (process.platform === "win32") {
+    // NTFS normally folds case and creating file symlinks can require elevation.
+    const blob = f.git(root, "hash-object", "-w", external);
+    f.git(root, "-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", "100644", blob, "openspec/specs/Readme.md");
+    f.git(root, "update-index", "--add", "--cacheinfo", "120000", blob, "openspec/specs/symbolic-link.md");
+  }
   f.git(root, "commit", "-m", "Add aliased and linked paths");
   const result = inventorySource(resolveScope(f.input).components.a);
   assert.ok(result.findings.some(x => x.code === "path_alias"));

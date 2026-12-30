@@ -12,7 +12,8 @@ let files = [...new Set((requested.length ? requested : [fileURLToPath(new URL("
   return readdirSync(root).filter(name => name.endsWith(".test.mjs")).sort().map(name => resolve(root, name));
 }))];
 if (!files.length) throw new Error("No test files found");
-const timeout = Number(process.env.OPENSPEC_TEST_TIMEOUT_MS ?? 300000);
+const windows = process.platform === "win32";
+const timeout = Number(process.env.OPENSPEC_TEST_TIMEOUT_MS ?? (windows ? 900000 : 300000));
 if (!Number.isSafeInteger(timeout) || timeout <= 0) throw new Error("OPENSPEC_TEST_TIMEOUT_MS must be a positive integer");
 // Sequential integrations need enough time for their own child deadlines,
 // diagnostics and native cleanup. Reuse these budgets as scheduling estimates.
@@ -41,12 +42,17 @@ const fileSet = new Set(files), timers = new Map();
 const controller = new AbortController();
 const abort = () => { process.exitCode = 1; controller.abort(new Error("Test run interrupted")); };
 process.once("SIGINT", abort); process.once("SIGTERM", abort);
-// Seven concurrent files by default; explicit overrides remain available.
-const windows = process.platform === "win32";
-const defaultConcurrency = 7;
+// Concurrent Git and Node launches on Windows can exhaust child deadlines.
+const defaultConcurrency = windows ? 3 : 7;
 const concurrency = Number(process.env.OPENSPEC_TEST_CONCURRENCY ?? defaultConcurrency);
 if (!Number.isSafeInteger(concurrency) || concurrency <= 0) throw new Error("OPENSPEC_TEST_CONCURRENCY must be a positive integer");
 if (windows) {
+  // Migration cases replay several repositories per component. Keep these
+  // budgets separate from the fast-mode exclusions above.
+  for (const file of files) {
+    if (/^migration-(acceptance|cli|delivery)\.test\.mjs$/.test(basename(file))) integrationTimeouts.set(file, 2700000);
+    else if (basename(file).startsWith("migration-")) integrationTimeouts.set(file, 900000);
+  }
   // Start the longest workflows early so shorter files can fill the other
   // slots. Preserve caller order for explicit file lists.
   if (!requested.length) files.sort((a, b) => (integrationTimeouts.get(b) ?? 0) - (integrationTimeouts.get(a) ?? 0));

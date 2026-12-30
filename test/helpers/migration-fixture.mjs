@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { initializeTestRepository } from "./git-seed.mjs";
 import { migrationOwner, withdrawalDigest } from "../../dist/migration-ownership.js";
 import { migrationDigest } from "../../dist/migration-evidence.js";
+import { repository as inspectRepository } from "../../dist/system.js";
 import { prepareImport } from "../../dist/migration-plan.js";
 
 import { importSelection, publishCandidate } from "../../dist/migration-publish.js";
@@ -78,15 +79,20 @@ export function migrationFixture(t, ids, options = {}) {
   writeFileSync(file, JSON.stringify(selection, null, 2) + "\n");
 
   const git = (root, ...args) => runGit(root, args).trim();
+  const checkout = (path, repository, branch) => {
+    const { root, common } = inspectRepository(path);
+    return { root, common, repository, branch, head: git(root, "rev-parse", "HEAD") };
+  };
   const cli = (...args) => {
     const executable = fileURLToPath(new URL("../../bin/openspec-runner.js", import.meta.url));
     const result = spawnSync(process.execPath, [executable, ...args], {
       cwd: store,
       encoding: "utf8",
       windowsHide: true,
-      timeout: 60_000,
+      timeout: process.platform === "win32" ? 180_000 : 60_000,
       maxBuffer: 16 * 1024 * 1024,
     });
+    if (result.error) throw result.error;
     let json;
     try { json = JSON.parse((result.stdout.trim() || result.stderr.trim())); } catch { /* Invalid CLI output remains inspectable as stderr. */ }
     return { exit: result.status ?? 1, json, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
@@ -198,13 +204,13 @@ export function migrationFixture(t, ids, options = {}) {
     commit,
     cli,
     seedImport,
+    checkout,
     transition(component, mode = "merge") {
       const input = { store, map: mapPath, id: selection.id, component };
       const preview = prepareCleanup(input);
       const result = finalizeComponent({ ...input, confirm: preview.token });
       if (result.state !== "cleanup_prepared") throw new Error(JSON.stringify(result));
       const root = roots[component], ref = preview.candidate.expectedAbsentRef;
-      const checkout = (path, repository, branch) => ({root: path, common: git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"), repository, branch, head: git(path, "rev-parse", "HEAD")});
       checkDeliveryReady(checkout(store, "store-repo", "main"), checkout(root, components[component].repository, components[component].branch), selection.id, component, ref);
       if (mode === "merge") deliver(root, ref);
       else if (mode === "squash") {
@@ -218,11 +224,10 @@ export function migrationFixture(t, ids, options = {}) {
       return result;
     },
     delivery(component) {
-      const checkout = (root, repository, branch) => ({root, common: git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"), repository, branch, head: git(root, "rev-parse", "HEAD")});
       return observeDelivery(checkout(store, "store-repo", "main"), checkout(roots[component], components[component].repository, components[component].branch), selection.id, component);
     },
     owner(component) {
-      return migrationOwner({ root: store, common: git(store, "rev-parse", "--git-common-dir"), repository: "store-repo", branch: "main", head: git(store, "rev-parse", "HEAD") }, component, components[component].repository);
+      return migrationOwner(checkout(store, "store-repo", "main"), component, components[component].repository);
     },
     withdraw(component) {
       const receipt = JSON.parse(readFileSync(join(store, `runner/migrations/${selection.id}/import.json`), "utf8"));

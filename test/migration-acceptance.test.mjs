@@ -1,3 +1,6 @@
+import { standardSessionTest } from "./helpers/native-support.mjs";
+import { readComponentBinding } from "../dist/component-state.js";
+import { restoreWindowsContext, windowsContextRequest } from "../dist/windows-context.js";
 import { execFileSync } from "node:child_process";
 import { resolveBoundExecutionContext } from "../dist/execution-context.js";
 import { prepareImport } from "../dist/migration-plan.js";
@@ -75,7 +78,14 @@ test("delivered evidence survives clone remapping and later independent groups",
 });
 
 
-test("verified migration hands off to fresh v2 CLI approval assignment and import", async t => {
+standardSessionTest(import.meta.url, "verified migration hands off to fresh v2 CLI approval assignment and import", async t => {
+  // Restore the protected import before the fixture removes its temporary tree.
+  let context;
+  if (process.platform === "win32") t.after(() => {
+    if (!context) return;
+    const binding = readComponentBinding({ stateDir: context.runtimeDir, change: "demo" });
+    if (binding) restoreWindowsContext(windowsContextRequest(context.runtimeDir, binding));
+  });
   const f = migrationFixture(t, ["library"]);
   installDiscoveryProviders(t, f.dir);
   f.commit(f.roots.library, {
@@ -122,7 +132,7 @@ else console.log('{"state":"ready","items":[]}');
   const inspected = run("component", "inspect", ...component);
   const imported = run("component", "import", ...component, "--expected-head", head(), "--confirm", inspected.token);
   assert.equal(imported.phase ?? imported.binding?.phase, "ready");
-  const context = resolveBoundExecutionContext({ implementationRoot: f.roots.library, storeRoot: f.store, featureId: "fresh", componentId: "library", change: "demo" });
+  context = resolveBoundExecutionContext({ implementationRoot: f.roots.library, storeRoot: f.store, featureId: "fresh", componentId: "library", change: "demo" });
   const feature = new Feature(f.roots.library, undefined, context);
   assert.deepEqual(feature.runner.read("demo").attempts, []);
   assert.deepEqual(feature.read("demo").approval.satisfiedTasks, []);

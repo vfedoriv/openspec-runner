@@ -19,7 +19,7 @@ test("raw inspection preserves bytes and never runs filters", t => {
     "openspec/run.sh": "#!/bin/sh\nexit 0\n",
   });
   f.chmod(root, "openspec/run.sh", 0o755);
-  f.git(root, "add", "openspec/run.sh");
+  f.git(root, "add", "--chmod=+x", "openspec/run.sh");
   f.git(root, "commit", "-m", "Record executable mode");
 
   const calls = join(f.dir, "sentinel calls");

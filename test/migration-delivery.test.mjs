@@ -80,7 +80,7 @@ test("final delivery check rejects Store drift after cleanup preparation", async
   const input = { ...f.lookup, component: "x" };
   const preview = prepareCleanup(input);
   assert.equal(finalizeComponent({ ...input, confirm: preview.token }).state, "cleanup_prepared");
-  const checkout = (root, repository, branch) => ({root, repository, branch, common: f.git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"), head: f.git(root, "rev-parse", "HEAD")});
+  const { checkout } = f;
   const source = checkout(f.roots.x, "source-x", "delivery-x");
   const ready = () => checkDeliveryReady(checkout(f.store, "store-repo", "main"), source, f.selection.id, "x", preview.candidate.expectedAbsentRef);
   assert.equal(ready().sourceRevision, source.head);
