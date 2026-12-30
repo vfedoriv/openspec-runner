@@ -17,6 +17,19 @@ export function fixture(t) {
   const execute = ({args,cwd}) => args[0] === "--version" ? "2.4.0" : JSON.stringify(args[0] === "status" ? {schemaName:"spec-driven",preset:"backend",root:{path:cwd},artifacts:[{id:"tasks",outputPath:"tasks.md"}]} : {state:"ready",schemaName:"spec-driven",preset:"backend",root:{path:cwd},context:"preset context\n\nproject context",operationGuidance:args[1] === "apply" ? ["preset","project"] : []});
   return {root,write,execute};
 }
+test("2.5 preset tracking validates the selected file without changing the 2.4 approval digest", t => {
+  const f = fixture(t);
+  const previous = api.resolveInstructionSnapshot(f.root, "demo", f.execute);
+  const snapshot = file => api.resolveInstructionSnapshot(f.root, "demo", request => {
+    if (request.args[0] === "--version") return "2.5.0";
+    const raw = JSON.parse(f.execute(request));
+    if (request.args[1] === "apply") raw.trackingFiles = [file];
+    return JSON.stringify(raw);
+  });
+  const dir = join(f.root, "openspec", "changes", "demo");
+  assert.equal(snapshot(join(dir, "tasks.md")).digest, previous.digest);
+  assert.throws(() => snapshot(join(dir, "work.md")), { code: "unsupported-task-source" });
+});
 test("mutating guidance changes the digest while relocating a snapshot does not", t => {
   const f = fixture(t);
   assert.equal(typeof api.resolveInstructionSnapshot,"function");

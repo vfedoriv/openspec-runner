@@ -1,3 +1,4 @@
+import { supportsLifecycle, supportsPresetsAndDedicated } from "./openspec-capabilities.js";
 import { isAbsolute } from "node:path";
 import type { OpenSpecExecutor } from "./openspec-context.js";
 import { decodeInstructions, readOpenSpecJson, type Action } from "./openspec-instructions.js";
@@ -15,7 +16,7 @@ export function readRunnerHook(cwd: string, hook: RunnerHook,
   execute: OpenSpecExecutor = request => run(request.command, request.args, request.cwd), preset?: string): Action[] {
   if (!runnerHooks.includes(hook)) throw new Error("Unknown runner hook");
   const version = execute({ command: "openspec", args: ["--version"], cwd }).trim();
-  if (version !== "2.4.0" && (preset || version !== "2.3.0")) throw new Error("Unsupported OpenSpec lifecycle version");
+  if (preset ? !supportsPresetsAndDedicated(version) : !supportsLifecycle(version)) throw new Error("Unsupported OpenSpec lifecycle version");
   const raw = readOpenSpecJson(cwd, ["lifecycle", "actions", "--at", hook, "--json"], execute);
   if (typeof raw.root?.path !== "string" || !isAbsolute(raw.root.path) || !samePath(raw.root.path, cwd))
     throw new Error("Wrong lifecycle root");

@@ -1,6 +1,6 @@
 import { decodeInstructionSnapshot, instructionDigest, type InstructionSnapshot } from "./openspec-snapshot.js";
 import { run } from "./system.js";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { samePath } from "./platform-paths.js";
 import type { OpenSpecExecutor } from "./openspec-context.js";
 import { assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
@@ -69,6 +69,17 @@ export function readOpenSpecJson(cwd: string, args: string[], execute: OpenSpecE
   assertOpenSpecResponse(raw);
   return raw;
 }
+export function assertTaskTracking(raw: Record<string, unknown>, cwd: string, change?: string): void {
+  const files = raw.trackingFiles;
+  // Before 2.5 the CLI did not report tracking paths.
+  if (raw.taskTrackingConfigured === false || (files !== undefined && (
+    !change || !Array.isArray(files) || files.length !== 1 || typeof files[0] !== "string" ||
+    !isAbsolute(files[0]) || !samePath(files[0], join(cwd, "openspec", "changes", change, "tasks.md"))
+  ))) {
+    throw Object.assign(new Error("Unsupported task source; use a schema with apply.tracks: tasks.md and numbered checkboxes"), { code: "unsupported-task-source" });
+  }
+}
+
 /** Raw readiness fields remain unchanged; decoding only validates operation data. */
 export function readInstructionResponse(cwd: string, kind: "apply" | "archive" | "create", change?: string, execute?: OpenSpecExecutor, approved?: InstructionSnapshot): Record<string, any> {
   if (approved) decodeInstructionSnapshot(approved);
@@ -89,7 +100,7 @@ export function readInstructionResponse(cwd: string, kind: "apply" | "archive" |
   if (raw.preset !== undefined && raw.preset !== approved?.preset?.name) throw new Error("Configured presets are unsupported for new runner operations; renew approval after removing the preset");
   if (approved && (raw.preset !== approved.preset?.name || raw.schemaName !== undefined && raw.schemaName !== approved.schema || instructionDigest(decoded) !== instructionDigest(approved[kind === "create" ? "apply" : kind]))) throw new Error("OpenSpec instructions changed since approval; renew approval");
   if (!approved && (decoded.before.length || decoded.completed.length)) throw new Error("Lifecycle actions are unsupported for new runner operations; resolve through upstream OpenSpec and renew approval");
-  if (kind === "apply" && raw.taskTrackingConfigured === false) throw Object.assign(new Error("Unsupported task source; use a schema with apply.tracks: tasks.md and numbered checkboxes"), { code: "unsupported-task-source" });
+  if (kind === "apply") assertTaskTracking(raw, cwd, change);
   if (kind === "apply" && !["ready", "all_done"].includes(raw.state)) throw new Error(`OpenSpec is not ready: ${raw.instruction ?? raw.state}`);
   return raw;
 }

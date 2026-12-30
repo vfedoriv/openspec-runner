@@ -1,5 +1,5 @@
 import { bindingArguments, bindingOperation, editStoreBinding } from "./store-bindings.js";
-import { verifiedOpenSpecVersion, supportsOpenSpecCommand, assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
+import { supportedOpenSpecVersions, verifiedOpenSpecVersion, supportsOpenSpecCommand, assertSupportedOpenSpecDeclarations } from "./openspec-capabilities.js";
 import { file, gitObservation, invoke } from "./store-observation.js";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
@@ -88,7 +88,7 @@ function localReferences(stores: StoreConnections["stores"]) {
 }
 function capabilities(cwd: string, op?: RegistryOperation) {
   const version = plain(["--version"], cwd);
-  if (op && !verifiedOpenSpecVersion(version)) throw new Error("Store mutations require verified OpenSpec 2.1.1, 2.3.0 or 2.4.0; inspect installed version/help");
+  if (op && !verifiedOpenSpecVersion(version)) throw new Error(`Store mutations require OpenSpec ${supportedOpenSpecVersions}; inspect installed version/help`);
   const commands = [["store", "list"], ["store", "doctor"], ["config", "list"], ["config", "path"], ...(op ? op.kind === "default-store" ? [["config", op.id === null ? "unset" : "set"]] : [["store", op.kind]] : [])];
   const help = commands.map(command => plain([...command, "--help"], cwd));
   commands.forEach((command, index) => {

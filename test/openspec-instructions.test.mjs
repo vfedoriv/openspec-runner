@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { applyInstructions } from "../dist/plan.js";
@@ -31,7 +32,7 @@ test("archive unreadable instructions only permit verified legacy fallback and n
   const { readOperation } = await import("../dist/openspec-instructions.js");
   const execute = version => ({ args }) => { if (args[0] === "--version") return version; throw new Error("Unavailable instruction kind"); };
   assert.deepEqual(readOperation(process.cwd(), "archive", "demo", execute("2.1.1")), { before: [], completed: [], guidance: [] });
-  for (const version of ["2.3.0", "2.4.0", "unknown"]) assert.throws(() => readOperation(process.cwd(), "archive", "demo", execute(version)), /Unavailable/);
+  for (const version of ["2.3.0", "2.4.0", "2.5.0", "unknown"]) assert.throws(() => readOperation(process.cwd(), "archive", "demo", execute(version)), /Unavailable/);
   assert.throws(() => readOperation(process.cwd(), "archive", "demo", () => JSON.stringify({ lifecycleError: problem })), /duplicate/i);
 });
 
@@ -76,4 +77,17 @@ test("readiness rejects presets before even invoking upstream status", async t =
 
 test("custom schema cannot disable task tracking while reporting ready", () => {
   assert.throws(() => applyInstructions(process.cwd(), "demo", () => JSON.stringify({ state: "ready", taskTrackingConfigured: false })), error => error.code === "unsupported-task-source");
+});
+
+test("apply accepts legacy responses and 2.5 tracking only for the selected tasks.md", () => {
+  const cwd = process.cwd();
+  const file = join(cwd, "openspec", "changes", "demo", "tasks.md");
+  const read = fields => applyInstructions(cwd, "demo", () => JSON.stringify({ state: "ready", ...fields }));
+  assert.equal(read({}).state, "ready");
+  const progress = { total: 1, complete: 0, remaining: 1 };
+  assert.deepEqual(read({ trackingFiles: [file], progress }).progress, progress);
+  for (const trackingFiles of [null, file, [], [null], ["tasks.md"], [file, file], [join(cwd, "openspec", "changes", "other", "tasks.md")]]) {
+    assert.throws(() => read({ trackingFiles }), { code: "unsupported-task-source" });
+  }
+  assert.throws(() => read({ taskTrackingConfigured: false, trackingFiles: [file] }), { code: "unsupported-task-source" });
 });

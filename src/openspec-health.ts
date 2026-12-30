@@ -4,7 +4,7 @@ import { isAbsolute, join } from "node:path";
 import { CoordinationStore } from "./coordination-state.js";
 import { pending } from "./lifecycle-actions.js";
 import { histories, localOwner, sharedOwner } from "./lifecycle-journal.js";
-import { probeOpenSpec, supportsOpenSpecFlags, verifiedOpenSpecVersion } from "./openspec-capabilities.js";
+import { probeOpenSpec, supportsLifecycle, supportsPresetsAndDedicated, supportsOpenSpecFlags, verifiedOpenSpecVersion } from "./openspec-capabilities.js";
 import type { OpenSpecExecutor } from "./openspec-context.js";
 import { assertOpenSpecResponse, readOpenSpecJson } from "./openspec-instructions.js";
 import { inspectPreset, presetLinks, presetProject, resolveInstructionSnapshot } from "./openspec-presets.js";
@@ -66,7 +66,7 @@ export function inspectOpenSpecHealth(cwd: string, change?: string, updatePrevie
   let version = "";
   check("version", "Install OpenSpec and check openspec --version", () => {
     version = execute({ command: "openspec", args: ["--version"], cwd }).trim();
-    if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error();
+    if (!verifiedOpenSpecVersion(version) && !/^\d+\.\d+\.\d+$/.test(version)) throw Error();
     add("version", verifiedOpenSpecVersion(version) ? "ok" : "unknown", version);
   });
   let lifecycle = false, presets = false;
@@ -75,13 +75,14 @@ export function inspectOpenSpecHealth(cwd: string, change?: string, updatePrevie
       add("features", "unknown", "Unverified release");
       return;
     }
-    const features = probeOpenSpec(cwd, version === "2.4.0" ? ["dedicated"] : [], request =>
+    const checkPresetsAndDedicated = supportsPresetsAndDedicated(version);
+    const features = probeOpenSpec(cwd, checkPresetsAndDedicated ? ["dedicated"] : [], request =>
       request.args[0] === "--version" ? version : execute(request)).features;
     const help = (...args: string[]) => execute({ command: "openspec", args: [...args, "--help"], cwd });
-    lifecycle = version !== "2.1.1" && supportsOpenSpecFlags(help("lifecycle", "actions"), ["--at", "--json"]);
-    presets = version === "2.4.0" && /^Usage: openspec preset add /m.test(help("preset", "add"));
+    lifecycle = supportsLifecycle(version) && supportsOpenSpecFlags(help("lifecycle", "actions"), ["--at", "--json"]);
+    presets = checkPresetsAndDedicated && /^Usage: openspec preset add /m.test(help("preset", "add"));
     const dedicated = !!features.dedicated?.available;
-    const incomplete = version !== "2.1.1" && !lifecycle || version === "2.4.0" && !(presets && dedicated);
+    const incomplete = supportsLifecycle(version) && !lifecycle || checkPresetsAndDedicated && !(presets && dedicated);
     add("features", incomplete ? "warning" : "ok", `Lifecycle: ${lifecycle}, presets: ${presets}, dedicated: ${dedicated}`,
       incomplete ? "Verify installed OpenSpec command help" : undefined);
   });

@@ -1,3 +1,4 @@
+import { supportsPresetsAndDedicated } from "./openspec-capabilities.js";
 import { resolveRunnerHooks } from "./runner-hook-source.js";
 import { tasksFrom } from "./task-source.js";
 import { parse } from "yaml";
@@ -7,7 +8,7 @@ import { parseDocument, visit } from "yaml";
 import { readOpenSpecJson } from "./openspec-instructions.js";
 import type { OpenSpecExecutor } from "./openspec-context.js";
 import { createInstructionSnapshot, instructionDigest, type InstructionSnapshot } from "./openspec-snapshot.js";
-import { decodeInstructions } from "./openspec-instructions.js";
+import { assertTaskTracking, decodeInstructions } from "./openspec-instructions.js";
 import { committedTreeEntries, committedBlob, safeContextPath } from "./openspec-context.js";
 import { git, assertRepositoryIdentity, run } from "./system.js";
 import { samePath } from "./platform-paths.js";
@@ -68,7 +69,7 @@ export function inspectPreset(cwd: string, change: string, execute?: OpenSpecExe
   const project = presetProject(cwd, change), links = presetLinks(project.config.presets);
   if (links.length || project.metadata.preset !== undefined) {
     const version = (execute ?? (request => run(request.command, request.args, request.cwd)))({ command: "openspec", args: ["--version"], cwd }).trim();
-    if (version !== "2.4.0") throw new Error("Preset declarations require verified OpenSpec 2.4.0; upgrade before inspection or execution");
+    if (!supportsPresetsAndDedicated(version)) throw new Error("Preset declarations require stable OpenSpec 2.x from 2.4.0; upgrade before inspection or execution");
   }
   const raw = readOpenSpecJson(cwd, ["status", "--change", change, "--json"], execute);
   if (!raw.root || typeof raw.root.path !== "string" || !isAbsolute(raw.root.path) || !samePath(raw.root.path, cwd) || raw.changeName !== undefined && raw.changeName !== change) throw new Error("OpenSpec status root/change differs from selected planning project");
@@ -149,7 +150,7 @@ export function resolveInstructionSnapshot(cwd: string, change: string, execute?
     if (kind === "apply" && !["ready", "all_done"].includes(raw.state)) throw new Error(`OpenSpec is not ready: ${raw.instruction ?? raw.state}`);
     const guidance = [settings.operations, project.config.operations].flatMap(ops => ops?.[kind]?.guidance ?? []);
     if (JSON.stringify(result.guidance) !== JSON.stringify(guidance) || (raw.context ?? "") !== context.join("\n\n")) throw new Error("Upstream instructions differ from verified source; recheck the preset map and collection");
-    if (kind === "apply" && raw.taskTrackingConfigured === false) throw Object.assign(new Error("Task tracking disabled; use tasks.md"), { code: "unsupported-task-source" });
+    if (kind === "apply") assertTaskTracking(raw, cwd, change);
     return result;
   };
   const runnerHooks = resolveRunnerHooks(cwd, project.config, settings, preset?.name, execute);

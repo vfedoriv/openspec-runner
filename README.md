@@ -963,7 +963,17 @@ Current approval/import/attempt contracts explicitly retain `modelPolicy` and
 
 ### Preset instruction approvals
 
-OpenSpec 2.4.0 presets use the selected change's `.openspec.yaml`, including a
+The runner supports legacy OpenSpec 2.1.1 and stable 2.x releases from 2.3.0
+onward. Lifecycle hooks require 2.3.0 or later in that range. Presets and
+dedicated Store checkouts require 2.4.0 or later. The runner checks command
+help or JSON responses for the features each operation needs. Prereleases
+and new major versions are outside this compatibility range.
+
+When OpenSpec reports `trackingFiles` in apply instructions (2.5.0), the
+runner requires exactly the selected change's `tasks.md`. It reads numbered
+checkboxes from that file on all supported releases.
+
+OpenSpec presets use the selected change's `.openspec.yaml`, including a
 change that selects an explicit schema instead of the project's default preset.
 Inspect that selection explicitly:
 

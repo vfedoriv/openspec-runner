@@ -7,7 +7,23 @@ import type { OpenSpecExecutor } from "./openspec-context.js";
 export type Capability = "stores" | "lifecycle" | "presets" | "dedicated" | "updateAsks";
 export type Support = { available: boolean; reason?: string };
 export type OpenSpecCapabilities = { version: string; features: Partial<Record<Capability, Support>> };
-export const verifiedOpenSpecReleases = ["2.1.1", "2.3.0", "2.4.0"] as const;
+export const supportedOpenSpecVersions = "2.1.1 or stable 2.x from 2.3.0";
+
+// Patch releases share the same CLI contract. Check the actual commands and
+// response shapes separately before using a feature.
+function stableMinor(version: string): number {
+  const match = /^2\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version.trim());
+  return match ? Number(match[1]) : -1;
+}
+
+export function supportsPresetsAndDedicated(version: string): boolean {
+  return stableMinor(version) >= 4;
+}
+
+export function supportsLifecycle(version: string): boolean {
+  return stableMinor(version) >= 3;
+}
+
 export const storeCommandContracts: Array<{ command: string[]; flags: string[] }> = [
   { command: ["store", "list"], flags: ["--json"] },
   { command: ["store", "doctor"], flags: ["--json"] },
@@ -37,11 +53,11 @@ export function supportsOpenSpecCommand(help: string, command: string[]): boolea
   });
 }
 export function verifiedOpenSpecVersion(version: string): boolean {
-  return verifiedOpenSpecReleases.some(release => version === release || version.startsWith(`${release} `) || version.startsWith(`${release}\n`));
+  return version.trim() === "2.1.1" || supportsLifecycle(version);
 }
 export function dedicatedContracts(cwd: string, execute: OpenSpecExecutor, version: string) {
   const call = (...args: string[]) => execute({ command: "openspec", cwd, args }).trim();
-  if (version !== "2.4.0") throw new Error("Dedicated checkouts require verified OpenSpec 2.4.0");
+  if (!supportsPresetsAndDedicated(version)) throw new Error("Dedicated checkouts require stable OpenSpec 2.x from 2.4.0");
   const help = ["bind", "unbind"].map(kind => {
     const text = call("store", kind, "--help");
     const usage = kind === "bind" ? /^Usage: openspec store bind \[options\] <path>\s*$/m : /^Usage: openspec store unbind \[options\]\s*$/m;
@@ -57,7 +73,7 @@ export function probeOpenSpec(cwd: string, requested: Capability[], execute: Ope
   const features: OpenSpecCapabilities["features"] = {};
   for (const capability of new Set(requested)) {
     try {
-      if (!verifiedOpenSpecVersion(version)) throw new Error(`Unverified OpenSpec ${version}; verified releases: ${verifiedOpenSpecReleases.join(", ")}`);
+      if (!verifiedOpenSpecVersion(version)) throw new Error(`Unverified OpenSpec ${version}; supported versions: ${supportedOpenSpecVersions}`);
       if (capability === "dedicated") {
         dedicatedContracts(cwd, execute, version);
         features.dedicated = { available: true };

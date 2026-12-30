@@ -2,7 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { presetLinks, presetProject, readPresetYaml } from "./openspec-presets.js";
 import { resolve, dirname, join } from "node:path";
-import { assertSupportedOpenSpecConfiguration } from "./openspec-capabilities.js";
+import {
+  assertSupportedOpenSpecConfiguration, supportedOpenSpecVersions, supportsLifecycle,
+  supportsPresetsAndDedicated, verifiedOpenSpecVersion,
+} from "./openspec-capabilities.js";
 import { isMap, parseDocument, visit } from "yaml";
 export { readStoreConnections, editStoreConnections, storeConnectionArguments } from "./store-connections.js";
 import { isAbsolute } from "node:path";
@@ -27,12 +30,11 @@ export async function readOpenSpecSettingsCapabilities(cwd: string): Promise<Ope
       result.verifiedPresetSchema = selected.schema;
     }
     result.version = run("openspec", ["--version"], cwd, 10000);
+    if (!verifiedOpenSpecVersion(result.version)) throw new Error(`OpenSpec project settings require ${supportedOpenSpecVersions}`);
     validateLifecycle(project.config.lifecycle, result.version);
-    if (links.length && result.version.trim() !== "2.4.0") throw new Error("Preset settings require verified OpenSpec 2.4.0; upgrade before editing");
+    if (links.length && !supportsPresetsAndDedicated(result.version.trim())) throw new Error("Preset settings require stable OpenSpec 2.x from 2.4.0; upgrade before editing");
     const help = run("openspec", ["schemas", "--help"], cwd, 10000);
     if (!help.includes("--json")) throw new Error("OpenSpec schemas --json is unavailable; upgrade OpenSpec");
-    const version = /^(\d+)\.(\d+)\.(\d+)/.exec(result.version);
-    if (!version || Number(version[1]) !== 2 || Number(version[2]) < 1) throw new Error("OpenSpec project settings require recognized OpenSpec 2.1 capabilities");
     const catalog = JSON.parse(run("openspec", ["schemas", "--json"], cwd, 10000));
     const reported = catalog?.root;
     if (reported && (typeof reported.path !== "string" || !isAbsolute(reported.path) || !samePath(reported.path, cwd))) throw new Error("OpenSpec reported a root outside the selected planning project; fallback Store pointers are inspect-only");
@@ -103,7 +105,7 @@ export function openSpecSettingsPatch(bytes: Buffer, input: SettingsPatch, capab
     const path: string[] = edit.path;
     const lifecycle = path[0] === "lifecycle" && (path.length === 2 && path[1] === "triggers" ||
       path.length === 3 && path[1] === "actions" && kebab.test(path[2]));
-    if (lifecycle && !["2.3.0", "2.4.0"].includes(capabilities.version ?? "")) throw Error("Lifecycle unsupported by installed OpenSpec");
+    if (lifecycle && !supportsLifecycle(capabilities.version ?? "")) throw Error("Lifecycle unsupported by installed OpenSpec");
     const allowed = lifecycle || path.length === 1 && ["schema", "context", "references", "skillsScope"].includes(path[0]) || path.length === 2 && path[0] === "rules" || path.length === 2 && path[0] === "githubCopilot" && path[1] === "cloudAgent" || path.length === 3 && path[0] === "operations" && ["apply", "archive"].includes(path[1]) && path[2] === "guidance";
     if (!allowed) throw new Error(`Unsupported OpenSpec settings field: ${path.join(".")}`);
     if (seen.some(other => other.every((part, i) => path[i] === part) || path.every((part, i) => other[i] === part))) throw new Error("Duplicate or overlapping edits");
@@ -126,7 +128,7 @@ export function openSpecSettingsPatch(bytes: Buffer, input: SettingsPatch, capab
 const kebab = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 function validateLifecycle(value: unknown, version?: string) {
   if (value === undefined) return;
-  if (version !== undefined && !["2.3.0", "2.4.0"].includes(version)) throw Error("Lifecycle unsupported: use OpenSpec 2.3.0 or 2.4.0");
+  if (version !== undefined && !supportsLifecycle(version)) throw Error("Lifecycle unsupported: use stable OpenSpec 2.x from 2.3.0");
   if (!object(value) || Object.keys(value).some(k => !["actions", "triggers"].includes(k))) throw Error("Invalid lifecycle mapping");
   const { actions = {}, triggers = [] } = value;
   if (!object(actions) || !Array.isArray(triggers)) throw Error("Expected lifecycle actions mapping and ordered triggers list");

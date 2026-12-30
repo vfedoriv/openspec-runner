@@ -14,12 +14,19 @@ function fixture(version, missing = false) {
 }
 test("only verified Store operations are enabled", () => {
   assert.equal(typeof api.probeOpenSpec, "function");
-  const acceptedVersions = ["2.1.1", "2.3.0", "2.4.0", "2.0.0", "3.0.0"].filter(version => fixture(version).result.features.stores.available);
-  const missingSetupFlag = fixture("2.4.0", true).result;
-  const unknownVersion = fixture("3.0.0");
-  assert.deepEqual(acceptedVersions, ["2.1.1", "2.3.0", "2.4.0"]);
-  assert.equal(missingSetupFlag.features.stores.available, false);
-  assert.equal(unknownVersion.mutationCalls, 0);
+  for (const version of ["2.1.1", "2.3.0", "2.3.8", "2.4.0", "2.4.1", "2.4.2", "2.5.0", "2.10.7+build.3"]) {
+    assert.equal(fixture(version).result.features.stores.available, true, version);
+    assert.equal(api.supportsLifecycle(version), version !== "2.1.1", version);
+    assert.equal(api.supportsPresetsAndDedicated(version), !/^2\.[13]\./.test(version), version);
+  }
+  for (const version of ["2.0.0", "2.1.2", "2.2.9", "2.5.0-rc.1", "2.05.0", "2.5", "2.5.0 extra", "3.0.0"]) {
+    const rejected = fixture(version);
+    assert.equal(rejected.result.features.stores.available, false, version);
+    assert.equal(rejected.mutationCalls, 0);
+    assert.equal(api.supportsLifecycle(version), false);
+    assert.equal(api.supportsPresetsAndDedicated(version), false);
+  }
+  assert.equal(fixture("2.10.0", true).result.features.stores.available, false);
 });
 
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
