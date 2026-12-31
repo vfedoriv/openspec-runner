@@ -1,3 +1,5 @@
+import { parseSpecification } from "./specification.js";
+import { gitRaw } from "./system.js";
 import { CoordinationStore, stableDigest, type CoordinationEvent, type SubmissionRecord } from "./coordination-state.js";
 import { readFeature } from "./feature-state.js";
 import { hashParts, replayFacts, type Fact, type Queue } from "./lifecycle-actions.js";
@@ -84,18 +86,11 @@ class Projection {
         this.gaps.add("Nonportable specification path omitted.");
         continue;
       }
-      const lines = file.content.split(/\r?\n/);
-      let requirement: string | undefined;
-      for (const [index, line] of lines.entries()) {
-        if (/^#{1,3}\s/.test(line)) requirement = undefined;
-        if (/^###\s+Requirement:\s*\S/.test(line)) {
-          requirement = this.ref("requirement:" + scope + path + ":" + (index + 1), file.repository, file.commit, undefined, path);
-          requirements.add(requirement);
-          this.add("scope", "Requirement at line " + (index + 1), "planning", requirement);
-        }
-        const match = requirement && /^\s*(?:-\s*)?Tasks?:\s*(\d+(?:\.\d+)*(?:\s*,\s*\d+(?:\.\d+)*)*)\s*$/.exec(line);
-        if (!requirement || !match) continue;
-        for (const task of match[1].split(/\s*,\s*/)) {
+      for (const req of parseSpecification(file.content).requirements) {
+        const requirement = this.ref("requirement:" + scope + path + ":" + req.line, file.repository, file.commit, undefined, path);
+        requirements.add(requirement);
+        this.add("scope", "Requirement at line " + req.line, "planning", requirement);
+        for (const task of new Set([...req.tasks, ...req.scenarios.flatMap(s => s.tasks)])) {
           const work = tasks.get(task);
           if (!work) continue;
           linked.add(requirement);
@@ -154,7 +149,7 @@ function local(p: Projection, request: Extract<SummaryRequest, { change: string 
   } else for (const ref of evidence.references) {
     if (!ref.path?.endsWith("/spec.md") || !sha(ref.commit)) continue;
     try { files.push({ path: ref.path, commit: ref.commit, repository: ref.repository,
-      content: git(runner.repo.root, "show", ref.commit + ":" + ref.path) }); }
+      content: gitRaw(runner.repo.root, "show", ref.commit + ":" + ref.path) }); }
     catch { p.gaps.add("Committed specification unavailable."); }
   }
   if (!state || subject.kind === "component" && state.head !== source.result) {

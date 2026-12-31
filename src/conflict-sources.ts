@@ -1,3 +1,4 @@
+import { markdownLines, parseSpecification } from "./specification.js";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { repository } from "./system.js";
@@ -14,17 +15,11 @@ export function extractSignals(out: ChangeSignals, file: string, text: string, c
     out.signals.push({ signal, key, ref: file + ":" + line });
   };
   if (capability) add("capability", capability, 1);
-  let fence = "";
-  for (const [index, line] of text.split(/\r\n?|\n/).entries()) {
+  if (capability) for (const req of parseSpecification(text).requirements)
+    add("requirement", capability + ": " + req.title, req.line);
+  for (const { raw: line, line: number } of markdownLines(text)) {
+    const index = number - 1;
     const trimmed = line.trim().replace(/^(?:>\s*)+/, "");
-    if (fence) {
-      if (trimmed.startsWith(fence) && !trimmed.split("").some(c => c !== fence[0])) fence = "";
-      continue;
-    }
-    fence = trimmed.match(/^(?:`{3,}|~{3,})/)?.[0] ?? "";
-    if (fence) continue;
-    const requirement = trimmed.match(/^###\s+Requirement:\s*(.+)/)?.[1].replace(/\s+#+$/, "").trim().replace(/\s+/g, " ");
-    if (capability && requirement) add("requirement", capability + ": " + requirement, index + 1);
     const component = trimmed.match(/^(?:[-*]\s+|#{1,6}\s+)?Component:\s*`?([\w.-]+)`?$/i)?.[1];
     if (component) add("component", component, index + 1);
     for (const span of line.matchAll(/`([^`]+)`/g)) {
