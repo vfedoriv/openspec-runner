@@ -1,3 +1,4 @@
+import { parseNamedResults, type NamedResults } from "./scenario-coverage.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { statSync } from "node:fs";
@@ -9,7 +10,7 @@ import type { Runner, State } from "./runner.js";
 type Phase = "task" | "repair" | "final" | "pre-archive" | "post-archive";
 export type RunRef = { id: string; sequence: number; phase: Phase; subject: string; scope: string;
   fingerprint: string; expectedHead: string; digest?: string };
-type Observation = { ordinal: number; startedAt: string; elapsedMs?: number; exitCode?: number;
+type Observation = { named?: NamedResults; ordinal: number; startedAt: string; elapsedMs?: number; exitCode?: number;
   outcome: "started" | "passed" | "failed" | "unavailable"; basis: "merge-tree" | "commit" | "uncertain";
   head?: string; tree?: string };
 export type VerificationRun = RunRef & { change: string; version: 1; observations: Observation[];
@@ -76,6 +77,8 @@ export function executeChecks(input: Input, owner?: { runner: Runner; state: Sta
     o.elapsedMs = Math.round(performance.now() - start);
     const after = observe(input);
     if (before && before.tree === after?.tree) Object.assign(o, before);
+    o.named = parseNamedResults(result.stdout);
+    if (run.observations.reduce((n,x) => n + (x.named?.cases.length ?? 0), 0) > 5000) o.named = { status: "invalid", cases: [] };
     o.exitCode = result.exitCode ?? undefined;
     o.outcome = result.exitCode === null ? "unavailable" : result.failure ? "failed" : "passed";
     save();

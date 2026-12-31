@@ -292,6 +292,7 @@ export function deliveryPanel(report: import("./delivery-report.js").DeliveryRep
     ?? report.rows.find(r => r.section === "scope" && r.refs.includes("result"))?.claim;
   return {
     stage, gaps: report.gaps,
+    scenarios: report.rows.filter(r => r.section === "scenarios").length,
     freshness: !savedDigest ? "unavailable" : savedDigest === report.summaryDigest ? "current" : "superseded",
     verification: [...new Set(report.rows.filter(r => r.section === "checks").map(r => r.authority))],
   };

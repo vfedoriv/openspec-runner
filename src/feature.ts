@@ -1,3 +1,4 @@
+import { readingList, projectCoverage, scenarioIndex } from "./scenario-coverage.js";
 import { verify } from "./verification-runs.js";
 import { executionDraftDigest, readExecutionProfiles } from "./execution-profiles.js";
 import { localRunnerReferences, localRunnerGate, localRunnerFollowup } from "./runner-hooks.js";
@@ -531,7 +532,7 @@ export class Feature {
       `Findings/history: ${JSON.stringify(j.role === "repair" ? j.findings : s.jobs.filter(x => x.role === "review" && x.id !== j.id).at(-1)?.report?.findings ?? [])}\n` +
       `Report fields: attempt, session (use the session returned by begin), outcome (completed/blocked/failed), head (${j.base}), fingerprint (${j.fingerprint}), summary, verification (nonempty strings), ` +
       `${j.role === "review" ? "findings (array of {id, category: correctness/security/spec/verification/style/improvement, location, impact, correction})" : "commit (full HEAD SHA for completed repairs)"}.\n` +
-      `Write JSON at ${input}; submit: ${report}. End immediately after acceptance. Do not archive, integrate, or change runner state yourself.` + pinnedPrompt(this.repo.stateDir, change) + scopedInstructionPrompt(s.approval?.instructions, j.instructionDigest);
+      `Write JSON at ${input}; submit: ${report}. End immediately after acceptance. Do not archive, integrate, or change runner state yourself.` + readingList(this.runner, change, j.base) + pinnedPrompt(this.repo.stateDir, change) + scopedInstructionPrompt(s.approval?.instructions, j.instructionDigest);
   }
   begin(change: string, id: string, session?: string) {
     this.runner.assertExecutionAuthority(change);
@@ -756,8 +757,10 @@ export class Feature {
     run("openspec", ["validate", change, "--strict", "--json"], r.integration.path);
     const snapshot = { head: r.head, review: review.id, approval: s.approval!.token,
       summary: review.report!.summary, findings: review.report!.findings, verification: review.report!.verification };
+    const index = scenarioIndex(this.runner, change, r.head);
+    const scenarioCoverage = { target: r.head, source: "preview", rows: projectCoverage(index.rows, r.head, checks), gaps: index.gaps };
     const specPrefix = `openspec/changes/${change}/specs/`;
-    return { ...snapshot, token: digest(snapshot), branch: r.integration.branch,
+    return { ...snapshot, token: digest(snapshot), scenarioCoverage, branch: r.integration.branch,
       archive: { change, synchronizeSpecs: true, worktree: r.integration.path,
         source: `openspec/changes/${change}`, destinationRoot: "openspec/changes/archive",
         canonicalSpecs: p.files.map(file => file.replaceAll("\\", "/")).filter(file => file.startsWith(specPrefix))

@@ -1,3 +1,4 @@
+import { readingList } from "./scenario-coverage.js";
 import { verify, type RunRef } from "./verification-runs.js";
 import { localRunnerReferences, localRunnerGate, localRunnerFollowup } from "./runner-hooks.js";
 import { applyGate, hasActions, requireClear, workflowStatus } from "./lifecycle-workflow.js";
@@ -1013,7 +1014,7 @@ export class Runner {
         reportPath,
         ...this.storeArgs(),
       ], a.agent ?? "codex");
-    return `${skillInvocation} Implement ONLY task ${a.task}: ${a.description}\nChange: ${change}\nAttempt: ${a.id}\nHarness: ${a.agent ?? "codex"}\nFirst run: ${begin}\nRead the change artifacts. Do not modify planning artifacts, checkboxes, execution.yaml, or runner.yaml. Verify and commit task changes. Then run ${reportCommand}. The report JSON must contain attempt, task, session (${identity}), outcome (completed/failed/blocked), commit (full HEAD SHA for completed), summary, and verification (nonempty evidence strings). Write the report input exactly at ${reportPath}, outside the task worktree and inside the runner-owned runtime directory. The reserved session is intent only; the runner must observe matching session evidence before a completed ${a.agent ?? "Codex"} result can be integrated. Stop after reporting.` + pinnedPrompt(this.repo.stateDir, change) + scopedInstructionPrompt(this.read(change)?.instructions, a.instructionDigest);
+    return `${skillInvocation} Implement ONLY task ${a.task}: ${a.description}\nChange: ${change}\nAttempt: ${a.id}\nHarness: ${a.agent ?? "codex"}\nFirst run: ${begin}\nRead the change artifacts. Do not modify planning artifacts, checkboxes, execution.yaml, or runner.yaml. Verify and commit task changes. Then run ${reportCommand}. The report JSON must contain attempt, task, session (${identity}), outcome (completed/failed/blocked), commit (full HEAD SHA for completed), summary, and verification (nonempty evidence strings). Write the report input exactly at ${reportPath}, outside the task worktree and inside the runner-owned runtime directory. The reserved session is intent only; the runner must observe matching session evidence before a completed ${a.agent ?? "Codex"} result can be integrated. Stop after reporting.` + readingList(this, change, a.base, a.task) + pinnedPrompt(this.repo.stateDir, change) + scopedInstructionPrompt(this.read(change)?.instructions, a.instructionDigest);
   }
   command(change: string, a: TaskAttempt) {
     assertSettingsPolicy({ settings: { ...a.settings, harness: a.agent ?? a.settings.harness ?? "codex" }, modelPolicy: a.modelPolicy,

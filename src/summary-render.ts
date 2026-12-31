@@ -17,7 +17,7 @@ export function renderNarrative(narrative: SummaryNarrative): string {
 export function renderDeliveryReport(report: import("./delivery-report.js").DeliveryReport): string {
   const lines = ["# Delivery report", "", ...Object.entries(report.subject).map(([key, value]) => "- " + key + " · " + value),
     "- Report " + report.digest, "- Source " + report.summaryDigest];
-  for (const section of ["scope", "requirement links", "integrated work", "checks", "review and repair", "approved inputs", "actions", "risks", "delivery"]) {
+  for (const section of ["scope", "requirement links", "scenarios", "scenario tests", "integrated work", "checks", "review and repair", "approved inputs", "actions", "risks", "delivery"]) {
     const rows = report.rows.filter(r => r.section === section);
     lines.push("", "## " + section[0].toUpperCase() + section.slice(1), "");
     if (!rows.length) lines.push("No recorded evidence.");

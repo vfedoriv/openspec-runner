@@ -570,6 +570,7 @@ export async function runDashboardAction(options: {
         "Stage · " + (panel.stage ?? "unknown"),
         "Saved summary · " + panel.freshness,
         "Verification · " + (panel.verification.join(", ") || "unknown"),
+        "Scenarios by target · " + panel.scenarios,
         "Coverage gaps · " + panel.gaps.length,
         renderDeliveryReport(report),
       ].join("\n") };

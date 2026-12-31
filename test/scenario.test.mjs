@@ -19,3 +19,14 @@ test("check results distinguish failure and success", async () => {
   assert.equal(executeChecks(input).observations[0].exitCode,0);
   assert.throws(()=>executeChecks({...input,commands:[[process.execPath,"-e","process.exit(7)"]]}));
 });
+test("named passes cannot survive incomplete retries", async () => {
+  const { parseNamedResults, projectCoverage } = await import("../dist/scenario-coverage.js");
+  const named = parseNamedResults('OPENSPEC_RUNNER_RESULTS_V1={"tests":[{"classname":"","name":"test","outcome":"passed"}]}');
+  const row = { mapping:"mapped", tests:[named.cases[0].key] };
+  const run = { observations:[{ named, head:"abc", exitCode:0, outcome:"passed", basis:"commit" }], expectedCount:1 };
+  assert.equal(projectCoverage([row],"abc",run)[0].outcome,"passed");
+  assert.equal(projectCoverage([row],"def",run)[0].freshness,"stale");
+  assert.equal(projectCoverage([row],"abc",undefined)[0].outcome,"unknown");
+  named.cases.push(named.cases[0]);
+  assert.equal(projectCoverage([row],"abc",run)[0].outcome,"ambiguous");
+});
