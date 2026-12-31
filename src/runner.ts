@@ -1,3 +1,4 @@
+import { verify, type RunRef } from "./verification-runs.js";
 import { localRunnerReferences, localRunnerGate, localRunnerFollowup } from "./runner-hooks.js";
 import { applyGate, hasActions, requireClear, workflowStatus } from "./lifecycle-workflow.js";
 import { localOwner } from "./lifecycle-journal.js";
@@ -126,6 +127,7 @@ interface Transaction {
   marker: string;
 }
 export interface State {
+  verificationRuns?: RunRef[];
   inventoryDigest?: string;
   instructions?: InstructionSnapshot;
   presetMapPath?: string;
@@ -1437,8 +1439,7 @@ export class Runner {
             throw new Error("Merge changed planning artifacts");
           tx.phase = "checking";
           this.save(s);
-          for (const command of p.config.verifyIntegration)
-            run(command[0], command.slice(1), path);
+          verify(this, s, p.config.verifyIntegration, "task", a.id, tx.before);
           if (this.plan(change, undefined, path).fingerprint !== s.fingerprint)
             throw new Error("Integration checks changed planning artifacts");
           if (!this.execution) {

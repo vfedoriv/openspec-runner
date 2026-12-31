@@ -1,3 +1,4 @@
+import { verify } from "./verification-runs.js";
 import { executionDraftDigest, readExecutionProfiles } from "./execution-profiles.js";
 import { localRunnerReferences, localRunnerGate, localRunnerFollowup } from "./runner-hooks.js";
 import { localOwner } from "./lifecycle-journal.js";
@@ -718,7 +719,7 @@ export class Feature {
           }
           if (git(path, "diff", "--name-only", "--diff-filter=U")) throw new Error("Resolve repair conflicts then feature integrate --continue");
           transaction.phase = "checking"; this.save(s);
-          for (const cmd of p.config.verifyIntegration) run(cmd[0], cmd.slice(1), path);
+          verify(this.runner, r, p.config.verifyIntegration, "repair", j.id, transaction.before);
           if (this.runner.plan(change, undefined, path).fingerprint !== p.fingerprint ||
               git(path, "diff", "HEAD", "--name-only", "--", `openspec/changes/${change}`, "openspec/runner.yaml", "openspec/config.yaml"))
             throw new Error("Repair integration changed planning artifacts");
@@ -741,7 +742,7 @@ export class Feature {
       } catch (error: any) { s.error = error.message; this.save(s); throw error; }
     });
   }
-  finalPreview(change: string) {
+  finalPreview(change: string, archiveState?: ReturnType<Runner["requireState"]>) {
     const s = this.read(change);
     this.runner.checkInstructions(change, s.approval?.instructions, s.planningRoot);
     const execution = this.runner.read(change);
@@ -750,7 +751,7 @@ export class Feature {
     const { p, r } = this.allImplemented(s), review = this.review(s);
     if (s.archive || s.phase === "completed") throw new Error("Feature has entered archival");
     if (review.report!.findings!.some(blocking)) throw new Error("Blocking review findings remain");
-    for (const cmd of p.config.verifyIntegration) run(cmd[0], cmd.slice(1), r.integration.path);
+    const checks = verify(this.runner, archiveState ?? r, p.config.verifyIntegration, archiveState ? "pre-archive" : "final", review.id, r.head);
     this.current(s);
     run("openspec", ["validate", change, "--strict", "--json"], r.integration.path);
     const snapshot = { head: r.head, review: review.id, approval: s.approval!.token,
@@ -802,7 +803,7 @@ export class Feature {
       if (git(path, "symbolic-ref", "--short", "HEAD") !== r.integration.branch)
         throw new Error("Integration worktree changed branches; inspect before archival");
       if (!s.archive) {
-        const preview = this.finalPreview(change);
+        const preview = this.finalPreview(change, r);
         if (s.finalApproval?.token !== preview.token) throw new Error("Final user approval is required before archival");
         if (!s.approval!.instructions) readOperation(path, "archive", change);
         const dir = resolve(path, "openspec/changes/archive");
@@ -871,7 +872,7 @@ export class Feature {
         tx.commit = head; tx.phase = "committed"; this.save(s);
         if (s.planningRoot !== path && this.runner.plan(change).fingerprint !== s.approval!.fingerprint)
           throw new Error("Planning artifacts changed during archival");
-        for (const cmd of s.approval!.verifyIntegration) run(cmd[0], cmd.slice(1), path);
+        verify(this.runner, r, s.approval!.verifyIntegration, "post-archive", tx.marker, head);
         run("openspec", ["validate", "--all", "--strict", "--json"], path);
         if (!clean(path) || git(path, "rev-parse", "HEAD") !== head) throw new Error("Post-archive checks changed the integration worktree");
         r.head = head;

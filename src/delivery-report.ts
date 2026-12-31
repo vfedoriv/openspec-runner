@@ -1,3 +1,4 @@
+import { scopeOf, readRun } from "./verification-runs.js";
 import { parseSpecification } from "./specification.js";
 import { gitRaw } from "./system.js";
 import { CoordinationStore, stableDigest, type CoordinationEvent, type SubmissionRecord } from "./coordination-state.js";
@@ -194,6 +195,17 @@ function local(p: Projection, request: Extract<SummaryRequest, { change: string 
     const work = p.ref("integration:" + id, "implementation", commit, a.id);
     tasks.set(a.task, work);
     p.add("integrated work", "Task " + task, "runner-record", work, ref);
+  }
+  for (const ref of state.verificationRuns ?? []) {
+    if (ref.scope !== scopeOf(runner, request.change) || ref.fingerprint !== source.fingerprint ||
+        request.task && (ref.phase !== "task" || !p.references.has("attempt:" + ref.subject))) continue;
+    const run = readRun(runner.repo.stateDir, ref);
+    if (!run) { p.gaps.add("Incomplete verification run " + ref.sequence); continue; }
+    for (const o of run.observations) {
+      const key = p.ref("check:" + ref.id + ":" + o.ordinal, source.repository, o.basis === "commit" ? o.head : undefined, ref.id);
+      p.add("checks", run.phase + " #" + run.sequence + " check " + o.ordinal + " " + o.basis + " " + (o.tree ?? "") + " " + o.outcome + " exit " + (o.exitCode ?? "unknown"), "runner-record", key);
+      p.hasCheckResult ||= Number.isInteger(o.exitCode);
+    }
   }
   p.requirements(files, tasks);
   if (feature && !request.task) {

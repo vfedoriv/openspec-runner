@@ -31,9 +31,15 @@ export function runRaw(cmd: string, args: string[], cwd: string, timeout?: numbe
       timeout,
     });
   } catch (e: any) {
-    throw new Error(
+    throw Object.defineProperties(new Error(
       `${cmd} ${args[0] ?? ""}: ${[e.stderr?.toString().trim(), e.stdout?.toString().trim()].filter(Boolean).join("\n") || e.message}`,
-    );
+    ), { status: { value: e.status }, stdout: { value: e.stdout } });
+  }
+}
+export function runCheck(argv: string[], cwd: string) {
+  try { return { stdout: runRaw(argv[0], argv.slice(1), cwd), exitCode: 0 }; }
+  catch (failure: any) {
+    return { stdout: String(failure.stdout ?? ""), exitCode: Number.isInteger(failure.status) ? Number(failure.status) : null, failure };
   }
 }
 export function run(cmd: string, args: string[], cwd: string, timeout?: number): string {
