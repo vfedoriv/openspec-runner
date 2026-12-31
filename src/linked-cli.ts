@@ -1,3 +1,4 @@
+import { inspectScenarios } from "./scenario-diff.js";
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { readFileSync, writeFileSync, realpathSync, existsSync, lstatSync } from "node:fs";
@@ -230,7 +231,16 @@ export async function linkedCommand(args: string[]): Promise<unknown> {
       }
       case "approve": {
         const input = inputs(c, manifest, v);
-        result = dryRun ? await c.verifiedApprovalPreview(input) : await c.approve({ ...input, ...identity(v), token: value(v, "confirm"), approvedBy: value(v, "approved-by") }); break;
+        if (dryRun) {
+          const preview = await c.verifiedApprovalPreview(input);
+          const root = c.store.root;
+          const scenarioReview = [inspectScenarios(root, manifest.sharedChange, "shared", "openspec", preview.contract.revision, preview.contract.files)];
+          for (const [id, component] of Object.entries(preview.components)) {
+            const p = component.planningSource;
+            if (p) scenarioReview.push(inspectScenarios(root, p.change, "component/" + id, p.openspecRoot, p.revision, p.files));
+          }
+          result = { ...preview, scenarioReview };
+        } else result = await c.approve({ ...input, ...identity(v), token: value(v, "confirm"), approvedBy: value(v, "approved-by") }); break;
       }
       case "assign": {
         const input = { ...inputs(c, manifest, v), componentId: value(v, "component"), owner: value(v, "owner") };

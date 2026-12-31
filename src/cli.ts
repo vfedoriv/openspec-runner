@@ -1,3 +1,4 @@
+import { inspectScenarios } from "./scenario-diff.js";
 import { executionProfileCommand, profilePatch } from "./execution-profile-cli.js";
 import { lifecycleCommand } from "./lifecycle-cli.js";
 import { conflictsCommand } from "./conflicts-cli.js";
@@ -432,7 +433,7 @@ export async function main(args = process.argv.slice(2)) {
           else {
             if (!v.file) throw new Error("Plan approval requires --file SETTINGS containing implementation, review, and repair settings");
             const input = readSettingsInput(v.file) as FeatureSettings;
-            result = v["dry-run"] ? await feature.verifiedPlanPreview(name, input) : await feature.approve(name, input, v.confirm ?? "");
+            result = v["dry-run"] ? { ...await feature.verifiedPlanPreview(name, input), scenarioReview: [inspectScenarios(feature.read(name).planningRoot, name)] } : await feature.approve(name, input, v.confirm ?? "");
           }
           break;
         case "review": case "fix": {

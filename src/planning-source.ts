@@ -269,13 +269,14 @@ export function readStorePlanRevision(options: { storeRoot: string; source: Stor
 // Deleted optional artifacts are findings for diagnosis. Execution continues
 // to require every pinned path via readStorePlanRevision.
 export function currentStoreInventory(options: { storeRoot: string; source: StorePlanningSource; revision: string },
-  inspectTasks: (text: string) => void) {
+  inspectTasks: (text: string) => void, inspectFiles?: (files: ContextFile[]) => void) {
   const candidate = observeStoreRevision(options, false);
   const tasks = candidate.files.find(file => file.path === `${candidate.openspecRoot}/changes/${candidate.change}/tasks.md`);
   if (tasks) inspectTasks(tasks.content);
   // Only declarations are observable offline. The approved digest stays
   // unknown for the current revision and cannot authorize execution.
   const plan = parseStorePlan(candidate, "comparison");
+  inspectFiles?.(candidate.files);
   return inventory(plan, candidate.files, options.source.instructions);
 }
 function observeStoreRevision(options: { storeRoot: string; source: StorePlanningSource; revision: string }, requirePinned: boolean) {

@@ -1,3 +1,4 @@
+import { inspectScenarios } from "./scenario-diff.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -15,7 +16,7 @@ import { currentStoreInventory, storeInventory } from "./planning-source.js";
 import { Runner } from "./runner.js";
 import { git, repository } from "./system.js";
 
-type Diagnosis = PlanDiff & { fingerprint?: string; errors?: string[] };
+type Diagnosis = PlanDiff & { scenarioReview?: ReturnType<typeof inspectScenarios>[]; fingerprint?: string; errors?: string[] };
 type Selection = { cwd: string; change: string; execution?: ExecutionContext; refresh: boolean };
 function unavailable(next: string): Diagnosis {
   return { baseline: "unavailable", external: "unknown", entries: [], affected: [], warnings: [], next };
@@ -72,7 +73,7 @@ export function readPlanDiff(input: Selection): Diagnosis {
       const store = new CoordinationStore({ root: scope.storeRoot, featureId: scope.featureId });
       const branch = store.readManifest({ revision: binding.historyRevision }).coordinationBranch;
       const revision = git(store.root, "rev-parse", `refs/heads/${branch}^{commit}`);
-      after = currentStoreInventory({ storeRoot: scope.storeRoot, source, revision }, inspectTasks);
+      after = currentStoreInventory({ storeRoot: scope.storeRoot, source, revision }, inspectTasks, files => { result.scenarioReview = [inspectScenarios(store.root, change, "component/" + scope.componentId, source.openspecRoot, revision, files)]; });
     } else if (record) {
       const base = feature?.approval?.base ?? state!.integration.base;
       before = record.inventoryDigest !== undefined ? readInventory(dir, record.inventoryDigest)
@@ -110,6 +111,7 @@ export function readPlanDiff(input: Selection): Diagnosis {
       presetProject(root, change);
       current = live ? runner.resolveInstructions(change, root) : previous;
       after = inventory(plan, undefined, current);
+      result.scenarioReview = [inspectScenarios(root, change, "local", "openspec", "", undefined, after.files)];
     } catch {
       result.errors = [live ? "Invalid current plan or instruction refresh failed." : "Invalid current planning files or planning checkout."];
       return result;
@@ -124,7 +126,7 @@ export function readPlanDiff(input: Selection): Diagnosis {
   }
   if (diff.entries.length && result.next === "renew-coordinator-approval")
     diff.warnings.push("Renew coordinator approval and replace the imported assignment.");
-  return { ...diff, fingerprint: before.fingerprint, next: diff.entries.length ? result.next : "none" };
+  return { ...diff, scenarioReview: result.scenarioReview, fingerprint: before.fingerprint, next: diff.entries.length ? result.next : "none" };
 }
 
 export function planDiffCommand(args: string[], cwd: string): Diagnosis {
