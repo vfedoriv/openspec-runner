@@ -1833,3 +1833,9 @@ outside the dashboard, preserve trailers, keep planning frozen while peers are
 pending, and verify each component before starting new work. See the full
 [operator migration workflow](store-migration.md) for backups, delivery,
 withdrawal and recovery responsibilities.
+
+### Scenario evidence
+
+Inspect delivery evidence to see scenario rows by target and the associated
+test identities. Reviewed and archived revisions have separate rows.
+See [scenario verification](delivery-summary-guide.md#scenario-verification).

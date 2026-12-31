@@ -950,3 +950,11 @@ Review the current planning checkout, active changes, assignment pins and pendin
 Run `git status --short` and `git diff` in each affected checkout. Include new files in the review. Refresh health and inspect `openspec-runner plan diff CHANGE --refresh --json` per change. Commit reviewed inputs, renew approvals, and replace stale assignments before resuming work. Refresh missing workflow skills separately using the tools and scope supported by `openspec init --help`.
 
 For a local override use the OpenSpec editor or `openspec-runner store-settings --store PATH --kind openspec --file PATCH --dry-run --json`. Review the target, diff and affected features. Replace `--dry-run` with `--confirm TOKEN` for the same patch. For Git sources supply `--preset-map FILE` on both calls with the repository identity mapped to a local clone containing the pinned commit. Local actions must use distinct IDs from inherited actions. Each trigger references an action declared in the same source. Saving never edits preset sources or advances Git HEAD.
+
+### Store scenario review
+
+`coordination approve FEATURE --store STORE --map MAP --dry-run --json`
+reports the shared contract and each v2 component separately under
+`scenarioReview`. Each comparison reads the canonical spec from that
+project's pinned planning revision. A repeated task number in another
+component cannot establish delivery evidence here.

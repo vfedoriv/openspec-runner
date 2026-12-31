@@ -506,3 +506,20 @@ Example row from OpenSpec 2.4.0 (excerpt)
 ```
 
 Missing `asks` means unknown. A false value can accompany failures. Use `--store PATH` and optionally `--component ID` to select a planning project. Add `--feature ID --assignment ID` for imported component evidence from the implementation checkout. Use `--preset-map FILE` for pinned Git collections. Check the reported root and run the suggested plan diff or lifecycle history command before making decisions.
+
+### Inspect scenario changes
+
+The JSON output of `feature approve CHANGE --file SETTINGS --dry-run --json`
+and `plan diff CHANGE --json` includes `scenarioReview`. The comparison uses
+the canonical specification at the reported planning revision. Plan diff
+uses the current local draft or the committed Store candidate. This is
+independent of the comparison against previous approval history.
+
+An `omitted` finding means a modified requirement no longer includes an
+existing scenario by name. Check for an intentional rename or restore the
+missing behavior. A `changed` finding indicates different body text.
+Missing or ambiguous canonical inputs produce gaps. These diagnostics
+leave existing validation and approval rules intact.
+
+See [scenario verification](delivery-summary-guide.md#scenario-verification)
+for optional test mappings and named check results.

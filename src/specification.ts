@@ -7,6 +7,7 @@ export function markdownLines(text: string) {
     const level = prefix.split(">").length - 1;
     const value = raw.slice(prefix.length).trim();
     if (level < depth) fence = "";
+    if (!level && /^(    |\t)/.test(raw)) return;
     if (fence) {
       if (level === depth && value.startsWith(fence) && [...value].every(c => c === fence[0])) fence = "";
       return;

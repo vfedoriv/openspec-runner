@@ -50,12 +50,14 @@ export function buildScenarioIndex(files: ContextFile[], dir: string, scope: str
     if (!cap) continue;
     const parsed = parseSpecification(content);
     gaps.push(...parsed.gaps);
+    const counts = new Map<string,number>();
+    for (const r of parsed.requirements) counts.set(r.title,(counts.get(r.title) ?? 0) + 1);
     for (const r of parsed.requirements) {
       if (r.section === "removed") continue;
       for (const s of r.scenarios) {
         const id = key(cap,r.title,s.title), tests = mappings.get(id);
         rows.push({ id, path, line:s.line, tasks:[...new Set([...r.tasks,...s.tasks])], tests:tests ?? [],
-          mapping: !tests ? "unmapped" : tests.length ? "mapped" : "ambiguous" });
+          mapping: counts.get(r.title) !== 1 ? "ambiguous" : !tests ? "unmapped" : tests.length ? "mapped" : "ambiguous" });
       }
     }
   }
@@ -82,7 +84,7 @@ export function scenarioIndex(runner: Runner, change: string, head: string, arch
         if (!/^100(644|755)$/.test(e.mode)) throw Error();
         return { path:e.path, content:new TextDecoder("utf8",{fatal:true}).decode(committedBlob({root,object:e.object})) };
       });
-    return buildScenarioIndex(files, dir, hashParts(source?.openspecRoot, change));
+    return buildScenarioIndex(files, dir, hashParts("local", source?.repository, source?.openspecRoot, change, runner.execution?.store?.featureId, runner.execution?.store?.assignmentId));
   } catch { return { rows: [], gaps:["Scenario inputs unavailable"] }; }
 }
 export function readingList(runner: Runner, change: string, head: string, task?: string) {

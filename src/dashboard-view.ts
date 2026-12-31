@@ -288,11 +288,14 @@ export function deliverySelection(snapshot?: DashboardSnapshot, target?: string)
 }
 
 export function deliveryPanel(report: import("./delivery-report.js").DeliveryReport, savedDigest?: string) {
+  const groups = new Map<string,number>();
+  for (const row of report.rows.filter(r => r.section === "scenarios"))
+    groups.set(row.claim, (groups.get(row.claim) ?? 0) + 1);
   const stage = report.rows.find(r => r.section === "delivery" && /^archive-(pending|prepared|delivered)$/.test(r.claim))?.claim
     ?? report.rows.find(r => r.section === "scope" && r.refs.includes("result"))?.claim;
   return {
     stage, gaps: report.gaps,
-    scenarios: report.rows.filter(r => r.section === "scenarios").length,
+    scenarios: [...groups].map(([key,n]) => key + " × " + n).join("\n") || "none",
     freshness: !savedDigest ? "unavailable" : savedDigest === report.summaryDigest ? "current" : "superseded",
     verification: [...new Set(report.rows.filter(r => r.section === "checks").map(r => r.authority))],
   };

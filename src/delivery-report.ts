@@ -1,6 +1,6 @@
 import { scenarioIndex, projectCoverage, buildScenarioIndex } from "./scenario-coverage.js";
 import type { VerificationRun } from "./verification-runs.js";
-import { scopeOf, readRun } from "./verification-runs.js";
+import { scopeOf, readRun, runHistory } from "./verification-runs.js";
 import { parseSpecification } from "./specification.js";
 import { gitRaw } from "./system.js";
 import { CoordinationStore, stableDigest, type CoordinationEvent, type SubmissionRecord } from "./coordination-state.js";
@@ -79,7 +79,7 @@ class Projection {
     }
   }
 
-  coverage(index: ReturnType<typeof buildScenarioIndex>, target: string, head: string, result: string, run?: VerificationRun, task?: string) {
+  coverage(index: ReturnType<typeof buildScenarioIndex>, target: string, head: string, result: string, tasks: Map<string,string>, run?: VerificationRun, task?: string) {
     for (const gap of index.gaps) this.gaps.add(gap);
     const rows = index.rows.filter(r => !task || r.tasks.includes(task));
     for (const [i,v] of projectCoverage(rows, head, run).entries()) {
@@ -87,11 +87,23 @@ class Projection {
       const ref = this.ref("scenario:" + v.id + ":" + v.line, "planning", undefined, undefined,
         v.path.split("/").every(p => token(p) === p) ? v.path : undefined);
       const checks = run?.observations.map(o => "check:" + run.id + ":" + o.ordinal) ?? [];
+      const work: string[] = [];
+      for (const id of link.tasks.filter(id => !task || task === id)) {
+        const integrated = tasks.get(id);
+        if (integrated) work.push(integrated);
+        else this.gaps.add("Missing integration link for task " + token(id) + " " + ref);
+      }
       this.add("scenarios", "Target " + target + " · " + v.mapping + " · " + v.freshness + " · " + v.outcome,
-        run ? "runner-record" : "planning", result, ref, ...checks);
+        run ? "runner-record" : "planning", result, ref, ...work, ...checks);
       if (v.outcome !== "passed") this.gaps.add(target + " " + ref + " " + v.mapping + " " + v.freshness + " " + v.outcome);
       if (!link.tasks.length) this.gaps.add("Unassigned " + ref);
-      for (const key of link.tests) this.add("scenario tests", "Test " + key, "planning", ref);
+      for (const key of link.tests) {
+        const matches = run?.observations.flatMap(o => (o.named?.cases ?? []).filter(c => c.key === key)
+          .map(c => ({ ref: checks[o.ordinal - 1], outcome: c.outcome }))) ?? [];
+        const outcome = matches.length > 1 ? "ambiguous" : matches[0]?.outcome ?? "missing";
+        this.add("scenario tests", target + " test " + key + " " + outcome,
+          matches.length ? "runner-record" : "planning", ref, result, ...matches.map(m => m.ref));
+      }
     }
   }
 
@@ -214,11 +226,15 @@ function local(p: Projection, request: Extract<SummaryRequest, { change: string 
     tasks.set(a.task, work);
     p.add("integrated work", "Task " + task, "runner-record", work, ref);
   }
-  for (const ref of state.verificationRuns ?? []) {
+  const recorded = runHistory(state);
+  if (recorded.invalid) p.gaps.add("Invalid verification history");
+  const verifiedRuns = new Map<string,VerificationRun>();
+  for (const ref of recorded.refs) {
     if (ref.scope !== scopeOf(runner, request.change) || ref.fingerprint !== source.fingerprint ||
         request.task && (ref.phase !== "task" || !p.references.has("attempt:" + ref.subject))) continue;
     const run = readRun(runner.repo.stateDir, ref);
     if (!run) { p.gaps.add("Incomplete verification run " + ref.sequence); continue; }
+    verifiedRuns.set(ref.id,run);
     for (const o of run.observations) {
       const key = p.ref("check:" + ref.id + ":" + o.ordinal, source.repository, o.basis === "commit" ? o.head : undefined, ref.id);
       p.add("checks", run.phase + " #" + run.sequence + " check " + o.ordinal + " " + o.basis + " " + (o.tree ?? "") + " " + o.outcome + " exit " + (o.exitCode ?? "unknown"), "runner-record", key);
@@ -227,17 +243,16 @@ function local(p: Projection, request: Extract<SummaryRequest, { change: string 
   }
   const index = scenarioIndex(runner, request.change, source.result, request.task ? undefined : feature?.archive?.path);
   function target(label: string, head: string, phase: string, owner?: string) {
-    const latest = state?.verificationRuns?.filter(ref => ref.scope === scopeOf(runner, request.change) &&
+    const latest = recorded.refs.filter(ref => ref.scope === scopeOf(runner, request.change) &&
       ref.phase === phase && ref.subject === owner).at(-1);
-    const run = latest && latest.fingerprint === source.fingerprint ? readRun(runner.repo.stateDir, latest) : undefined;
-    const selected = run && run.observations.every(o => p.references.has("check:" + run.id + ":" + o.ordinal)) ? run : undefined;
-    p.coverage(index, label, head, p.ref("target:" + label, source.repository, head), selected, request.task);
+    const run = latest && verifiedRuns.get(latest.id);
+    const selected = run && (!feature?.approval || run.commandDigest === hashParts(feature.approval.verifyIntegration)) && run.observations.every(o => p.references.has("check:" + run.id + ":" + o.ordinal)) ? run : undefined;
+    p.coverage(index, label, head, p.ref("target:" + label, source.repository, head), tasks, selected, request.task);
   }
   if (request.task) {
     const a = state.attempts.find(a => a.task === request.task && p.references.has("integration:" + a.id));
     target("task", source.result, "task", a?.id);
   } else {
-    if (feature?.finalApproval) target("reviewed", feature.finalApproval.head, "final", feature.finalApproval.review);
     target(feature?.archive ? "archive" : "result", source.result, "post-archive", feature?.archive?.marker);
   }
   p.requirements(files, tasks);
@@ -254,6 +269,7 @@ function local(p: Projection, request: Extract<SummaryRequest, { change: string 
         job.instructionDigest === feature.approval.instructions?.digest &&
         final?.review === job.id && final.head === job.base && final.head === job.report.head &&
         final.head === (feature.archive?.before ?? state.head);
+      if (current) target("reviewed", job.base, "final", job.id);
       reviewed ||= current;
       const commit = job.role === "repair"
         ? integrationCommit(runner.repo.root, history, "openspec-runner-repair:" + job.id, job.report.commit)
@@ -286,7 +302,7 @@ function shared(p: Projection, request: Extract<SummaryRequest, { featureId: str
   p.policy(approval.instructions, "store-record", approved);
   p.add("scope", "Completed component tuple", "store-record", approved, completed);
   p.requirements(approval.contract.files.map(f => ({ ...f, commit: approval.contract.revision, repository: approval.contract.repository })), new Map(), "shared:");
-  p.coverage(buildScenarioIndex(approval.contract.files, "openspec/changes/" + manifest.sharedChange, "shared"), "shared", source.result, approved);
+  p.coverage(buildScenarioIndex(approval.contract.files, "openspec/changes/" + manifest.sharedChange, hashParts("shared", manifest.storeId, manifest.featureId, manifest.sharedChange)), "shared", source.result, approved, new Map());
   const scopes = new Set([hashParts(manifest.storeId, manifest.featureId, manifest.sharedChange, approval.id, undefined, undefined)]);
   for (const [component, commit] of Object.entries(completion.tuple)) {
     const { assignmentId, submissionId } = status.components[component];
@@ -312,8 +328,8 @@ function shared(p: Projection, request: Extract<SummaryRequest, { featureId: str
     if (input.instructions) p.policy(input.instructions, "store-record", record(assignmentId));
     if (input.modelPolicy) p.add("approved inputs", "Model policy " + stableDigest({ value: input.modelPolicy }), "store-record", record(assignmentId));
     const plan = input.planningSource;
-    if (plan) p.coverage(buildScenarioIndex(plan.files, plan.openspecRoot + "/changes/" + plan.change, component), token(component), commit, tuple);
-    if (plan) p.requirements(plan.files.map(f => ({ ...f, repository: plan.repository, commit: plan.revision })), tasks, token(component) + ":");
+    if (plan) p.coverage(buildScenarioIndex(plan.files, plan.openspecRoot + "/changes/" + plan.change, hashParts("component", manifest.storeId, manifest.featureId, component, plan.change, assignmentId)), "component/" + token(component), commit, tuple, tasks);
+    if (plan) p.requirements(plan.files.map(f => ({ ...f, repository: plan.repository, commit: plan.revision })), tasks, "component:" + token(component) + ":");
     for (const item of input.satisfiedTasks) p.add("scope", "Previously satisfied task " + token(item.task), "store-record", approved, record(item.acceptanceId));
     scopes.add(hashParts(manifest.storeId, manifest.featureId, input.change, approval.id, component, assignmentId));
   }

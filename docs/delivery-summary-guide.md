@@ -146,3 +146,61 @@ path. The report's `summaryDigest` identifies the source used for narratives.
 Its own `digest` identifies the expanded evidence. Reopen after archive delivery
 to see the updated record. A prepared archive still awaits delivery. Report
 inspection never publishes a narrative or creates a presentation.
+
+## Scenario verification
+
+A committed change can include `scenario-tests.json` beside `proposal.md`.
+Use the capability directory name and the exact requirement and scenario
+headings, without the Markdown prefixes. For example, this mapping refers
+to `specs/auth/spec.md`.
+
+```json
+{
+  "scenarios": [{
+    "capability": "auth",
+    "requirement": "Session expiry",
+    "scenario": "Revoked token",
+    "tests": [{ "classname": "SessionTests", "name": "rejects revoked tokens" }]
+  }]
+}
+```
+
+A `Tasks: 1.1, 1.2` line before the first scenario applies to the whole
+requirement. Inside a scenario it applies to that scenario. Fenced examples
+do not establish links. A regenerated report may therefore have fewer
+requirement links and a different digest. Mapping edits are planning edits
+and follow the usual approval process.
+
+An existing `verifyIntegration` command may print one JSON line on stdout
+after gathering the actual named outcomes. In a JavaScript reporter, use
+the test framework's results to populate the array.
+
+```js
+console.log("OPENSPEC_RUNNER_RESULTS_V1=" + JSON.stringify({
+  tests: results.map(({ classname, name, outcome }) => ({
+    classname: classname ?? "", name, outcome,
+  })),
+}));
+```
+
+Use `passed`, `failed`, `error` or `skipped`. Limit the line to 1 MiB and
+the run to 5,000 cases. A repeated class/name pair is ambiguous, including
+reruns and parameterized cases with identical names. Only emit unique case
+names if the test framework actually distinguishes them. Malformed output
+cannot establish a pass. Keep existing nonzero exits for failed checks.
+
+Inspect `feature approve CHANGE --final --dry-run --json` for ephemeral
+results. Confirmed checks record per-command observations in the selected
+runner runtime under `verification/`. A task or repair tests a pending merge
+tree before the commit. A current pass requires a clean exact commit,
+all checks successful and every mapped case uniquely passing together.
+Review and archive targets remain distinct. Use the scenario path and
+one-based line suffix in the reference index to find the source. Portable
+reports use hashed test identities. A configured reporter supplies the
+outcomes and remains responsible for their accuracy.
+
+Missing, interrupted and legacy observations remain gaps. Inspect the
+original failed operation before using its existing recovery command.
+Retries create new runs. Keep sidecars with the corresponding runtime state.
+Store-wide summaries cannot recover local named results from tuple checks.
+Coverage findings are advisory and do not change approval requirements.

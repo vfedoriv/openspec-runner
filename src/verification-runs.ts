@@ -2,7 +2,7 @@ import { parseNamedResults, type NamedResults } from "./scenario-coverage.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { statSync } from "node:fs";
-import { git, clean, runCheck, atomic, json } from "./system.js";
+import { git, runCheck, atomic, json } from "./system.js";
 import { hashParts } from "./lifecycle-actions.js";
 import { unredirectedPath } from "./platform-paths.js";
 import type { Runner, State } from "./runner.js";
@@ -20,6 +20,19 @@ export function scopeOf(runner: Runner, change: string) {
   const s = runner.execution?.store;
   return hashParts(change, s?.featureId, s?.componentId, s?.assignmentId);
 }
+export function runHistory(state: Pick<State, "verificationRuns">) {
+  const refs = state.verificationRuns === undefined ? [] : state.verificationRuns;
+  const ids = new Set<string>();
+  if (!Array.isArray(refs) || !refs.every((r, i) => {
+    if (!r || typeof r.id !== "string" || !/^[a-f0-9-]{36}$/.test(r.id) || ids.has(r.id)) return false;
+    ids.add(r.id);
+    return r.sequence === i + 1 && typeof r.subject === "string" &&
+      ["task","repair","final","pre-archive","post-archive"].includes(r.phase) &&
+      [r.scope, r.fingerprint, r.expectedHead].every(v => typeof v === "string") &&
+      (r.digest === undefined || /^[a-f0-9]{64}$/.test(r.digest));
+  })) return { refs: [] as RunRef[], invalid: true };
+  return { refs, invalid: false };
+}
 function location(dir: string, id: string) {
   const p = join(dir, "verification", id + ".json");
   if (!/^[a-f0-9-]{36}$/.test(id) || !unredirectedPath(p)) throw Error("Invalid check path");
@@ -32,7 +45,13 @@ export function readRun(dir: string, ref: RunRef) {
     const run = json<VerificationRun>(p);
     if (run.version === 1 && ref.digest === hashParts(run) &&
         Object.entries(ref).every(([k,v]) => k === "digest" || run[k as keyof RunRef] === v) &&
-        run.observations.every((o,i) => o.ordinal === i + 1)) return run;
+        Array.isArray(run.observations) && run.observations.every((o,i) => o.ordinal === i + 1 &&
+          ["passed","failed","unavailable"].includes(o.outcome) &&
+          ["merge-tree","commit","uncertain"].includes(o.basis) &&
+          (o.exitCode === undefined || Number.isInteger(o.exitCode)) &&
+          (o.tree === undefined || /^[a-f0-9]{40,64}$/.test(o.tree)) &&
+          (!o.named || Array.isArray(o.named.cases) && o.named.cases.every(c =>
+            /^[a-f0-9]{64}$/.test(c.key) && ["passed","failed","skipped","error"].includes(c.outcome))))) return run;
   } catch { return; }
 }
 function observe({ cwd, phase, expectedHead }: Input) {
@@ -43,11 +62,15 @@ function observe({ cwd, phase, expectedHead }: Input) {
       if (git(cwd,"diff","--name-only") || git(cwd,"ls-files","--others","--exclude-standard")) return;
       return { head, tree: git(cwd,"write-tree"), basis: "merge-tree" as const };
     }
-    if (clean(cwd)) return { head, tree: git(cwd,"rev-parse","HEAD^{tree}"), basis: "commit" as const };
+    if (!git(cwd, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all")) return { head, tree: git(cwd,"rev-parse","HEAD^{tree}"), basis: "commit" as const };
   } catch { return; }
 }
 export function executeChecks(input: Input, owner?: { runner: Runner; state: State }) {
   const { cwd, commands, change, ...identity } = input;
+  if (owner && runHistory(owner.state).invalid) {
+    console.error("Invalid verification history retained. No verification receipt saved.");
+    owner = undefined;
+  }
   const refs = owner?.state.verificationRuns ?? [];
   const ref: RunRef = { ...identity, id: randomUUID(), sequence: owner ? (refs.at(-1)?.sequence ?? 0) + 1 : 0 };
   const run: VerificationRun = { ...ref, change, version: 1, commandDigest: hashParts(commands), expectedCount: commands.length, observations: [] };

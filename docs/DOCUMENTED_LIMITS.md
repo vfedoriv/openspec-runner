@@ -413,3 +413,12 @@ Only explicit inspections contact OpenSpec. The cached report cannot authorize e
 ## Execution profiles
 
 [Execution templates](model-policy-guide.md#execution-templates) expand only during explicit planning. Model references are scoped to Codex, Claude and Copilot CLI. Concurrency is project-wide. Applying a template cannot relax managed review or replace a pinned worker's settings.
+
+## Scenario evidence
+
+Scenario matching uses normalized headings and explicit mappings.
+A rename can appear as an omission and addition. A passing named test
+cannot establish the quality of its assertions. Reporter output is supplied
+by project commands. No CI attestation or JUnit import is implied.
+Component runtime evidence stays local to its assignment. See the
+[verification guide](delivery-summary-guide.md#scenario-verification).
